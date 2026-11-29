@@ -70,6 +70,8 @@ const schema = z.object({
   AFFECTATIONS_ENVOI: modeEnvoiFacultatif,
   /** Dossier des photos du journal de chantier */
   PHOTOS_STOCKAGE: z.string().default('data/photos'),
+  /** Dossier des pièces jointes des interventions (à inclure dans les sauvegardes) */
+  PIECES_INTERVENTIONS_STOCKAGE: z.string().default('data/pieces-interventions'),
   /** Adresse publique du front, pour les liens envoyés par email (invitation, mot de passe oublié). Vide : CORS_ORIGIN. */
   APP_URL: z.string().optional().transform((v) => v || undefined),
 })

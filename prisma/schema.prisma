@@ -383,6 +383,8 @@ model Intervention {
   devisADCI       Boolean                @default(false)
   commentaires    String                 @db.Text
   demandes        DemandeMail[]
+  /// Pièces jointes (photos, PDF, plans, documents)
+  pieces          PieceIntervention[]
   createdAt       DateTime               @default(now())
   updatedAt       DateTime               @updatedAt
 
@@ -393,6 +395,22 @@ model Intervention {
   @@index([devisId])
   @@index([validation])
   @@map("interventions")
+}
+
+/// Fichier joint à une intervention, stocké sur disque (PIECES_INTERVENTIONS_STOCKAGE) sous un nom aléatoire
+model PieceIntervention {
+  id             String       @id @default(cuid())
+  interventionId String
+  intervention   Intervention @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+  /// Nom d'origine du fichier, affiché et proposé au téléchargement
+  nom            String       @db.VarChar(255)
+  type           String       @db.VarChar(100)
+  taille         Int
+  fichier        String       @db.VarChar(255)
+  createdAt      DateTime     @default(now())
+
+  @@index([interventionId])
+  @@map("pieces_intervention")
 }
 
 // ─────────────────────────────────────────────────────────────

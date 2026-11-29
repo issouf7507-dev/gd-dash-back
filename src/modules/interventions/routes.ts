@@ -1,9 +1,10 @@
 import { CATEGORIES, PLANIFICATIONS, STATUTS_ADCI } from '@gd/shared/types'
 import { Router } from 'express'
+import path from 'node:path'
 import { z } from 'zod'
-import type { Intervention, Prisma } from '../../generated/prisma/client.ts'
+import type { Intervention, PieceIntervention, Prisma } from '../../generated/prisma/client.ts'
 import { ValidationIntervention } from '../../generated/prisma/client.ts'
-import { NotFoundError, ValidationError } from '../../lib/app-error.ts'
+import { ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { defini, erreurEcriture } from '../../lib/crud.ts'
 import { isoDate, toDate } from '../../lib/dates.ts'
 import { categorie, planification, Role, statutADCI, validationIntervention } from '../../lib/labels.ts'
@@ -13,10 +14,11 @@ import { siteDto, siteSchema } from '../../lib/site.ts'
 import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { notifier } from '../notifications/routes.ts'
+import { corpsPiece, dossierPieces, ecrirePiece, effacerPieces, lireNom, PIECES_MAX_PAR_INTERVENTION, TYPES_AFFICHABLES } from './pieces.ts'
 
-/** L'équipe (autres techniciens) est chargée avec l'intervention */
-export const avecEquipe = { equipe: { select: { id: true } } } satisfies Prisma.InterventionInclude
-type AvecEquipe = Intervention & { equipe?: { id: string }[] }
+/** L'équipe (autres techniciens) et les pièces jointes sont chargées avec l'intervention */
+export const avecEquipe = { equipe: { select: { id: true } }, pieces: { orderBy: { createdAt: 'asc' } } } satisfies Prisma.InterventionInclude
+type AvecEquipe = Intervention & { equipe?: { id: string }[]; pieces?: PieceIntervention[] }
 
 const nombre = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
 
@@ -44,6 +46,7 @@ export const toInterventionDto = (i: AvecEquipe) => ({
   validationMotif: i.validationMotif,
   valideParId: i.valideParId,
   valideLe: i.valideLe?.toISOString() ?? null,
+  pieces: (i.pieces ?? []).map((p) => ({ id: p.id, nom: p.nom, type: p.type, taille: p.taille, ajouteeLe: p.createdAt.toISOString() })),
 })
 
 export const interventionsRouter = Router()
@@ -153,7 +156,9 @@ interventionsRouter.get('/', async (_req, res) => {
 const idsSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) })
 interventionsRouter.post('/supprimer', canDelete, validate({ body: idsSchema }), async (_req, res) => {
   const { ids } = res.locals.body as z.infer<typeof idsSchema>
+  const pieces = await prisma.pieceIntervention.findMany({ where: { interventionId: { in: ids } }, select: { fichier: true } })
   const { count } = await prisma.intervention.deleteMany({ where: { id: { in: ids } } })
+  await effacerPieces(pieces.map((p) => p.fichier))
   ok(res, { count })
 })
 
@@ -213,7 +218,55 @@ interventionsRouter.post('/:id/validation', requireRole(...VALIDEURS), validate(
 
 interventionsRouter.delete('/:id', canDelete, validate({ params: idParams }), async (_req, res) => {
   const id = res.locals.params.id as string
+  const pieces = await prisma.pieceIntervention.findMany({ where: { interventionId: id }, select: { fichier: true } })
   const { count } = await prisma.intervention.deleteMany({ where: { id } })
   if (!count) throw new NotFoundError('Intervention introuvable')
+  await effacerPieces(pieces.map((p) => p.fichier))
   ok(res, { id })
+})
+
+// ─── Pièces jointes ──────────────────────────────────────────
+// Un fichier par requête, envoyé tel quel (corps binaire) ; son nom d'origine dans l'en-tête X-Nom-Fichier (encodé).
+
+const pieceParams = z.object({ pieceId: z.string().min(1) })
+
+interventionsRouter.post('/:id/pieces', canWrite, validate({ params: idParams }), corpsPiece, async (req, res) => {
+  const interventionId = res.locals.params.id as string
+  const i = await prisma.intervention.findUnique({ where: { id: interventionId }, select: { _count: { select: { pieces: true } } } })
+  if (!i) throw new NotFoundError('Intervention introuvable')
+  if (i._count.pieces >= PIECES_MAX_PAR_INTERVENTION) throw new ConflictError(`${PIECES_MAX_PAR_INTERVENTION} pièces jointes au plus par intervention`)
+  const { nom, type, ext } = lireNom(req.get('X-Nom-Fichier'))
+  const contenu = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)
+  if (contenu.length === 0) throw new ValidationError(null, `« ${nom} » est vide`)
+  const fichier = await ecrirePiece(contenu, ext)
+  await prisma.pieceIntervention.create({ data: { interventionId, nom, type, taille: contenu.length, fichier } }).catch(async (err) => {
+    await effacerPieces([fichier])
+    throw err
+  })
+  const maj = await prisma.intervention.findUniqueOrThrow({ where: { id: interventionId }, include: avecEquipe })
+  ok(res, toInterventionDto(maj), { status: 201 })
+})
+
+/** PDF et images s'ouvrent dans le navigateur ; les autres fichiers sont téléchargés (jamais exécutés sur le domaine de l'appli) */
+interventionsRouter.get('/pieces/:pieceId', validate({ params: pieceParams }), async (_req, res) => {
+  const p = await prisma.pieceIntervention.findUnique({ where: { id: res.locals.params.pieceId } })
+  if (!p) throw new NotFoundError('Pièce jointe introuvable')
+  const affichable = TYPES_AFFICHABLES.has(p.type)
+  // La CSP stricte de helmet (object-src 'none') peut empêcher la visionneuse PDF du navigateur de s'afficher
+  if (p.type === 'application/pdf') res.removeHeader('Content-Security-Policy')
+  else res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
+  res.setHeader('Content-Type', affichable ? p.type : 'application/octet-stream')
+  res.setHeader('Content-Disposition', `${affichable ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(p.nom)}`)
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable')
+  // Nom de fichier généré par le serveur (uuid) : pas de risque de sortie du dossier de stockage
+  res.sendFile(path.join(dossierPieces(), path.basename(p.fichier)))
+})
+
+interventionsRouter.delete('/pieces/:pieceId', canWrite, validate({ params: pieceParams }), async (_req, res) => {
+  const p = await prisma.pieceIntervention.findUnique({ where: { id: res.locals.params.pieceId } })
+  if (!p) throw new NotFoundError('Pièce jointe introuvable')
+  await prisma.pieceIntervention.delete({ where: { id: p.id } })
+  await effacerPieces([p.fichier])
+  const maj = await prisma.intervention.findUniqueOrThrow({ where: { id: p.interventionId }, include: avecEquipe })
+  ok(res, toInterventionDto(maj))
 })

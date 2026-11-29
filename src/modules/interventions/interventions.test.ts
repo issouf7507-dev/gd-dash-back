@@ -91,3 +91,48 @@ describe('équipe, heures, budget et validation', () => {
     expect(i).toMatchObject({ validation: 'Validée', valideParId: ids.direction })
   })
 })
+
+describe('pièces jointes', () => {
+  const envoyer = (agent: ReturnType<typeof request.agent>, id: string, nom: string, contenu: Buffer) =>
+    agent.post(`/api/interventions/${id}/pieces`).set('Content-Type', 'application/octet-stream').set('X-Nom-Fichier', encodeURIComponent(nom)).send(contenu)
+
+  it('ajout, téléchargement sous le nom d’origine, puis retrait', async () => {
+    const i = (await adci.post('/api/interventions').send(base()).expect(201)).body.data
+    expect(i.pieces).toEqual([])
+
+    const pdf = Buffer.from('%PDF-1.4 contenu de test')
+    const avec = (await envoyer(adci, i.id, 'Plan de toiture é.pdf', pdf).expect(201)).body.data
+    expect(avec.pieces).toHaveLength(1)
+    expect(avec.pieces[0]).toMatchObject({ nom: 'Plan de toiture é.pdf', type: 'application/pdf', taille: pdf.length })
+
+    const dl = await adci.get(`/api/interventions/pieces/${avec.pieces[0].id}`).buffer(true).parse((r, cb) => {
+      const morceaux: Buffer[] = []
+      r.on('data', (c: Buffer) => morceaux.push(c))
+      r.on('end', () => cb(null, Buffer.concat(morceaux)))
+    }).expect(200)
+    expect(dl.headers['content-type']).toMatch(/application\/pdf/)
+    expect(dl.headers['content-disposition']).toContain(encodeURIComponent('Plan de toiture é.pdf'))
+    expect(Buffer.compare(dl.body as Buffer, pdf)).toBe(0)
+
+    const sans = (await adci.delete(`/api/interventions/pieces/${avec.pieces[0].id}`).expect(200)).body.data
+    expect(sans.pieces).toEqual([])
+    expect(await prisma.pieceIntervention.count({ where: { interventionId: i.id } })).toBe(0)
+  })
+
+  it('un fichier HTML est refusé ; un document Word est téléchargé, jamais affiché', async () => {
+    const i = (await adci.post('/api/interventions').send(base()).expect(201)).body.data
+    expect((await envoyer(adci, i.id, 'page.html', Buffer.from('<script>alert(1)</script>'))).status).toBe(400)
+    expect((await envoyer(adci, i.id, 'vide.pdf', Buffer.alloc(0))).status).toBe(400)
+    const avec = (await envoyer(adci, i.id, 'devis.docx', Buffer.from('PK\u0003\u0004 docx')).expect(201)).body.data
+    const dl = await adci.get(`/api/interventions/pieces/${avec.pieces[0].id}`).expect(200)
+    expect(dl.headers['content-type']).toMatch(/application\/octet-stream/)
+    expect(dl.headers['content-disposition']).toMatch(/^attachment/)
+  })
+
+  it('supprimer l’intervention retire ses pièces', async () => {
+    const i = (await adci.post('/api/interventions').send(base()).expect(201)).body.data
+    await envoyer(adci, i.id, 'photo.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xe0])).expect(201)
+    await direction.delete(`/api/interventions/${i.id}`).expect(200)
+    expect(await prisma.pieceIntervention.count({ where: { interventionId: i.id } })).toBe(0)
+  })
+})
