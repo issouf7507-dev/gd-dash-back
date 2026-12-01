@@ -1,11 +1,11 @@
 // Import des bibliothèques Excel (clients, fournisseurs) sur la base gd_test.
-import { crc32, deflateRawSync } from 'node:zlib'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../../app.ts'
 import { Role, TypeClient } from '../../generated/prisma/client.ts'
 import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
+import { classeur } from '../../lib/classeur-test.ts'
 import { lireXlsx } from '../../lib/xlsx.ts'
 
 if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests doivent tourner sur la base gd_test')
@@ -14,67 +14,6 @@ const app = createApp()
 const PASSWORD = 'MotDePasse-Test-123'
 let adci: ReturnType<typeof request.agent>
 let conducteur: ReturnType<typeof request.agent>
-
-const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-
-/** Petit classeur .xlsx : textes en chaînes partagées, sauf les nombres */
-function classeur(lignes: (string | number)[][]): Buffer {
-  const partages: string[] = []
-  const cellules = lignes
-    .map((l, i) => {
-      const cs = l
-        .map((v, j) => {
-          const ref = `${String.fromCharCode(65 + j)}${i + 1}`
-          if (typeof v === 'number') return `<c r="${ref}"><v>${v}</v></c>`
-          partages.push(v)
-          return `<c r="${ref}" t="s"><v>${partages.length - 1}</v></c>`
-        })
-        .join('')
-      return `<row r="${i + 1}">${cs}</row>`
-    })
-    .join('')
-  const fichiers: Record<string, string> = {
-    'xl/workbook.xml': '<workbook xmlns:r="r"><sheets><sheet name="Export" sheetId="1" r:id="rId1"/></sheets></workbook>',
-    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-    'xl/sharedStrings.xml': `<sst>${partages.map((s) => `<si><t xml:space="preserve">${xml(s)}</t></si>`).join('')}</sst>`,
-    'xl/worksheets/sheet1.xml': `<worksheet><sheetData>${cellules}</sheetData></worksheet>`,
-  }
-  // Archive zip minimale (méthode deflate)
-  const locaux: Buffer[] = []
-  const central: Buffer[] = []
-  let offset = 0
-  for (const [nom, contenu] of Object.entries(fichiers)) {
-    const brut = Buffer.from(contenu)
-    const comp = deflateRawSync(brut)
-    const n = Buffer.from(nom)
-    const local = Buffer.alloc(30)
-    local.writeUInt32LE(0x04034b50, 0)
-    local.writeUInt16LE(8, 8)
-    local.writeUInt32LE(crc32(brut), 14)
-    local.writeUInt32LE(comp.length, 18)
-    local.writeUInt32LE(brut.length, 22)
-    local.writeUInt16LE(n.length, 26)
-    const c = Buffer.alloc(46)
-    c.writeUInt32LE(0x02014b50, 0)
-    c.writeUInt16LE(8, 10)
-    c.writeUInt32LE(crc32(brut), 16)
-    c.writeUInt32LE(comp.length, 20)
-    c.writeUInt32LE(brut.length, 24)
-    c.writeUInt16LE(n.length, 28)
-    c.writeUInt32LE(offset, 42)
-    locaux.push(local, n, comp)
-    central.push(c, n)
-    offset += 30 + n.length + comp.length
-  }
-  const rep = Buffer.concat(central)
-  const fin = Buffer.alloc(22)
-  fin.writeUInt32LE(0x06054b50, 0)
-  fin.writeUInt16LE(Object.keys(fichiers).length, 8)
-  fin.writeUInt16LE(Object.keys(fichiers).length, 10)
-  fin.writeUInt32LE(rep.length, 12)
-  fin.writeUInt32LE(offset, 16)
-  return Buffer.concat([...locaux, rep, fin])
-}
 
 const CLIENTS = classeur([
   ['Code', 'Raison Sociale', 'Famille', 'Email', 'Adresse', 'C.P', 'Commune'],

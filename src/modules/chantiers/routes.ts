@@ -1,12 +1,13 @@
-import { CATEGORIES, STATUTS_CHANTIER } from '@gd/shared/types'
+import { CATEGORIES, STATUTS_CHANTIER, TYPES_CHANTIER } from '@gd/shared/types'
 import express, { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
-import type { Chantier, Observation, PhotoObservation, Prisma, Utilisateur } from '../../generated/prisma/client.ts'
+import type { Observation, PhotoObservation, Prisma, Utilisateur } from '../../generated/prisma/client.ts'
+import { ValidationIntervention } from '../../generated/prisma/client.ts'
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { defini, erreurEcriture, montant } from '../../lib/crud.ts'
 import { isoDate, toDate } from '../../lib/dates.ts'
-import { categorie, Role, statutChantier } from '../../lib/labels.ts'
+import { categorie, Role, statutChantier, typeChantier, validationIntervention } from '../../lib/labels.ts'
 import { isForeignKeyViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
@@ -14,10 +15,18 @@ import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { dossierPhotos, ecrirePhoto, effacerPhotos, PHOTOS_MAX_PAR_OBSERVATION, TAILLE_MAX_PHOTO, typeImage } from './photos.ts'
 import { siteDto, siteSchema } from '../../lib/site.ts'
+import { parPaquets } from '../../lib/import-referentiel.ts'
+import { typeDepuisFamille } from '../clients/routes.ts'
+import { avecEquipe, changeValidation, demanderValidation, devisValide, VALIDEURS, validationCreation, valideChantier, type ChantierAvecEquipe } from './validation.ts'
+import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle as cleImport, lireChantiers, trouverPersonne } from './import.ts'
 
-export const toChantierDto = (c: Chantier) => ({
+const nombre = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
+
+export const toChantierDto = (c: ChantierAvecEquipe) => ({
   id: c.id,
   numero: c.numero,
+  type: typeChantier.label(c.type),
+  designation: c.designation,
   devisNumeros: c.devisNumeros as string[],
   adresse: c.adresse,
   ...siteDto(c),
@@ -26,12 +35,21 @@ export const toChantierDto = (c: Chantier) => ({
   equipes: c.equipes,
   statut: statutChantier.label(c.statut),
   chargeAffairesId: c.chargeAffairesId,
+  conducteurId: c.conducteurId,
   dateDebut: isoDate(c.dateDebut),
   dateFin: isoDate(c.dateFin),
   montantMarcheHT: montant(c.montantMarcheHT),
   budgetSousTraitance: montant(c.budgetSousTraitance),
   deboursePrevu: montant(c.deboursePrevu),
   debourseReel: montant(c.debourseReel),
+  technicienId: c.technicienId,
+  equipeIds: (c.equipe ?? []).map((e) => e.id),
+  heuresPrevues: nombre(c.heuresPrevues),
+  budgetAlloue: nombre(c.budgetAlloue),
+  validation: validationIntervention.label(c.validation),
+  validationMotif: c.validationMotif,
+  valideParId: c.valideParId,
+  valideLe: c.valideLe?.toISOString() ?? null,
 })
 
 export const nomAuteur = (u: Pick<Utilisateur, 'prenom' | 'nom'> | null) => (u ? `${u.prenom} ${u.nom}`.trim() : 'Utilisateur supprimé')
@@ -60,6 +78,8 @@ const euros = z.number().nonnegative().max(9_999_999_999).nullable()
 
 export const chantierSchema = z.object({
   numero: z.string().trim().min(1, 'Le numéro est obligatoire').max(50),
+  type: z.enum(TYPES_CHANTIER).default('Gros chantier'),
+  designation: z.string().trim().max(500).nullable().default(null),
   devisNumeros: z.array(z.string().trim().min(1).max(50)).max(50).default([]),
   adresse: z.string().trim().min(1, 'L’adresse est obligatoire').max(500),
   ...siteSchema,
@@ -68,26 +88,47 @@ export const chantierSchema = z.object({
   equipes: z.string().trim().max(500).default(''),
   statut: z.enum(STATUTS_CHANTIER).default('À venir'),
   chargeAffairesId: z.string().min(1).nullable().default(null),
+  conducteurId: z.string().min(1).nullable().default(null),
   dateDebut: date.default(null),
   dateFin: date.default(null),
   montantMarcheHT: euros.default(null),
   budgetSousTraitance: euros.default(null),
   deboursePrevu: euros.default(null),
   debourseReel: euros.default(null),
+  technicienId: z.string().min(1).nullable().default(null),
+  equipeIds: z.array(z.string().min(1)).max(30).default([]),
+  heuresPrevues: z.number().nonnegative().max(999_999).nullable().default(null),
+  budgetAlloue: euros.default(null),
 })
 export type ChantierInput = z.infer<typeof chantierSchema>
 type Input = ChantierInput
 
-export const toChantierData = (v: Partial<Input>) =>
-  defini({
-    ...v,
+/** Plage : la fin ne peut pas précéder le début */
+const plageValide = (v: { dateDebut?: string | null; dateFin?: string | null }) => !v.dateDebut || !v.dateFin || v.dateFin >= v.dateDebut
+const erreurPlage = { message: 'La date de fin précède la date de début', path: ['dateFin'] }
+const creationSchema = chantierSchema.extend({ devisId: z.string().min(1).nullable().default(null) }).refine(plageValide, erreurPlage)
+
+/** Modification : seuls les champs envoyés changent (sans les valeurs par défaut de la création, qui videraient l'équipe) */
+const modificationSchema = z
+  .object(Object.fromEntries(Object.entries(chantierSchema.shape).map(([k, sc]) => [k, (sc instanceof z.ZodDefault ? sc.unwrap() : sc).optional()])))
+  .refine(plageValide, erreurPlage) as unknown as ReturnType<typeof chantierSchema.partial>
+
+export const toChantierData = (v: Partial<Input>, creation = false) => {
+  const { equipeIds, ...reste } = v
+  // Le chef d'équipe n'est pas répété dans l'équipe
+  const equipe = equipeIds === undefined ? undefined : [...new Set(equipeIds)].filter((id) => id !== v.technicienId).map((id) => ({ id }))
+  return defini({
+    ...reste,
+    type: v.type && typeChantier.key(v.type),
     categorie: v.categorie && categorie.key(v.categorie),
     statut: v.statut && statutChantier.key(v.statut),
     dateDebut: toDate(v.dateDebut),
     dateFin: toDate(v.dateFin),
+    equipe: equipe && (creation ? { connect: equipe } : { set: equipe }),
   }) satisfies Prisma.ChantierUncheckedUpdateInput
+}
 
-export const mapChantierError = erreurEcriture('Ce numéro de chantier existe déjà', 'clientId', 'Client ou chargé d’affaires introuvable')
+export const mapChantierError = erreurEcriture('Ce numéro de chantier existe déjà', 'clientId', 'Client, chargé d’affaires ou technicien introuvable')
 
 /** Supprime des chantiers (et leur journal, photos comprises) ; refusé tant qu'il reste des factures. */
 async function supprimer(ids: string[]) {
@@ -101,8 +142,128 @@ async function supprimer(ids: string[]) {
 }
 
 chantiersRouter.get('/', async (_req, res) => {
-  const list = await prisma.chantier.findMany({ orderBy: { numero: 'desc' } })
+  const list = await prisma.chantier.findMany({ orderBy: { numero: 'desc' }, include: avecEquipe })
   ok(res, list.map(toChantierDto))
+})
+
+/**
+ * Import de la bibliothèque chantiers de l'ancien logiciel (.xlsx, fichier brut dans le corps).
+ * ?simulation=1 : renvoie ce qui serait fait, sans rien écrire.
+ */
+chantiersRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+  const simulation = req.query.simulation === '1'
+  const { lignes, erreurs } = lireChantiers(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const [existants, clients, personnes] = await Promise.all([
+    prisma.chantier.findMany({ select: { id: true, numero: true, designation: true, adresse: true, chargeAffairesId: true, conducteurId: true, dateDebut: true, dateFin: true, montantMarcheHT: true } }),
+    prisma.client.findMany({ select: { id: true, nom: true } }),
+    prisma.utilisateur.findMany({ select: { id: true, prenom: true, nom: true } }),
+  ])
+  const parNumero = new Map(existants.map((c) => [c.numero.toUpperCase(), c]))
+  const clientParCle = new Map(clients.map((c) => [cleImport(c.nom), c]))
+  const nomClient = (l: (typeof lignes)[number]) => l.client ?? CLIENT_A_COMPLETER
+
+  // Clients à créer (premier nom rencontré gardé tel quel)
+  const nouveauxClients = new Map<string, string>()
+  for (const l of lignes) {
+    const nom = nomClient(l)
+    if (!parNumero.has(l.numero) && !clientParCle.has(cleImport(nom)) && !nouveauxClients.has(cleImport(nom))) nouveauxClients.set(cleImport(nom), nom)
+  }
+
+  // Noms de personnes non retrouvés parmi les utilisateurs
+  const inconnus = new Set<string>()
+  const personne = (nom: string | null) => {
+    const id = trouverPersonne(nom, personnes)
+    if (nom && !id) inconnus.add(nom)
+    return id
+  }
+
+  const creations: (Prisma.ChantierCreateManyInput & { ligne: number; nomClient: string })[] = []
+  const misesAJour: { id: string; data: Prisma.ChantierUncheckedUpdateInput }[] = []
+  let inchanges = 0
+  const memeJour = (a: Date | null, b: Date | null) => a?.getTime() === b?.getTime()
+  for (const l of lignes) {
+    const chargeAffairesId = personne(l.chargeAffaires)
+    const conducteurId = personne(l.conducteur)
+    const existant = parNumero.get(l.numero)
+    if (existant) {
+      const data: Prisma.ChantierUncheckedUpdateInput = {}
+      if (l.designation && l.designation !== existant.designation) data.designation = l.designation
+      if (l.adresse && l.adresse !== existant.adresse) Object.assign(data, defini({ adresse: l.adresse, codePostal: l.codePostal ?? undefined, ville: l.ville ?? undefined }))
+      if (chargeAffairesId && chargeAffairesId !== existant.chargeAffairesId) data.chargeAffairesId = chargeAffairesId
+      if (conducteurId && conducteurId !== existant.conducteurId) data.conducteurId = conducteurId
+      if (l.dateDebut && !memeJour(l.dateDebut, existant.dateDebut)) data.dateDebut = l.dateDebut
+      if (l.dateFin && !memeJour(l.dateFin, existant.dateFin)) data.dateFin = l.dateFin
+      if (l.montantMarcheHT !== null && l.montantMarcheHT !== existant.montantMarcheHT?.toNumber()) data.montantMarcheHT = l.montantMarcheHT
+      if (Object.keys(data).length) misesAJour.push({ id: existant.id, data })
+      else inchanges++
+      continue
+    }
+    creations.push({
+      ligne: l.ligne,
+      nomClient: nomClient(l),
+      numero: l.numero,
+      // Ancien logiciel : CHTP… = petit chantier ; chantiers déjà en cours, donc considérés comme validés
+      type: l.numero.startsWith('CHTP') ? 'PETIT' : 'GROS',
+      validation: ValidationIntervention.VALIDEE,
+      designation: l.designation,
+      devisNumeros: [],
+      adresse: l.adresse ?? ADRESSE_A_COMPLETER,
+      codePostal: l.codePostal,
+      ville: l.ville,
+      clientId: '',
+      categorie: l.categorie,
+      equipes: '',
+      statut: l.statut,
+      chargeAffairesId,
+      conducteurId,
+      dateDebut: l.dateDebut,
+      dateFin: l.dateFin,
+      montantMarcheHT: l.montantMarcheHT,
+    })
+  }
+
+  if (!simulation) {
+    if (nouveauxClients.size) {
+      await prisma.client.createMany({ data: [...nouveauxClients.values()].map((nom) => ({ nom, type: typeDepuisFamille(null) })), skipDuplicates: true })
+      for (const c of await prisma.client.findMany({ where: { nom: { in: [...nouveauxClients.values()] } }, select: { id: true, nom: true } }))
+        clientParCle.set(cleImport(c.nom), c)
+    }
+    await parPaquets(creations, 200, (paquet) =>
+      prisma.chantier.createMany({
+        data: paquet.map(({ ligne: _ligne, nomClient: n, ...c }) => ({ ...c, clientId: clientParCle.get(cleImport(n))!.id })),
+      }),
+    ).catch(mapChantierError)
+    await parPaquets(misesAJour, 100, (paquet) => prisma.$transaction(paquet.map((m) => prisma.chantier.update({ where: { id: m.id }, data: m.data }))))
+  }
+
+  const sansAdresse = creations.filter((c) => c.adresse === ADRESSE_A_COMPLETER).length
+  const sansClient = creations.filter((c) => c.nomClient === CLIENT_A_COMPLETER).length
+  const notes = [
+    nouveauxClients.size && `${nouveauxClients.size} client(s) absent(s) de la base ${simulation ? 'seront créés' : 'ont été créés'} : ${[...nouveauxClients.values()].slice(0, 15).join(', ')}${nouveauxClients.size > 15 ? '…' : ''}`,
+    sansClient && `${sansClient} chantier(s) sans client rattaché(s) au client « ${CLIENT_A_COMPLETER} »`,
+    sansAdresse && `${sansAdresse} chantier(s) sans adresse : « ${ADRESSE_A_COMPLETER} »`,
+    inconnus.size && `Personnes non retrouvées parmi les utilisateurs (laissées vides) : ${[...inconnus].join(', ')}`,
+    creations.length && 'Catégorie et statut déduits de la désignation et des dates : à vérifier sur chaque fiche.',
+  ].filter((n): n is string => !!n)
+
+  ok(res, {
+    simulation,
+    total: lignes.length + erreurs.length,
+    crees: creations.length,
+    misAJour: misesAJour.length,
+    inchanges,
+    ignores: erreurs.length,
+    renommes: [],
+    erreurs: erreurs.slice(0, 100),
+    notes,
+    apercu: creations.slice(0, 8).map((c) => ({
+      ligne: c.ligne,
+      code: c.numero,
+      nom: c.designation ?? '—',
+      famille: categorie.label(c.categorie),
+      ville: c.nomClient,
+    })),
+  })
 })
 
 const idsSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) })
@@ -111,15 +272,57 @@ chantiersRouter.post('/supprimer', canDelete, validate({ body: idsSchema }), asy
   ok(res, { count })
 })
 
-chantiersRouter.post('/', canWrite, validate({ body: chantierSchema }), async (_req, res) => {
-  const c = await prisma.chantier.create({ data: toChantierData(res.locals.body as Input) as Prisma.ChantierUncheckedCreateInput }).catch(mapChantierError)
+/**
+ * Création. `devisId` : chantier ouvert depuis un devis, qui doit être validé (en interne ou accepté par le client).
+ * Équipe, heures, budget et plage : validés d'office si la Direction ou l'Admin crée le chantier, sinon à valider.
+ */
+chantiersRouter.post('/', canWrite, validate({ body: creationSchema }), async (_req, res) => {
+  const user = res.locals.user!
+  const { devisId, ...v } = res.locals.body as Input & { devisId: string | null }
+  if (devisId) {
+    const numero = await devisValide(devisId)
+    if (!v.devisNumeros.includes(numero)) v.devisNumeros = [numero, ...v.devisNumeros]
+  }
+  const data = { ...toChantierData(v, true), ...validationCreation(user) } as Prisma.ChantierUncheckedCreateInput
+  const c = await prisma.chantier.create({ data, include: avecEquipe }).catch(mapChantierError)
+  if (c.validation === ValidationIntervention.A_VALIDER) await demanderValidation(c, user, false)
   ok(res, toChantierDto(c), { status: 201 })
 })
 
-chantiersRouter.patch('/:id', canWrite, validate({ params: idParams, body: chantierSchema.partial() }), async (_req, res) => {
+chantiersRouter.patch('/:id', canWrite, validate({ params: idParams, body: modificationSchema }), async (_req, res) => {
   const id = res.locals.params.id as string
+  const user = res.locals.user!
+  const v = res.locals.body as Partial<Input>
+  const avant = await prisma.chantier.findUnique({ where: { id }, include: avecEquipe })
+  if (!avant) throw new NotFoundError('Chantier introuvable')
+  // Plage complète après modification (un seul des deux champs peut être envoyé)
+  const debut = v.dateDebut !== undefined ? v.dateDebut : isoDate(avant.dateDebut)
+  const fin = v.dateFin !== undefined ? v.dateFin : isoDate(avant.dateFin)
+  if (debut && fin && fin < debut) throw new ValidationError({ body: { fieldErrors: { dateFin: ['La date de fin précède la date de début'] } } })
+  // Équipe, heures, budget ou plage changés par quelqu'un d'autre que la Direction ou l'Admin : à valider de nouveau
+  const aRevalider = !valideChantier(user.role) && avant.validation !== ValidationIntervention.A_VALIDER && changeValidation(avant, v)
+  const data = {
+    ...toChantierData(v),
+    ...(aRevalider && { validation: ValidationIntervention.A_VALIDER, validationMotif: null, valideParId: null, valideLe: null }),
+  }
+  const c = await prisma.chantier.update({ where: { id }, data, include: avecEquipe }).catch(mapChantierError)
+  if (aRevalider) await demanderValidation(c, user, true)
+  ok(res, toChantierDto(c))
+})
+
+/** Validation (ou refus, motif obligatoire) de l'équipe, des heures, du budget et de la plage par la Direction ou l'Admin */
+const validationSchema = z
+  .object({ decision: z.enum(['Validée', 'Refusée']), motif: z.string().trim().max(500).nullable().default(null) })
+  .refine((v) => v.decision === 'Validée' || !!v.motif, { message: 'Indiquez le motif du refus', path: ['motif'] })
+chantiersRouter.post('/:id/validation', requireRole(...VALIDEURS), validate({ params: idParams, body: validationSchema }), async (_req, res) => {
+  const id = res.locals.params.id as string
+  const { decision, motif } = res.locals.body as z.infer<typeof validationSchema>
   if (!(await prisma.chantier.findUnique({ where: { id }, select: { id: true } }))) throw new NotFoundError('Chantier introuvable')
-  const c = await prisma.chantier.update({ where: { id }, data: toChantierData(res.locals.body as Partial<Input>) }).catch(mapChantierError)
+  const c = await prisma.chantier.update({
+    where: { id },
+    data: { validation: validationIntervention.key(decision), validationMotif: decision === 'Refusée' ? motif : null, valideParId: res.locals.user!.id, valideLe: new Date() },
+    include: avecEquipe,
+  })
   ok(res, toChantierDto(c))
 })
 
