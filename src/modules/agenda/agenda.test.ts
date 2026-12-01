@@ -1,0 +1,219 @@
+// Google Agenda : contenu des événements, jeton du compte de service, synchronisation par comparaison (Google simulé).
+import { createVerify, generateKeyPairSync } from 'node:crypto'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { lireCompteService, jetonGoogle } from '../../lib/google.ts'
+import { prisma } from '../../lib/prisma.ts'
+import { evenementIntervention, idEvenement } from './evenements.ts'
+import { synchroniser, type ConfigAgenda } from './sync.ts'
+
+if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests doivent tourner sur la base gd_test')
+
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const CLE = { client_email: 'gd-agenda@projet.iam.gserviceaccount.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() }
+
+/** Google simulé : un agenda en mémoire par identifiant ; chaque appel est noté */
+function fauxGoogle({ echec = false } = {}) {
+  const agenda = new Map<string, Record<string, unknown>>()
+  const appels: string[] = []
+  const espion = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const u = String(url)
+    const methode = init?.method ?? 'GET'
+    if (u.includes('oauth2')) return Response.json({ access_token: 'jeton', expires_in: 3600 })
+    appels.push(`${methode} ${u.replace('https://www.googleapis.com/calendar/v3', '')}`)
+    if (echec) return Response.json({ error: { message: 'Quota dépassé' } }, { status: 403 })
+    const id = u.split('/events/')[1]
+    if (methode === 'PUT') {
+      if (!agenda.has(id)) return Response.json({ error: { message: 'Not Found' } }, { status: 404 })
+      agenda.set(id, JSON.parse(String(init!.body)))
+      return Response.json({})
+    }
+    if (methode === 'POST') {
+      const e = JSON.parse(String(init!.body)) as { id: string }
+      agenda.set(e.id, e)
+      return Response.json(e)
+    }
+    if (methode === 'DELETE') return new Response(null, { status: agenda.delete(id) ? 204 : 410 })
+    return new Response(null, { status: 400 })
+  })
+  return { agenda, appels, espion }
+}
+
+const cfg = (agendaChantiers = ''): ConfigAgenda => ({
+  token: async () => 'jeton',
+  compte: CLE.client_email,
+  agendaInterventions: 'interventions@group.calendar.google.com',
+  agendaChantiers,
+  appUrl: 'https://gd.exemple.fr',
+})
+
+let client = ''
+let technicien = ''
+
+beforeAll(async () => {
+  await prisma.evenementAgenda.deleteMany()
+  await prisma.facture.deleteMany()
+  await prisma.demandeMail.deleteMany()
+  await prisma.chantier.deleteMany()
+  await prisma.intervention.deleteMany()
+  await prisma.importMail.deleteMany()
+  await prisma.devis.deleteMany()
+  await prisma.intervenant.deleteMany()
+  await prisma.client.deleteMany()
+  client = (await prisma.client.create({ data: { nom: 'ATRIUM' } })).id
+  technicien = (await prisma.intervenant.create({ data: { nom: 'TRAORE Hamady', pseudo: 'Hamady', specialites: [] } })).id
+})
+
+afterEach(() => vi.restoreAllMocks())
+afterAll(async () => {
+  await prisma.evenementAgenda.deleteMany()
+  await prisma.chantier.deleteMany()
+  await prisma.intervention.deleteMany()
+  await prisma.intervenant.deleteMany()
+  await prisma.client.deleteMany()
+  await prisma.$disconnect()
+})
+
+const intervention = (numero: string, jour: string | null, extra: object = {}) =>
+  prisma.intervention.create({
+    data: {
+      numero,
+      categorie: 'COUVERTURE',
+      clientId: client,
+      adresse: '12 rue de la Paix',
+      codePostal: '75002',
+      ville: 'Paris',
+      descriptif: 'Reprise de la gouttière',
+      commentaires: '',
+      technicienId: technicien,
+      budgetAlloue: 1234.56,
+      datePassage: jour ? new Date(`${jour}T00:00:00Z`) : null,
+      ...extra,
+    },
+  })
+
+describe('contenu des événements', () => {
+  it('identifiant stable accepté par Google, journée entière, sans montant', () => {
+    expect(idEvenement('intervention', 'cmwz7vwg30001i44jf1b5a177')).toMatch(/^[a-v0-9]{5,1024}$/)
+    expect(idEvenement('intervention', 'abc')).toBe(idEvenement('intervention', 'abc'))
+    expect(idEvenement('intervention', 'abc')).not.toBe(idEvenement('chantier', 'abc'))
+    const e = evenementIntervention(
+      {
+        id: 'x1',
+        numero: 'INT26-0042',
+        categorie: 'Couverture',
+        planification: 'Planifié',
+        validation: 'À valider',
+        datePassage: new Date('2026-12-31T00:00:00Z'),
+        adresse: '12 rue de la Paix',
+        codePostal: '75002',
+        ville: 'Paris',
+        descriptif: 'Gouttière',
+        commentaires: '',
+        numeroDevis: 'DGD26-0506',
+        client: 'ATRIUM',
+        technicien: 'Hamady',
+        equipe: ['Lucas'],
+      },
+      'https://gd.exemple.fr',
+    )
+    expect(e).toMatchObject({
+      summary: 'INT26-0042 · ATRIUM · Couverture (à valider)',
+      location: '12 rue de la Paix, 75002 Paris',
+      start: { date: '2026-12-31' },
+      end: { date: '2027-01-01' },
+    })
+    expect(e.description).toContain('Technicien : Hamady')
+    expect(e.description).toContain('https://gd.exemple.fr/interventions/x1')
+  })
+})
+
+describe('compte de service', () => {
+  it('lit la clé (JSON brut ou base64) et signe un jeton que Google peut vérifier', async () => {
+    expect(lireCompteService(Buffer.from(JSON.stringify(CLE)).toString('base64')).client_email).toBe(CLE.client_email)
+    expect(() => lireCompteService('{"type":"autre"}')).toThrow(/client_email/)
+    let assertion = ''
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      assertion = new URLSearchParams(String(init!.body)).get('assertion')!
+      return Response.json({ access_token: 'ya29.test', expires_in: 3600 })
+    })
+    const token = jetonGoogle(lireCompteService(JSON.stringify(CLE)), 'https://www.googleapis.com/auth/calendar.events')
+    expect(await token()).toBe('ya29.test')
+    expect(await token()).toBe('ya29.test') // gardé en mémoire : un seul appel
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1)
+    const [entete, charge, signature] = assertion.split('.')
+    expect(JSON.parse(Buffer.from(charge, 'base64url').toString())).toMatchObject({ iss: CLE.client_email, scope: 'https://www.googleapis.com/auth/calendar.events' })
+    expect(createVerify('RSA-SHA256').update(`${entete}.${charge}`).verify(publicKey, Buffer.from(signature, 'base64url'))).toBe(true)
+  })
+})
+
+describe('synchronisation', () => {
+  it('crée les événements datés, ignore les interventions sans date ou annulées', async () => {
+    const g = fauxGoogle()
+    const a = await intervention('INT-A', '2026-12-03')
+    await intervention('INT-SANS-DATE', null)
+    await intervention('INT-ANNULEE', '2026-12-04', { planification: 'ANNULE' })
+    const bilan = await synchroniser(cfg())
+    expect(bilan).toEqual({ ecrits: 1, retires: 0, inchanges: 0, erreurs: 0 })
+    const e = g.agenda.get(idEvenement('intervention', a.id))!
+    expect(e).toMatchObject({ summary: 'INT-A · ATRIUM · Couverture (à valider)', start: { date: '2026-12-03' } })
+    expect(JSON.stringify(e)).not.toContain('1234')
+    // Rien n'a changé : aucun appel à Google
+    g.appels.length = 0
+    expect(await synchroniser(cfg())).toMatchObject({ ecrits: 0, inchanges: 1 })
+    expect(g.appels).toEqual([])
+  })
+
+  it('modification : remplace l’événement ; date retirée ou suppression : retire l’événement', async () => {
+    const g = fauxGoogle()
+    const b = await intervention('INT-B', '2026-12-10')
+    await synchroniser(cfg())
+    await prisma.intervention.update({ where: { id: b.id }, data: { datePassage: new Date('2026-12-11T00:00:00Z') } })
+    expect(await synchroniser(cfg())).toMatchObject({ ecrits: 1 })
+    expect(g.agenda.get(idEvenement('intervention', b.id))).toMatchObject({ start: { date: '2026-12-11' } })
+
+    await prisma.intervention.update({ where: { id: b.id }, data: { datePassage: null } })
+    expect(await synchroniser(cfg())).toMatchObject({ retires: 1 })
+    expect(g.agenda.has(idEvenement('intervention', b.id))).toBe(false)
+
+    const a = await prisma.intervention.findUniqueOrThrow({ where: { numero: 'INT-A' } })
+    await prisma.intervention.delete({ where: { id: a.id } })
+    expect(await synchroniser(cfg())).toMatchObject({ retires: 1 })
+    expect(await prisma.evenementAgenda.count()).toBe(0)
+  })
+
+  it('chantiers sur leur plage, dans leur agenda, seulement s’il est configuré', async () => {
+    const g = fauxGoogle()
+    const c = await prisma.chantier.create({
+      data: {
+        numero: 'CHT-1',
+        devisNumeros: [],
+        adresse: '1 rue',
+        clientId: client,
+        categorie: 'COUVERTURE',
+        equipes: '',
+        technicienId: technicien,
+        dateDebut: new Date('2026-12-07T00:00:00Z'),
+        dateFin: new Date('2026-12-18T00:00:00Z'),
+      },
+    })
+    await synchroniser(cfg())
+    expect(g.agenda.has(idEvenement('chantier', c.id))).toBe(false)
+    await synchroniser(cfg('chantiers@group.calendar.google.com'))
+    expect(g.agenda.get(idEvenement('chantier', c.id))).toMatchObject({ start: { date: '2026-12-07' }, end: { date: '2026-12-19' } })
+    expect(g.appels.some((x) => x.includes(encodeURIComponent('chantiers@group.calendar.google.com')))).toBe(true)
+    await prisma.chantier.delete({ where: { id: c.id } })
+    await synchroniser(cfg('chantiers@group.calendar.google.com'))
+  })
+
+  it('échec chez Google : noté, puis réessayé au tour suivant', async () => {
+    fauxGoogle({ echec: true })
+    const d = await intervention('INT-D', '2026-12-15')
+    expect(await synchroniser(cfg())).toMatchObject({ erreurs: 1 })
+    expect(await prisma.evenementAgenda.findFirstOrThrow({ where: { sourceId: d.id } })).toMatchObject({ erreur: expect.stringContaining('Quota dépassé') })
+    vi.restoreAllMocks()
+    const g = fauxGoogle()
+    expect(await synchroniser(cfg())).toMatchObject({ ecrits: 1, erreurs: 0 })
+    expect(g.agenda.has(idEvenement('intervention', d.id))).toBe(true)
+    expect(await prisma.evenementAgenda.findFirstOrThrow({ where: { sourceId: d.id } })).toMatchObject({ erreur: null })
+  })
+})
