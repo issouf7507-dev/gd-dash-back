@@ -12,6 +12,7 @@ import {
   type StatutChantier as StatutChantierLabel,
   type StatutFactureSaisi,
   type TypeIntervenant as TypeIntervenantLabel,
+  type TypeChantier as TypeChantierLabel,
   type ValidationIntervention as ValidationInterventionLabel,
 } from '@gd/shared/types'
 import {
@@ -32,8 +33,12 @@ import {
   TypeSuiviDevis,
   TypeClient,
   TypeIntervenant,
+  TypeChantier,
   ValidationIntervention,
+  NatureHeure,
+  ThemeSuivi,
 } from '../generated/prisma/client.ts'
+import type { NatureHeure as NatureHeureLabel, ThemeSuivi as ThemeSuiviLabel } from '@gd/shared/techniciens'
 
 export const ROLE_LABELS: Record<Role, RoleLabel> = {
   DIRECTION: 'Direction',
@@ -124,6 +129,21 @@ export const typeClient = mapping<TypeClient, TypeClientLabel>({
 // ─── Intervenants, chantiers, factures ───────────────────────
 
 export const typeIntervenant = mapping<TypeIntervenant, TypeIntervenantLabel>({ INTERNE: 'Interne', SOUS_TRAITANT: 'Sous-traitant' })
+export const typeChantier = mapping<TypeChantier, TypeChantierLabel>({ GROS: 'Gros chantier', PETIT: 'Petit chantier' })
+export const natureHeure = mapping<NatureHeure, NatureHeureLabel>({
+  PRODUCTIVE: 'Productive',
+  NON_PRODUCTIVE: 'Non productive',
+  ABSENCE: 'Absence',
+  RECUPERATION: 'Récupération',
+})
+export const themeSuivi = mapping<ThemeSuivi, ThemeSuiviLabel>({
+  QUALITE: 'Qualité du travail',
+  RENDEMENT: 'Rendement',
+  COMPORTEMENT: 'Comportement professionnel',
+  COMPETENCES: 'Compétences',
+  AMELIORATION: 'Axes d’amélioration',
+  AUTRE: 'Autre',
+})
 export const validationIntervention = mapping<ValidationIntervention, ValidationInterventionLabel>({ A_VALIDER: 'À valider', VALIDEE: 'Validée', REFUSEE: 'Refusée' })
 export const statutChantier = mapping<StatutChantier, StatutChantierLabel>({
   A_VENIR: 'À venir',

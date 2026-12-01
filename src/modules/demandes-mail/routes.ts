@@ -648,7 +648,7 @@ demandesDevisRouter.post(
     const d = await trouver(res.locals.params.id)
     verifierNonTraitee(d)
     const { observation, ...chantier } = res.locals.body as ChantierInput & { observation: string }
-    const c = await creerChantierDepuisDemande(d.id, chantier, observation, res.locals.user!.id).catch(mapChantierError)
+    const c = await creerChantierDepuisDemande(d.id, chantier, observation, res.locals.user!).catch(mapChantierError)
     ok(res, toChantierDto(c), { status: 201 })
   },
 )

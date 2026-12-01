@@ -5,6 +5,7 @@ import { prisma } from './lib/prisma.ts'
 import { regrouperAnciens } from './modules/demandes-mail/fils.ts'
 import { classerAnciens, demarrerReleve as demarrerReleveDemandes, lireResultatsDevis, marquerDemandesDevis, rangerDossiersAuto } from './modules/demandes-mail/service.ts'
 import { demarrerReleve } from './modules/import-mail/service.ts'
+import { demarrerAlertesTechniciens } from './modules/intervenants/alertes.ts'
 
 const onListen = () => logger.info(`API GD démarrée sur http://${env.HOST ?? 'localhost'}:${env.PORT}/api`)
 const server = env.HOST ? createApp().listen(env.PORT, env.HOST, onListen) : createApp().listen(env.PORT, onListen)
@@ -13,6 +14,8 @@ const server = env.HOST ? createApp().listen(env.PORT, env.HOST, onListen) : cre
 const arreterReleve = demarrerReleve()
 // Relève des demandes de devis des clients dans la boîte contact@ (si DEMANDES_SOURCE est renseigné)
 const arreterReleveDemandes = demarrerReleveDemandes()
+// Échéances des fiches techniciens (titres de séjour, visites médicales, habilitations) : notifications à la direction
+const arreterAlertes = demarrerAlertesTechniciens()
 // Regroupe en fils les demandes reçues avant la mise en place des fils (une seule fois)
 void regrouperAnciens().catch((err) => logger.error({ err }, 'demandes mail : regroupement des anciens mails en échec'))
 // Range dans la boîte Devis ou Intervention les demandes reçues avant les demandes d'intervention (une seule fois)
@@ -33,6 +36,7 @@ async function shutdown(signal: string) {
   logger.info(`${signal} reçu, arrêt en cours…`)
   arreterReleve()
   arreterReleveDemandes()
+  arreterAlertes()
   server.close(async () => {
     await prisma.$disconnect()
     process.exit(0)

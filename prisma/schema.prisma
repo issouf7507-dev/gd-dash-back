@@ -113,6 +113,12 @@ enum TypeClient {
   ENTREPRISE  @map("Entreprise")
 }
 
+/// Gros chantier (marché, plusieurs semaines) ou petit chantier (quelques jours)
+enum TypeChantier {
+  GROS  @map("Gros chantier")
+  PETIT @map("Petit chantier")
+}
+
 enum ValidationIntervention {
   A_VALIDER @map("À valider")
   VALIDEE   @map("Validée")
@@ -122,6 +128,24 @@ enum ValidationIntervention {
 enum TypeIntervenant {
   INTERNE       @map("Interne")
   SOUS_TRAITANT @map("Sous-traitant")
+}
+
+/// Nature d'une ligne de feuille d'heures
+enum NatureHeure {
+  PRODUCTIVE     @map("Productive")
+  NON_PRODUCTIVE @map("Non productive")
+  ABSENCE        @map("Absence")
+  RECUPERATION   @map("Récupération")
+}
+
+/// Thème d'un commentaire de suivi sur un technicien
+enum ThemeSuivi {
+  QUALITE      @map("Qualité du travail")
+  RENDEMENT    @map("Rendement")
+  COMPORTEMENT @map("Comportement professionnel")
+  COMPETENCES  @map("Compétences")
+  AMELIORATION @map("Axes d’amélioration")
+  AUTRE        @map("Autre")
 }
 
 enum SourceDevis {
@@ -181,24 +205,29 @@ model Utilisateur {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  devisConduits         Devis[]           @relation("DevisConducteur")
-  chantiersCharges      Chantier[]        @relation("ChantierChargeAffaires")
-  observations          Observation[]
-  relancesEnvoyees      Relance[]
-  devisValides          Devis[]           @relation("DevisValidePar")
-  suivisDevis           SuiviDevis[]
-  jetons                JetonAuth[]
-  auditLogs             AuditLog[]
-  importsTraites        ImportMail[]      @relation("ImportTraitePar")
-  demandesTraitees      DemandeMail[]     @relation("DemandeTraiteePar")
-  demandesAffectees     DemandeMail[]     @relation("DemandeAffecteeA")
-  mailsEnvoyes          MailEnvoye[]
-  tickets               Ticket[]
-  messagesTickets       TicketMessage[]
-  notifications         Notification[]
-  exercicesGestion      ExerciceGestion[]
-  interventionsValidees Intervention[]    @relation("InterventionsValidees")
-  equipes               Equipe[]
+  devisConduits           Devis[]                 @relation("DevisConducteur")
+  chantiersCharges        Chantier[]              @relation("ChantierChargeAffaires")
+  chantiersConduits       Chantier[]              @relation("ChantierConducteur")
+  chantiersValides        Chantier[]              @relation("ChantiersValides")
+  commentairesTechniciens CommentaireTechnicien[]
+  heuresSaisies           HeureTechnicien[]       @relation("HeuresSaisies")
+  heuresValidees          HeureTechnicien[]       @relation("HeuresValidees")
+  observations            Observation[]
+  relancesEnvoyees        Relance[]
+  devisValides            Devis[]                 @relation("DevisValidePar")
+  suivisDevis             SuiviDevis[]
+  jetons                  JetonAuth[]
+  auditLogs               AuditLog[]
+  importsTraites          ImportMail[]            @relation("ImportTraitePar")
+  demandesTraitees        DemandeMail[]           @relation("DemandeTraiteePar")
+  demandesAffectees       DemandeMail[]           @relation("DemandeAffecteeA")
+  mailsEnvoyes            MailEnvoye[]
+  tickets                 Ticket[]
+  messagesTickets         TicketMessage[]
+  notifications           Notification[]
+  exercicesGestion        ExerciceGestion[]
+  interventionsValidees   Intervention[]          @relation("InterventionsValidees")
+  equipes                 Equipe[]
 
   @@map("utilisateurs")
 }
@@ -278,9 +307,34 @@ model Intervenant {
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
 
+  // ── Fiche technicien ──
+  /// Nom court affiché dans le planning
+  pseudo                        String?   @db.VarChar(50)
+  dateNaissance                 DateTime? @db.Date
+  email                         String?   @db.VarChar(191)
+  /// Chef d'équipe, compagnon, apprenti…
+  poste                         String?   @db.VarChar(60)
+  /// Société de rattachement (G.D. Couverture…)
+  societe                       String?   @db.VarChar(100)
+  dateEntree                    DateTime? @db.Date
+  vehiculeType                  String?   @db.VarChar(100)
+  vehiculeImmatriculation       String?   @db.VarChar(20)
+  titreSejourExpiration         DateTime? @db.Date
+  autorisationTravailExpiration DateTime? @db.Date
+  visiteMedicaleDerniere        DateTime? @db.Date
+  visiteMedicaleProchaine       DateTime? @db.Date
+  /// Heures contractuelles par semaine
+  heuresHebdo                   Decimal   @default(35) @db.Decimal(5, 2)
+
   interventions       Intervention[]
   /// Interventions où il fait partie de l'équipe
-  interventionsEquipe Intervention[] @relation("EquipeIntervention")
+  interventionsEquipe Intervention[]           @relation("EquipeIntervention")
+  chantiersDiriges    Chantier[]               @relation("ChefChantier")
+  chantiersEquipe     Chantier[]               @relation("EquipeChantier")
+  habilitations       HabilitationTechnicien[]
+  documents           DocumentTechnicien[]
+  commentairesSuivi   CommentaireTechnicien[]
+  heures              HeureTechnicien[]
 
   @@map("intervenants")
 }
@@ -346,47 +400,48 @@ model Devis {
 }
 
 model Intervention {
-  id              String                 @id @default(cuid())
-  numero          String                 @unique @db.VarChar(50)
-  planification   Planification          @default(A_PLANIFIER)
-  categorie       Categorie
-  clientId        String
-  client          Client                 @relation(fields: [clientId], references: [id])
-  adresse         String                 @db.VarChar(500)
+  id                String                 @id @default(cuid())
+  numero            String                 @unique @db.VarChar(50)
+  planification     Planification          @default(A_PLANIFIER)
+  categorie         Categorie
+  clientId          String
+  client            Client                 @relation(fields: [clientId], references: [id])
+  adresse           String                 @db.VarChar(500)
   /// Site d'intervention : code postal, commune et position (Base Adresse Nationale)
-  codePostal      String?                @db.VarChar(10)
-  ville           String?                @db.VarChar(100)
-  latitude        Float?
-  longitude       Float?
-  descriptif      String                 @db.Text
-  technicienId    String?
-  technicien      Intervenant?           @relation(fields: [technicienId], references: [id], onDelete: SetNull)
+  codePostal        String?                @db.VarChar(10)
+  ville             String?                @db.VarChar(100)
+  latitude          Float?
+  longitude         Float?
+  descriptif        String                 @db.Text
+  technicienId      String?
+  technicien        Intervenant?           @relation(fields: [technicienId], references: [id], onDelete: SetNull)
   /// Autres techniciens et sous-traitants qui travaillent sur l'intervention (avec le technicien responsable)
-  equipe          Intervenant[]          @relation("EquipeIntervention")
-  heuresPrevues   Decimal?               @db.Decimal(8, 2)
-  budgetAlloue    Decimal?               @db.Decimal(12, 2)
+  equipe            Intervenant[]          @relation("EquipeIntervention")
+  heuresPrevues     Decimal?               @db.Decimal(8, 2)
+  budgetAlloue      Decimal?               @db.Decimal(12, 2)
   /// Validation par la Direction ou l'Admin (équipe, heures, budget)
-  validation      ValidationIntervention @default(A_VALIDER)
-  validationMotif String?                @db.VarChar(500)
-  valideParId     String?
-  valideur        Utilisateur?           @relation("InterventionsValidees", fields: [valideParId], references: [id], onDelete: SetNull)
-  valideLe        DateTime?
-  datePassage     DateTime?              @db.Date
-  statutADCI      StatutADCI             @default(NON_TRAITE)
-  validePar       String?                @db.VarChar(100)
-  numeroFacture   String?                @db.VarChar(50)
+  validation        ValidationIntervention @default(A_VALIDER)
+  validationMotif   String?                @db.VarChar(500)
+  valideParId       String?
+  valideur          Utilisateur?           @relation("InterventionsValidees", fields: [valideParId], references: [id], onDelete: SetNull)
+  valideLe          DateTime?
+  datePassage       DateTime?              @db.Date
+  statutADCI        StatutADCI             @default(NON_TRAITE)
+  validePar         String?                @db.VarChar(100)
+  numeroFacture     String?                @db.VarChar(50)
   /// Lien réel vers le devis ; numeroDevis garde le numéro saisi s'il ne correspond à aucun devis connu
-  devisId         String?
-  devis           Devis?                 @relation(fields: [devisId], references: [id], onDelete: SetNull)
-  numeroDevis     String?                @db.VarChar(50)
+  devisId           String?
+  devis             Devis?                 @relation(fields: [devisId], references: [id], onDelete: SetNull)
+  numeroDevis       String?                @db.VarChar(50)
   /// Numéro de devis venant d'ADCI (saisi à la main, absent de la plateforme)
-  devisADCI       Boolean                @default(false)
-  commentaires    String                 @db.Text
-  demandes        DemandeMail[]
+  devisADCI         Boolean                @default(false)
+  commentaires      String                 @db.Text
+  demandes          DemandeMail[]
   /// Pièces jointes (photos, PDF, plans, documents)
-  pieces          PieceIntervention[]
-  createdAt       DateTime               @default(now())
-  updatedAt       DateTime               @updatedAt
+  pieces            PieceIntervention[]
+  heuresTechniciens HeureTechnicien[]
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
 
   @@index([statutADCI])
   @@index([datePassage])
@@ -418,39 +473,60 @@ model PieceIntervention {
 // ─────────────────────────────────────────────────────────────
 
 model Chantier {
-  id                  String         @id @default(cuid())
-  numero              String         @unique @db.VarChar(50)
+  id                  String                 @id @default(cuid())
+  numero              String                 @unique @db.VarChar(50)
+  type                TypeChantier           @default(GROS)
+  /// Libellé des travaux (ex. « Réfection de la couverture »)
+  designation         String?                @db.VarChar(500)
   /// Un chantier peut regrouper plusieurs devis, ex. ["DGD26-0506/1","DGD26-0507"]
   devisNumeros        Json
-  adresse             String         @db.VarChar(500)
+  adresse             String                 @db.VarChar(500)
   /// Site d'intervention : code postal, commune et position (Base Adresse Nationale)
-  codePostal          String?        @db.VarChar(10)
-  ville               String?        @db.VarChar(100)
+  codePostal          String?                @db.VarChar(10)
+  ville               String?                @db.VarChar(100)
   latitude            Float?
   longitude           Float?
   clientId            String
-  client              Client         @relation(fields: [clientId], references: [id])
+  client              Client                 @relation(fields: [clientId], references: [id])
   categorie           Categorie
-  equipes             String         @db.VarChar(500)
-  statut              StatutChantier @default(A_VENIR)
+  equipes             String                 @db.VarChar(500)
+  statut              StatutChantier         @default(A_VENIR)
   chargeAffairesId    String?
-  chargeAffaires      Utilisateur?   @relation("ChantierChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
-  dateDebut           DateTime?      @db.Date
-  dateFin             DateTime?      @db.Date
-  montantMarcheHT     Decimal?       @db.Decimal(12, 2)
-  budgetSousTraitance Decimal?       @db.Decimal(12, 2)
-  deboursePrevu       Decimal?       @db.Decimal(12, 2)
-  debourseReel        Decimal?       @db.Decimal(12, 2)
-  createdAt           DateTime       @default(now())
-  updatedAt           DateTime       @updatedAt
+  chargeAffaires      Utilisateur?           @relation("ChantierChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
+  conducteurId        String?
+  conducteur          Utilisateur?           @relation("ChantierConducteur", fields: [conducteurId], references: [id], onDelete: SetNull)
+  /// Équipe : chef d'équipe et autres techniciens / sous-traitants, heures prévues et budget, validés par la Direction ou l'Admin
+  technicienId        String?
+  technicien          Intervenant?           @relation("ChefChantier", fields: [technicienId], references: [id], onDelete: SetNull)
+  equipe              Intervenant[]          @relation("EquipeChantier")
+  heuresPrevues       Decimal?               @db.Decimal(8, 2)
+  budgetAlloue        Decimal?               @db.Decimal(12, 2)
+  validation          ValidationIntervention @default(A_VALIDER)
+  validationMotif     String?                @db.VarChar(500)
+  valideParId         String?
+  valideur            Utilisateur?           @relation("ChantiersValides", fields: [valideParId], references: [id], onDelete: SetNull)
+  valideLe            DateTime?
+  dateDebut           DateTime?              @db.Date
+  dateFin             DateTime?              @db.Date
+  montantMarcheHT     Decimal?               @db.Decimal(12, 2)
+  budgetSousTraitance Decimal?               @db.Decimal(12, 2)
+  deboursePrevu       Decimal?               @db.Decimal(12, 2)
+  debourseReel        Decimal?               @db.Decimal(12, 2)
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
 
-  observations Observation[]
-  factures     Facture[]
-  demandes     DemandeMail[]
+  observations      Observation[]
+  factures          Facture[]
+  demandes          DemandeMail[]
+  heuresTechniciens HeureTechnicien[]
 
   @@index([statut])
   @@index([clientId])
   @@index([chargeAffairesId])
+  @@index([conducteurId])
+  @@index([technicienId])
+  @@index([type])
+  @@index([validation])
   @@map("chantiers")
 }
 
@@ -851,4 +927,81 @@ model ExerciceGestion {
   updatedAt     DateTime     @updatedAt
 
   @@map("exercices_gestion")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Fiche technicien : habilitations, documents, suivi, feuilles d'heures
+// ─────────────────────────────────────────────────────────────
+
+/// Habilitation (électrique, travail en hauteur, CACES…) et sa validité
+model HabilitationTechnicien {
+  id             String      @id @default(cuid())
+  intervenantId  String
+  intervenant    Intervenant @relation(fields: [intervenantId], references: [id], onDelete: Cascade)
+  libelle        String      @db.VarChar(150)
+  dateObtention  DateTime?   @db.Date
+  dateExpiration DateTime?   @db.Date
+  createdAt      DateTime    @default(now())
+
+  @@index([intervenantId])
+  @@map("habilitations_techniciens")
+}
+
+/// Document joint à la fiche (titre de séjour, aptitude médicale, attestation…), stocké sur disque sous un nom aléatoire
+model DocumentTechnicien {
+  id            String      @id @default(cuid())
+  intervenantId String
+  intervenant   Intervenant @relation(fields: [intervenantId], references: [id], onDelete: Cascade)
+  nom           String      @db.VarChar(255)
+  type          String      @db.VarChar(100)
+  taille        Int
+  fichier       String      @db.VarChar(255)
+  createdAt     DateTime    @default(now())
+
+  @@index([intervenantId])
+  @@map("documents_techniciens")
+}
+
+/// Commentaire de suivi (qualité, rendement, comportement…) : date et auteur enregistrés automatiquement
+model CommentaireTechnicien {
+  id            String       @id @default(cuid())
+  intervenantId String
+  intervenant   Intervenant  @relation(fields: [intervenantId], references: [id], onDelete: Cascade)
+  theme         ThemeSuivi
+  texte         String       @db.Text
+  auteurId      String?
+  auteur        Utilisateur? @relation(fields: [auteurId], references: [id], onDelete: SetNull)
+  /// Nom de l'auteur au moment du commentaire (gardé si le compte est supprimé)
+  auteurNom     String       @db.VarChar(200)
+  createdAt     DateTime     @default(now())
+
+  @@index([intervenantId, createdAt])
+  @@map("commentaires_techniciens")
+}
+
+/// Ligne de feuille d'heures. Seules les lignes validées alimentent le compteur d'heures.
+model HeureTechnicien {
+  id             String        @id @default(cuid())
+  intervenantId  String
+  intervenant    Intervenant   @relation(fields: [intervenantId], references: [id], onDelete: Cascade)
+  date           DateTime      @db.Date
+  heures         Decimal       @db.Decimal(5, 2)
+  nature         NatureHeure
+  interventionId String?
+  intervention   Intervention? @relation(fields: [interventionId], references: [id], onDelete: SetNull)
+  chantierId     String?
+  chantier       Chantier?     @relation(fields: [chantierId], references: [id], onDelete: SetNull)
+  commentaire    String?       @db.VarChar(300)
+  saisieParId    String?
+  saisiePar      Utilisateur?  @relation("HeuresSaisies", fields: [saisieParId], references: [id], onDelete: SetNull)
+  validee        Boolean       @default(false)
+  valideParId    String?
+  validePar      Utilisateur?  @relation("HeuresValidees", fields: [valideParId], references: [id], onDelete: SetNull)
+  valideLe       DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([intervenantId, date])
+  @@index([validee])
+  @@map("heures_techniciens")
 }
