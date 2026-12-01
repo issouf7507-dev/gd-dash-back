@@ -1,0 +1,114 @@
+// Chantiers : type (gros / petit), équipe, heures, budget et plage validés par la Direction ; création depuis un devis validé.
+import request from 'supertest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createApp } from '../../app.ts'
+import { ResultatDevis, Role } from '../../generated/prisma/client.ts'
+import { hashPassword } from '../../lib/password.ts'
+import { prisma } from '../../lib/prisma.ts'
+
+if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests doivent tourner sur la base gd_test')
+
+const app = createApp()
+const PASSWORD = 'MotDePasse-Test-123'
+type Agent = ReturnType<typeof request.agent>
+let direction: Agent
+let charge: Agent
+const ids: Record<string, string> = {}
+
+beforeAll(async () => {
+  await prisma.notification.deleteMany()
+  await prisma.facture.deleteMany()
+  await prisma.demandeMail.deleteMany()
+  await prisma.chantier.deleteMany()
+  await prisma.intervention.deleteMany()
+  await prisma.importMail.deleteMany()
+  await prisma.devis.deleteMany()
+  await prisma.intervenant.deleteMany()
+  await prisma.client.deleteMany()
+  await prisma.utilisateur.deleteMany()
+  const passwordHash = await hashPassword(PASSWORD)
+  const agent = async (prenom: string, role: Role) => {
+    await prisma.utilisateur.create({ data: { prenom, nom: 'TEST', email: `${prenom}@test.local`, role, passwordHash } })
+    const a = request.agent(app)
+    await a.post('/api/auth/login').send({ email: `${prenom}@test.local`, password: PASSWORD }).expect(200)
+    return a
+  }
+  direction = await agent('direction', Role.DIRECTION)
+  charge = await agent('charge', Role.CHARGE_AFFAIRES)
+  ids.client = (await prisma.client.create({ data: { nom: 'Syndic test' } })).id
+  ids.chef = (await prisma.intervenant.create({ data: { nom: 'Chef', specialites: [] } })).id
+  ids.compagnon = (await prisma.intervenant.create({ data: { nom: 'Compagnon', specialites: [] } })).id
+  const devis = (numero: string, data: object) =>
+    prisma.devis.create({ data: { numero, categorie: 'COUVERTURE', clientId: ids.client, adresse: '1 rue', descriptif: 'Réfection', commentaires: '', ...data } })
+  ids.devisBrouillon = (await devis('DGD-1', {})).id
+  ids.devisAccepte = (await devis('DGD-2', { resultat: ResultatDevis.ACCEPTE })).id
+})
+
+afterAll(async () => {
+  await prisma.chantier.deleteMany()
+  await prisma.devis.deleteMany()
+  await prisma.intervenant.deleteMany()
+  await prisma.client.deleteMany()
+  await prisma.$disconnect()
+})
+
+const chantier = (numero: string, extra: object = {}) => ({
+  numero,
+  adresse: '1 rue',
+  clientId: ids.client,
+  categorie: 'Couverture',
+  type: 'Petit chantier',
+  technicienId: ids.chef,
+  equipeIds: [ids.chef, ids.compagnon],
+  heuresPrevues: 40,
+  budgetAlloue: 3000,
+  dateDebut: '2026-12-07',
+  dateFin: '2026-12-11',
+  ...extra,
+})
+
+describe('chantiers : équipe, heures, budget, plage', () => {
+  it('créé par un chargé d’affaires : à valider, direction prévenue ; le chef n’est pas répété dans l’équipe', async () => {
+    const c = (await charge.post('/api/chantiers').send(chantier('CHTP-1')).expect(201)).body.data
+    ids.chantier = c.id
+    expect(c).toMatchObject({ type: 'Petit chantier', validation: 'À valider', technicienId: ids.chef, equipeIds: [ids.compagnon], heuresPrevues: 40, budgetAlloue: 3000 })
+    expect(await prisma.notification.count({ where: { type: 'validation-chantier' } })).toBe(1)
+  })
+
+  it('plage incohérente refusée', async () => {
+    await charge.post('/api/chantiers').send(chantier('CHTP-2', { dateDebut: '2026-12-10', dateFin: '2026-12-01' })).expect(400)
+    await charge.patch(`/api/chantiers/${ids.chantier}`).send({ dateFin: '2026-12-01' }).expect(400)
+  })
+
+  it('validation et refus réservés à la direction ; une modification de plage relance la validation', async () => {
+    expect((await charge.post(`/api/chantiers/${ids.chantier}/validation`).send({ decision: 'Validée' })).status).toBe(403)
+    await direction.post(`/api/chantiers/${ids.chantier}/validation`).send({ decision: 'Refusée' }).expect(400)
+    const v = (await direction.post(`/api/chantiers/${ids.chantier}/validation`).send({ decision: 'Validée' }).expect(200)).body.data
+    expect(v).toMatchObject({ validation: 'Validée', valideParId: expect.any(String) })
+    // Désignation seule : reste validé
+    expect((await charge.patch(`/api/chantiers/${ids.chantier}`).send({ designation: 'Toiture' }).expect(200)).body.data.validation).toBe('Validée')
+    const m = (await charge.patch(`/api/chantiers/${ids.chantier}`).send({ dateFin: '2026-12-18' }).expect(200)).body.data
+    expect(m).toMatchObject({ validation: 'À valider', equipeIds: [ids.compagnon] })
+  })
+
+  it('créé par la direction : validé d’office', async () => {
+    const c = (await direction.post('/api/chantiers').send(chantier('CHT-3', { type: 'Gros chantier' })).expect(201)).body.data
+    expect(c).toMatchObject({ type: 'Gros chantier', validation: 'Validée' })
+  })
+
+  it('depuis un devis : seulement s’il est validé ou accepté, et le devis est rattaché', async () => {
+    const r = await charge.post('/api/chantiers').send(chantier('CHT-4', { devisId: ids.devisBrouillon }))
+    expect(r.status).toBe(409)
+    expect(r.body.error.message).toMatch(/pas encore validé/)
+    const c = (await charge.post('/api/chantiers').send(chantier('CHT-5', { devisId: ids.devisAccepte })).expect(201)).body.data
+    expect(c.devisNumeros).toEqual(['DGD-2'])
+  })
+
+  it('heures prévues du chantier dans la fiche du technicien, réparties sur les jours ouvrés de la plage', async () => {
+    const fiche = (await direction.get(`/api/intervenants/${ids.compagnon}/fiche`).expect(200)).body.data
+    const duChantier = fiche.planifiees.filter((p: { chantierId: string }) => p.chantierId === ids.chantier)
+    // 40 h ÷ 2 membres = 20 h, sur les 10 jours ouvrés du 7 au 18 décembre
+    expect(duChantier).toHaveLength(10)
+    expect(duChantier[0]).toMatchObject({ date: '2026-12-07', heures: 2, numero: 'CHTP-1' })
+  })
+})

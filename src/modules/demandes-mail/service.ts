@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { env } from '../../config/env.ts'
-import { BoiteDemande, Prisma, ResultatDevis, SourceDevis, StatutDemande, type Role } from '../../generated/prisma/client.ts'
+import { BoiteDemande, Prisma, ResultatDevis, SourceDevis, StatutDemande, ValidationIntervention, type Role, type Utilisateur } from '../../generated/prisma/client.ts'
 import { ConflictError } from '../../lib/app-error.ts'
 import { logger } from '../../lib/logger.ts'
 import { isUniqueViolation } from '../../lib/prisma-errors.ts'
@@ -13,6 +13,7 @@ import { prisma } from '../../lib/prisma.ts'
 import { toDevisCreate, type DevisInput } from '../devis/schema.ts'
 import { boiteDemande } from '../../lib/labels.ts'
 import { toChantierData, type ChantierInput } from '../chantiers/routes.ts'
+import { avecEquipe as avecEquipeChantier, demanderValidation as demanderValidationChantier, validationCreation as validationChantier } from '../chantiers/validation.ts'
 import { avecEquipe, demanderValidation, toInterventionData, validationCreation, type InterventionInput } from '../interventions/routes.ts'
 import { decoderMail } from '../import-mail/lecture.ts'
 import type { Rapprochement } from '../import-mail/match-client.ts'
@@ -148,16 +149,22 @@ export function chantierPropose(d: DonneesDemande): Partial<ChantierInput> & { o
  * Crée le chantier à partir d'une demande, ouvre son journal avec le texte de la demande (s'il y en a un)
  * et marque la demande « Chantier créé », en une seule transaction.
  */
-export async function creerChantierDepuisDemande(demandeId: string, input: ChantierInput, observation: string, userId: string) {
-  return prisma.$transaction(async (tx) => {
+export async function creerChantierDepuisDemande(demandeId: string, input: ChantierInput, observation: string, user: Utilisateur) {
+  const userId = user.id
+  const chantier = await prisma.$transaction(async (tx) => {
     await marquerTraitee(tx, demandeId, { statut: StatutDemande.CHANTIER_CREE, traiteParId: userId, traiteLe: new Date() })
-    const chantier = await tx.chantier.create({ data: toChantierData(input) as Prisma.ChantierUncheckedCreateInput })
+    const chantier = await tx.chantier.create({
+      data: { ...toChantierData(input, true), ...validationChantier(user) } as Prisma.ChantierUncheckedCreateInput,
+      include: avecEquipeChantier,
+    })
     if (observation.trim()) {
       await tx.observation.create({ data: { chantierId: chantier.id, date: new Date(new Date().toISOString().slice(0, 10)), texte: observation.trim(), auteurId: userId } })
     }
     await tx.demandeMail.update({ where: { id: demandeId }, data: { chantierId: chantier.id } })
     return chantier
   })
+  if (chantier.validation === ValidationIntervention.A_VALIDER) await demanderValidationChantier(chantier, user, false)
+  return chantier
 }
 
 /** Rattache la demande à un chantier existant (ex. compte-rendu d'un chantier en cours) et ajoute son texte au journal. */

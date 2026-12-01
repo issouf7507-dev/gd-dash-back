@@ -72,6 +72,8 @@ const schema = z.object({
   PHOTOS_STOCKAGE: z.string().default('data/photos'),
   /** Dossier des pièces jointes des interventions (à inclure dans les sauvegardes) */
   PIECES_INTERVENTIONS_STOCKAGE: z.string().default('data/pieces-interventions'),
+  /** Dossier des documents des fiches techniciens (titres de séjour, aptitudes…) : à inclure dans les sauvegardes */
+  TECHNICIENS_DOCUMENTS_STOCKAGE: z.string().default('data/documents-techniciens'),
   /** Adresse publique du front, pour les liens envoyés par email (invitation, mot de passe oublié). Vide : CORS_ORIGIN. */
   APP_URL: z.string().optional().transform((v) => v || undefined),
 })
