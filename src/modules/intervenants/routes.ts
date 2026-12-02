@@ -1,5 +1,5 @@
 import { CATEGORIES, TYPES_INTERVENANT, type Categorie } from '@gd/shared/types'
-import { alertes, NATURES_HEURE, THEMES_SUIVI } from '@gd/shared/techniciens'
+import { alertes, coutHoraire, MODES_TARIF, NATURES_HEURE, THEMES_SUIVI, venteHoraire, type ContratTechnicien, type ModeTarif } from '@gd/shared/techniciens'
 import { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
@@ -19,10 +19,29 @@ import { DOCUMENTS_MAX_PAR_TECHNICIEN, dossierDocuments, ecrireDocument, effacer
 /** Direction et administrateurs : fiche complète (données administratives, documents) et modification */
 const estGestionnaire = (u: Utilisateur | undefined) => u?.role === Role.DIRECTION || u?.role === Role.ADMIN
 const aujourdhui = () => new Date().toISOString().slice(0, 10)
+/** Coût horaire et prix de vente (choix d'une équipe) : aussi les chargés d'affaires, qui suivent les budgets */
+const voitCouts = (u: Utilisateur | undefined) => estGestionnaire(u) || u?.role === Role.CHARGE_AFFAIRES
+
+const decimal = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
+const contratDto = (t: Intervenant): ContratTechnicien => ({
+  contrat: t.contrat,
+  categorieSalarie: t.categorieSalarie,
+  qualification: t.qualification,
+  qualificationComplement: t.qualificationComplement,
+  nature: t.nature,
+  modeTarif: (MODES_TARIF as readonly string[]).includes(t.modeTarif) ? (t.modeTarif as ModeTarif) : 'Horaire',
+  tauxBrut: decimal(t.tauxBrut),
+  coefCharge: decimal(t.coefCharge),
+  prixVente: decimal(t.prixVente),
+  panier: decimal(t.panier),
+  panierComplementaire: decimal(t.panierComplementaire),
+  transport: decimal(t.transport),
+})
 
 type AvecHabilitations = Intervenant & { habilitations?: { libelle: string; dateExpiration: Date | null }[] }
 
-export const toIntervenantDto = (t: AvecHabilitations, gestionnaire = false) => ({
+/** gestionnaire : contrat complet et alertes ; couts : coût horaire et prix de vente à l'heure */
+export const toIntervenantDto = (t: AvecHabilitations, gestionnaire = false, couts = gestionnaire) => ({
   id: t.id,
   nom: t.nom,
   type: typeIntervenant.label(t.type),
@@ -37,6 +56,8 @@ export const toIntervenantDto = (t: AvecHabilitations, gestionnaire = false) => 
   vehiculeType: t.vehiculeType,
   vehiculeImmatriculation: t.vehiculeImmatriculation,
   heuresHebdo: Number(t.heuresHebdo),
+  ...(gestionnaire && { contrat: contratDto(t) }),
+  ...(couts && { coutHoraire: coutHoraire(contratDto(t), Number(t.heuresHebdo)), venteHoraire: venteHoraire(contratDto(t), Number(t.heuresHebdo)) }),
   ...(gestionnaire && t.habilitations && { alertes: alertes(administratifDto(t), habilitationsDto(t.habilitations), aujourdhui()).length }),
 })
 
@@ -100,8 +121,23 @@ const createSchema = z.object({
   autorisationTravailExpiration: date.default(null),
   visiteMedicaleDerniere: date.default(null),
   visiteMedicaleProchaine: date.default(null),
+  contrat: texte(40).default(null),
+  categorieSalarie: texte(40).default(null),
+  qualification: texte(100).default(null),
+  qualificationComplement: texte(200).default(null),
+  nature: texte(100).default(null),
+  modeTarif: z.enum(MODES_TARIF).default('Horaire'),
+  tauxBrut: z.number().nonnegative().max(99_999).nullable().default(null),
+  coefCharge: z.number().min(0.5).max(5).nullable().default(null),
+  prixVente: z.number().nonnegative().max(99_999).nullable().default(null),
+  panier: z.number().nonnegative().max(9_999).nullable().default(null),
+  panierComplementaire: z.number().nonnegative().max(9_999).nullable().default(null),
+  transport: z.number().nonnegative().max(9_999).nullable().default(null),
 })
-const updateSchema = createSchema.partial()
+/** Modification : seuls les champs envoyés changent (sans les valeurs par défaut de la création) */
+const updateSchema = z.object(
+  Object.fromEntries(Object.entries(createSchema.shape).map(([k, sc]) => [k, (sc instanceof z.ZodDefault ? sc.unwrap() : sc).optional()])),
+) as unknown as ReturnType<typeof createSchema.partial>
 type Input = Partial<z.infer<typeof createSchema>>
 
 const toData = ({ type, dateEntree, dateNaissance, titreSejourExpiration, autorisationTravailExpiration, visiteMedicaleDerniere, visiteMedicaleProchaine, ...v }: Input) =>
@@ -143,7 +179,7 @@ intervenantsRouter.get('/', async (_req, res) => {
     orderBy: { nom: 'asc' },
     include: gestionnaire ? { habilitations: { select: { libelle: true, dateExpiration: true } } } : undefined,
   })
-  ok(res, list.map((t) => toIntervenantDto(t, gestionnaire)))
+  ok(res, list.map((t) => toIntervenantDto(t, gestionnaire, voitCouts(res.locals.user))))
 })
 
 const idsSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) })
@@ -154,14 +190,16 @@ intervenantsRouter.post('/supprimer', canWrite, validate({ body: idsSchema }), a
 
 intervenantsRouter.post('/', canWrite, validate({ body: createSchema }), async (_req, res) => {
   const t = await prisma.intervenant.create({ data: toData(res.locals.body as Input) as Prisma.IntervenantCreateInput }).catch(conflict)
-  ok(res, toIntervenantDto(t), { status: 201 })
+  ok(res, toIntervenantDto(t, true), { status: 201 })
 })
 
 intervenantsRouter.patch('/:id', canWrite, validate({ params: idParams, body: updateSchema }), async (_req, res) => {
   const id = res.locals.params.id as string
   await existe(id)
-  const t = await prisma.intervenant.update({ where: { id }, data: toData(res.locals.body as Input) }).catch(conflict)
-  ok(res, toIntervenantDto(t))
+  const t = await prisma.intervenant
+    .update({ where: { id }, data: toData(res.locals.body as Input), include: { habilitations: { select: { libelle: true, dateExpiration: true } } } })
+    .catch(conflict)
+  ok(res, toIntervenantDto(t, true))
 })
 
 intervenantsRouter.delete('/:id', canWrite, validate({ params: idParams }), async (_req, res) => {

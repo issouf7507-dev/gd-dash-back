@@ -326,6 +326,26 @@ model Intervenant {
   /// Heures contractuelles par semaine
   heuresHebdo                   Decimal   @default(35) @db.Decimal(5, 2)
 
+  // ── Contrat et taux (direction et administrateurs) ──
+  /// CDI, CDD, intérim, apprentissage, sous-traitance…
+  contrat                 String?  @db.VarChar(40)
+  /// Ouvrier, ETAM, cadre
+  categorieSalarie        String?  @db.VarChar(40)
+  /// Ex. « Compagnon professionnel - N3P1 »
+  qualification           String?  @db.VarChar(100)
+  qualificationComplement String?  @db.VarChar(200)
+  nature                  String?  @db.VarChar(100)
+  /// Taux à l'heure ou à la journée : Horaire, Journalier
+  modeTarif               String   @default("Horaire") @db.VarChar(20)
+  tauxBrut                Decimal? @db.Decimal(10, 2)
+  /// Coefficient de charges patronales (1 : sans charge)
+  coefCharge              Decimal? @db.Decimal(6, 3)
+  prixVente               Decimal? @db.Decimal(10, 2)
+  /// Indemnités par jour travaillé (€)
+  panier                  Decimal? @db.Decimal(8, 2)
+  panierComplementaire    Decimal? @db.Decimal(8, 2)
+  transport               Decimal? @db.Decimal(8, 2)
+
   interventions       Intervention[]
   /// Interventions où il fait partie de l'équipe
   interventionsEquipe Intervention[]           @relation("EquipeIntervention")

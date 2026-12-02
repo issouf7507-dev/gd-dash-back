@@ -11,14 +11,14 @@ import { prisma } from '../src/lib/prisma.ts'
 /** Mot de passe des comptes de test (modifiable avec TEST_PASSWORD dans .env) */
 const MOT_DE_PASSE = process.env.TEST_PASSWORD || 'Essai-Local-2026'
 
-const TECHNICIENS: { nom: string; type: TypeIntervenant; specialites: string[]; telephone: string }[] = [
+const TECHNICIENS: ({ nom: string; type: TypeIntervenant; specialites: string[]; telephone: string } & Partial<Pick<Prisma.IntervenantCreateInput, 'contrat' | 'modeTarif' | 'tauxBrut' | 'coefCharge' | 'prixVente'>>)[] = [
   { nom: 'Karim BENALI (test)', type: TypeIntervenant.INTERNE, specialites: ['Couverture'], telephone: '06 00 00 00 01' },
   { nom: 'Lucas MARTIN (test)', type: TypeIntervenant.INTERNE, specialites: ['Couverture', 'Étanchéité'], telephone: '06 00 00 00 02' },
   { nom: 'Moussa DIALLO (test)', type: TypeIntervenant.INTERNE, specialites: ['Plomberie'], telephone: '06 00 00 00 03' },
   { nom: 'Jean DUPUIS (test)', type: TypeIntervenant.INTERNE, specialites: ['Ravalement / Peinture'], telephone: '06 00 00 00 04' },
   { nom: 'Samir HADDAD (test)', type: TypeIntervenant.INTERNE, specialites: ['Couverture', 'Plomberie'], telephone: '06 00 00 00 05' },
-  { nom: 'Toitures Express (test)', type: TypeIntervenant.SOUS_TRAITANT, specialites: ['Couverture'], telephone: '01 00 00 00 01' },
-  { nom: 'Étanch’Pro (test)', type: TypeIntervenant.SOUS_TRAITANT, specialites: ['Étanchéité'], telephone: '01 00 00 00 02' },
+  { nom: 'Toitures Express (test)', type: TypeIntervenant.SOUS_TRAITANT, specialites: ['Couverture'], telephone: '01 00 00 00 01', contrat: 'Sous-traitance', modeTarif: 'Journalier', tauxBrut: 320, coefCharge: 1, prixVente: 480 },
+  { nom: 'Étanch’Pro (test)', type: TypeIntervenant.SOUS_TRAITANT, specialites: ['Étanchéité'], telephone: '01 00 00 00 02', contrat: 'Sous-traitance', modeTarif: 'Horaire', tauxBrut: 48, coefCharge: 1, prixVente: 70 },
   { nom: 'Plomberie Rapide (test)', type: TypeIntervenant.SOUS_TRAITANT, specialites: ['Plomberie'], telephone: '01 00 00 00 03' },
 ]
 
@@ -58,6 +58,7 @@ function hasard(graine: number) {
  */
 const FICHES: Record<string, Prisma.IntervenantUpdateInput & { habilitations: [string, number | null, number | null][]; productivite: number }> = {
   'Karim BENALI (test)': {
+    contrat: 'CDI', categorieSalarie: 'Ouvrier', qualification: 'Chef d’équipe - N4P2', tauxBrut: 21.5, coefCharge: 1.45, prixVente: 65, panier: 11.4, transport: 6,
     pseudo: 'Karim',
     poste: 'Chef d’équipe',
     email: 'karim.benali@exemple.fr',
@@ -75,6 +76,7 @@ const FICHES: Record<string, Prisma.IntervenantUpdateInput & { habilitations: [s
     productivite: 0.86,
   },
   'Lucas MARTIN (test)': {
+    contrat: 'CDI', categorieSalarie: 'Ouvrier', qualification: 'Compagnon professionnel - N3P1', tauxBrut: 16.8, coefCharge: 1.45, prixVente: 52, panier: 11.4,
     pseudo: 'Lucas',
     poste: 'Compagnon',
     email: 'lucas.martin@exemple.fr',
@@ -92,6 +94,7 @@ const FICHES: Record<string, Prisma.IntervenantUpdateInput & { habilitations: [s
     productivite: 0.8,
   },
   'Moussa DIALLO (test)': {
+    contrat: 'CDD', categorieSalarie: 'Ouvrier', qualification: 'Ouvrier qualifié - N2', tauxBrut: 14.9, coefCharge: 1.45, prixVente: 48, panier: 11.4,
     pseudo: 'Moussa',
     poste: 'Ouvrier qualifié',
     email: 'moussa.diallo@exemple.fr',
@@ -108,6 +111,7 @@ const FICHES: Record<string, Prisma.IntervenantUpdateInput & { habilitations: [s
     productivite: 0.78,
   },
   'Jean DUPUIS (test)': {
+    contrat: 'CDI', categorieSalarie: 'Ouvrier', qualification: 'Compagnon professionnel - N3P2', tauxBrut: 18.2, coefCharge: 1.45, prixVente: 55, panier: 11.4, transport: 4,
     pseudo: 'Jeannot',
     poste: 'Compagnon',
     email: 'jean.dupuis@exemple.fr',
@@ -125,6 +129,7 @@ const FICHES: Record<string, Prisma.IntervenantUpdateInput & { habilitations: [s
     productivite: 0.83,
   },
   'Samir HADDAD (test)': {
+    contrat: 'Apprentissage', categorieSalarie: 'Ouvrier', qualification: 'Apprenti couvreur', tauxBrut: 7.9, coefCharge: 1.1, prixVente: 30,
     pseudo: 'Samir',
     poste: 'Apprenti',
     email: 'samir.haddad@exemple.fr',
