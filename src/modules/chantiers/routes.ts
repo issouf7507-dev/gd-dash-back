@@ -1,4 +1,5 @@
 import { CATEGORIES, STATUTS_CHANTIER, TYPES_CHANTIER } from '@gd/shared/types'
+import { POSTES_SAISIS, syntheseBudget, type BudgetChantier } from '@gd/shared/budget'
 import express, { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
@@ -42,6 +43,7 @@ export const toChantierDto = (c: ChantierAvecEquipe) => ({
   budgetSousTraitance: montant(c.budgetSousTraitance),
   deboursePrevu: montant(c.deboursePrevu),
   debourseReel: montant(c.debourseReel),
+  budget: (c.budget ?? null) as BudgetChantier | null,
   technicienId: c.technicienId,
   equipeIds: (c.equipe ?? []).map((e) => e.id),
   heuresPrevues: nombre(c.heuresPrevues),
@@ -75,6 +77,15 @@ const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
 const idParams = z.object({ id: z.string().min(1) })
 const date = z.iso.date().nullable()
 const euros = z.number().nonnegative().max(9_999_999_999).nullable()
+/** Une colonne de la grille budgétaire : correctifs et retenues peuvent être négatifs */
+const valeursBudget = z.partialRecord(z.enum(POSTES_SAISIS), z.number().min(-9_999_999_999).max(9_999_999_999))
+const budgetSchema = z.object({
+  avancement: z.number().min(0).max(1).nullable().default(null),
+  etude: valeursBudget.default({}),
+  avenants: valeursBudget.default({}),
+  engagement: valeursBudget.default({}),
+  realise: z.record(z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Mois AAAA-MM attendu'), valeursBudget).default({}),
+})
 
 export const chantierSchema = z.object({
   numero: z.string().trim().min(1, 'Le numéro est obligatoire').max(50),
@@ -99,6 +110,8 @@ export const chantierSchema = z.object({
   equipeIds: z.array(z.string().min(1)).max(30).default([]),
   heuresPrevues: z.number().nonnegative().max(999_999).nullable().default(null),
   budgetAlloue: euros.default(null),
+  /** Grille budgétaire : quand elle est envoyée, marché et déboursés en sont tirés */
+  budget: budgetSchema.optional(),
 })
 export type ChantierInput = z.infer<typeof chantierSchema>
 type Input = ChantierInput
@@ -119,6 +132,7 @@ export const toChantierData = (v: Partial<Input>, creation = false) => {
   const equipe = equipeIds === undefined ? undefined : [...new Set(equipeIds)].filter((id) => id !== v.technicienId).map((id) => ({ id }))
   return defini({
     ...reste,
+    ...(v.budget && syntheseBudget(v.budget)),
     type: v.type && typeChantier.key(v.type),
     categorie: v.categorie && categorie.key(v.categorie),
     statut: v.statut && statutChantier.key(v.statut),
@@ -154,7 +168,7 @@ chantiersRouter.post('/import', canWrite, express.raw({ type: () => true, limit:
   const simulation = req.query.simulation === '1'
   const { lignes, erreurs } = lireChantiers(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
   const [existants, clients, personnes] = await Promise.all([
-    prisma.chantier.findMany({ select: { id: true, numero: true, designation: true, adresse: true, chargeAffairesId: true, conducteurId: true, dateDebut: true, dateFin: true, montantMarcheHT: true } }),
+    prisma.chantier.findMany({ select: { id: true, numero: true, designation: true, adresse: true, chargeAffairesId: true, conducteurId: true, dateDebut: true, dateFin: true, montantMarcheHT: true, budget: true } }),
     prisma.client.findMany({ select: { id: true, nom: true } }),
     prisma.utilisateur.findMany({ select: { id: true, prenom: true, nom: true } }),
   ])
@@ -193,7 +207,8 @@ chantiersRouter.post('/import', canWrite, express.raw({ type: () => true, limit:
       if (conducteurId && conducteurId !== existant.conducteurId) data.conducteurId = conducteurId
       if (l.dateDebut && !memeJour(l.dateDebut, existant.dateDebut)) data.dateDebut = l.dateDebut
       if (l.dateFin && !memeJour(l.dateFin, existant.dateFin)) data.dateFin = l.dateFin
-      if (l.montantMarcheHT !== null && l.montantMarcheHT !== existant.montantMarcheHT?.toNumber()) data.montantMarcheHT = l.montantMarcheHT
+      // Le montant du marché vient de la grille budgétaire quand elle existe
+      if (l.montantMarcheHT !== null && !existant.budget && l.montantMarcheHT !== existant.montantMarcheHT?.toNumber()) data.montantMarcheHT = l.montantMarcheHT
       if (Object.keys(data).length) misesAJour.push({ id: existant.id, data })
       else inchanges++
       continue

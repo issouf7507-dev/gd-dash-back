@@ -111,4 +111,19 @@ describe('chantiers : équipe, heures, budget, plage', () => {
     expect(duChantier).toHaveLength(10)
     expect(duChantier[0]).toMatchObject({ date: '2026-12-07', heures: 2, numero: 'CHTP-1' })
   })
+
+  it('grille budgétaire : enregistrée, et marché et déboursés en sont tirés ; la validation n’est pas relancée', async () => {
+    const budget = {
+      avancement: 0.5,
+      etude: { heuresMO: 4, mainOeuvre: 160, fournitures: 27.21, sousTraitances: 100, marche: 381.91 },
+      avenants: { fournitures: 10, marche: 50 },
+      engagement: {},
+      realise: { '2026-12': { mainOeuvre: 80, correctifs: -5 }, '2027-01': { fournitures: 20 } },
+    }
+    const c = (await charge.patch(`/api/chantiers/${ids.chantier}`).send({ budget }).expect(200)).body.data
+    expect(c.budget).toEqual(budget)
+    expect(c).toMatchObject({ montantMarcheHT: 431.91, budgetSousTraitance: 100, deboursePrevu: 297.21, debourseReel: 95, validation: 'À valider' })
+    await charge.patch(`/api/chantiers/${ids.chantier}`).send({ budget: { ...budget, realise: { '2026-13': {} } } }).expect(400)
+    await charge.patch(`/api/chantiers/${ids.chantier}`).send({ budget: { ...budget, etude: { inconnu: 1 } } }).expect(400)
+  })
 })
