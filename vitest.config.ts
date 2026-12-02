@@ -33,6 +33,7 @@ export default defineConfig({
       PHOTOS_STOCKAGE: path.join(os.tmpdir(), 'gd-test-photos'),
       PIECES_INTERVENTIONS_STOCKAGE: path.join(os.tmpdir(), 'gd-test-pieces-interventions'),
       TECHNICIENS_DOCUMENTS_STOCKAGE: path.join(os.tmpdir(), 'gd-test-documents-techniciens'),
+      FACTURES_STOCKAGE: path.join(os.tmpdir(), 'gd-test-factures'),
     },
   },
 })
