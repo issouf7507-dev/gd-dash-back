@@ -1,5 +1,9 @@
 // Chantiers : type (gros / petit), équipe, heures, budget et plage validés par la Direction ; création depuis un devis validé.
+import { mkdtemp, readdir, readFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import request from 'supertest'
+import { env } from '../../config/env.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../../app.ts'
 import { ResultatDevis, Role } from '../../generated/prisma/client.ts'
@@ -125,5 +129,42 @@ describe('chantiers : équipe, heures, budget, plage', () => {
     expect(c).toMatchObject({ montantMarcheHT: 431.91, budgetSousTraitance: 100, deboursePrevu: 297.21, debourseReel: 95, validation: 'À valider' })
     await charge.patch(`/api/chantiers/${ids.chantier}`).send({ budget: { ...budget, realise: { '2026-13': {} } } }).expect(400)
     await charge.patch(`/api/chantiers/${ids.chantier}`).send({ budget: { ...budget, etude: { inconnu: 1 } } }).expect(400)
+  })
+
+  it('valideur choisi : lui seul prévenu (notification et email), il décide, le demandeur est prévenu de la décision', async () => {
+    const dossier = await mkdtemp(path.join(os.tmpdir(), 'gd-test-validation-'))
+    const dossierAvant = env.ENVOI_MAIL_DOSSIER
+    Object.assign(env, { VALIDATIONS_ENVOI: 'dossier', ENVOI_MAIL_DOSSIER: dossier })
+    try {
+      const passwordHash = await hashPassword(PASSWORD)
+      const admin = await prisma.utilisateur.create({ data: { prenom: 'Awa', nom: 'ADMIN', email: 'awa@test.local', role: Role.ADMIN, passwordHash } })
+      const conducteurId = (await prisma.utilisateur.create({ data: { prenom: 'Paul', nom: 'COND', email: 'paul@test.local', role: Role.CONDUCTEUR } })).id
+      await prisma.notification.deleteMany()
+      // Un conducteur ne peut pas être choisi pour valider
+      await charge.post('/api/chantiers').send(chantier('CHT-V0', { valideurDemandeId: conducteurId })).expect(400)
+
+      const c = (await charge.post('/api/chantiers').send(chantier('CHT-V1', { valideurDemandeId: admin.id })).expect(201)).body.data
+      expect(c).toMatchObject({ validation: 'À valider', valideurDemandeId: admin.id })
+      const notifs = await prisma.notification.findMany({ where: { type: 'validation-chantier' } })
+      expect(notifs.map((n) => n.utilisateurId)).toEqual([admin.id])
+      const mails = await readdir(dossier)
+      expect(mails.filter((f) => f.endsWith('awa@test.local.eml'))).toHaveLength(1)
+      const brut = await readFile(path.join(dossier, mails[0]), 'utf8')
+      expect(brut).toContain(`/chantiers/${c.id}`)
+
+      // Le valideur modifie lui-même (reste à valider), puis valide : le chargé d'affaires est prévenu
+      const awa = request.agent(app)
+      await awa.post('/api/auth/login').send({ email: 'awa@test.local', password: PASSWORD }).expect(200)
+      expect((await awa.patch(`/api/chantiers/${c.id}`).send({ heuresPrevues: 32 }).expect(200)).body.data).toMatchObject({ heuresPrevues: 32, validation: 'À valider' })
+      await awa.post(`/api/chantiers/${c.id}/validation`).send({ decision: 'Validée' }).expect(200)
+      const chargeId = (await prisma.utilisateur.findUniqueOrThrow({ where: { email: 'charge@test.local' } })).id
+      expect(await prisma.notification.findFirst({ where: { utilisateurId: chargeId, titre: 'Chantier CHT-V1 validé' } })).not.toBeNull()
+      expect((await readdir(dossier)).filter((f) => f.endsWith('charge@test.local.eml'))).toHaveLength(1)
+
+      // La direction qui désigne quelqu'un d'autre : à valider (pas validé d'office)
+      expect((await direction.post('/api/chantiers').send(chantier('CHT-V2', { valideurDemandeId: admin.id })).expect(201)).body.data.validation).toBe('À valider')
+    } finally {
+      Object.assign(env, { VALIDATIONS_ENVOI: 'off', ENVOI_MAIL_DOSSIER: dossierAvant })
+    }
   })
 })

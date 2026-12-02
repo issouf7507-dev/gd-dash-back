@@ -68,6 +68,8 @@ const schema = z.object({
   INVITATIONS_ENVOI: modeEnvoiFacultatif,
   /** Envoi des emails « demande affectée », s'il doit différer de ENVOI_MAIL. Vide : ENVOI_MAIL */
   AFFECTATIONS_ENVOI: modeEnvoiFacultatif,
+  /** Envoi des emails de validation des chantiers (demande et décision), s'il doit différer de ENVOI_MAIL. Vide : ENVOI_MAIL */
+  VALIDATIONS_ENVOI: modeEnvoiFacultatif,
   /** Dossier des photos du journal de chantier */
   PHOTOS_STOCKAGE: z.string().default('data/photos'),
   /** Dossier des pièces jointes des interventions (à inclure dans les sauvegardes) */

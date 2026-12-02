@@ -18,7 +18,7 @@ import { dossierPhotos, ecrirePhoto, effacerPhotos, PHOTOS_MAX_PAR_OBSERVATION, 
 import { siteDto, siteSchema } from '../../lib/site.ts'
 import { parPaquets } from '../../lib/import-referentiel.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
-import { avecEquipe, changeValidation, demanderValidation, devisValide, VALIDEURS, validationCreation, valideChantier, type ChantierAvecEquipe } from './validation.ts'
+import { avecEquipe, changeValidation, demanderValidation, devisValide, informerDecision, VALIDEURS, validationCreation, valideChantier, verifierValideur, type ChantierAvecEquipe } from './validation.ts'
 import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle as cleImport, lireChantiers, trouverPersonne } from './import.ts'
 
 const nombre = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
@@ -52,6 +52,7 @@ export const toChantierDto = (c: ChantierAvecEquipe) => ({
   validationMotif: c.validationMotif,
   valideParId: c.valideParId,
   valideLe: c.valideLe?.toISOString() ?? null,
+  valideurDemandeId: c.valideurDemandeId,
 })
 
 export const nomAuteur = (u: Pick<Utilisateur, 'prenom' | 'nom'> | null) => (u ? `${u.prenom} ${u.nom}`.trim() : 'Utilisateur supprimé')
@@ -110,6 +111,8 @@ export const chantierSchema = z.object({
   equipeIds: z.array(z.string().min(1)).max(30).default([]),
   heuresPrevues: z.number().nonnegative().max(999_999).nullable().default(null),
   budgetAlloue: euros.default(null),
+  /** Personne choisie pour valider (Direction ou Admin) ; null : toute la Direction et l'Admin */
+  valideurDemandeId: z.string().min(1).nullable().default(null),
   /** Grille budgétaire : quand elle est envoyée, marché et déboursés en sont tirés */
   budget: budgetSchema.optional(),
 })
@@ -298,7 +301,8 @@ chantiersRouter.post('/', canWrite, validate({ body: creationSchema }), async (_
     const numero = await devisValide(devisId)
     if (!v.devisNumeros.includes(numero)) v.devisNumeros = [numero, ...v.devisNumeros]
   }
-  const data = { ...toChantierData(v, true), ...validationCreation(user) } as Prisma.ChantierUncheckedCreateInput
+  await verifierValideur(v.valideurDemandeId)
+  const data = { ...toChantierData(v, true), ...validationCreation(user, v.valideurDemandeId) } as Prisma.ChantierUncheckedCreateInput
   const c = await prisma.chantier.create({ data, include: avecEquipe }).catch(mapChantierError)
   if (c.validation === ValidationIntervention.A_VALIDER) await demanderValidation(c, user, false)
   ok(res, toChantierDto(c), { status: 201 })
@@ -314,14 +318,17 @@ chantiersRouter.patch('/:id', canWrite, validate({ params: idParams, body: modif
   const debut = v.dateDebut !== undefined ? v.dateDebut : isoDate(avant.dateDebut)
   const fin = v.dateFin !== undefined ? v.dateFin : isoDate(avant.dateFin)
   if (debut && fin && fin < debut) throw new ValidationError({ body: { fieldErrors: { dateFin: ['La date de fin précède la date de début'] } } })
+  await verifierValideur(v.valideurDemandeId)
   // Équipe, heures, budget ou plage changés par quelqu'un d'autre que la Direction ou l'Admin : à valider de nouveau
   const aRevalider = !valideChantier(user.role) && avant.validation !== ValidationIntervention.A_VALIDER && changeValidation(avant, v)
+  // Chantier en attente dont on change le valideur : le nouveau est prévenu
+  const nouveauValideur = !aRevalider && avant.validation === ValidationIntervention.A_VALIDER && !!v.valideurDemandeId && v.valideurDemandeId !== avant.valideurDemandeId
   const data = {
     ...toChantierData(v),
     ...(aRevalider && { validation: ValidationIntervention.A_VALIDER, validationMotif: null, valideParId: null, valideLe: null }),
   }
   const c = await prisma.chantier.update({ where: { id }, data, include: avecEquipe }).catch(mapChantierError)
-  if (aRevalider) await demanderValidation(c, user, true)
+  if (aRevalider || nouveauValideur) await demanderValidation(c, user, aRevalider)
   ok(res, toChantierDto(c))
 })
 
@@ -338,6 +345,7 @@ chantiersRouter.post('/:id/validation', requireRole(...VALIDEURS), validate({ pa
     data: { validation: validationIntervention.key(decision), validationMotif: decision === 'Refusée' ? motif : null, valideParId: res.locals.user!.id, valideLe: new Date() },
     include: avecEquipe,
   })
+  await informerDecision(id, decision, motif, res.locals.user!)
   ok(res, toChantierDto(c))
 })
 
