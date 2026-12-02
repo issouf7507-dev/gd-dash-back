@@ -74,7 +74,7 @@ function texte(v: string | undefined, max: number): string | null {
   return s && !bidon(s) ? s.slice(0, max) : null
 }
 
-/** Date Excel (numéro de série ou JJ/MM/AAAA) → minuit UTC */
+/** Date Excel (numéro de série, JJ/MM/AAAA ou JJ/MM/AA) → minuit UTC */
 export function dateExcel(v: string | undefined): Date | null {
   const s = (v ?? '').trim()
   if (!s) return null
@@ -82,8 +82,9 @@ export function dateExcel(v: string | undefined): Date | null {
     const n = Math.floor(Number(s))
     return n > 0 ? new Date(Date.UTC(1899, 11, 30) + n * 86_400_000) : null
   }
-  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s)
-  if (m) return new Date(Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1])))
+  // JJ/MM/AAAA ou JJ/MM/AA (« 16/10/25 00:00 » : années 2000)
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\b/.exec(s)
+  if (m) return new Date(Date.UTC(m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]), Number(m[2]) - 1, Number(m[1])))
   const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s)
   return iso ? new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))) : null
 }
