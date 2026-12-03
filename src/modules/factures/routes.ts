@@ -132,9 +132,9 @@ facturesRouter.post('/lire', canWrite, corpsPiece, async (req, res) => {
   if (!contenu.length) throw new ValidationError(null, 'Fichier vide')
   const { nom } = lireNom(req.get('X-Nom-Fichier'))
   const format = formatDe(nom, contenu)
-  const lecture = await lireFacture(contenu, nom)
-  const fichier = await deposerFichier(contenu, format)
   const fournisseurs = await prisma.fournisseur.findMany({ select: { id: true, nom: true, famille: true } })
+  const lecture = await lireFacture(contenu, nom, fournisseurs.map((f) => f.nom))
+  const fichier = await deposerFichier(contenu, format)
   const factures = lecture.factures.map((f) => {
     const k = f.tiers ? cle(f.tiers) : ''
     const fournisseur = k.length >= 3 ? (fournisseurs.find((x) => cle(x.nom) === k) ?? fournisseurs.find((x) => cle(x.nom).length >= 4 && (k.includes(cle(x.nom)) || cle(x.nom).includes(k)))) : undefined
