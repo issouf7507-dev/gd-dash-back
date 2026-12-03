@@ -76,6 +76,16 @@ const schema = z.object({
   TECHNICIENS_DOCUMENTS_STOCKAGE: z.string().default('data/documents-techniciens'),
   /** Adresse publique du front, pour les liens envoyés par email (invitation, mot de passe oublié). Vide : CORS_ORIGIN. */
   APP_URL: z.string().optional().transform((v) => v || undefined),
+  /** Synchronisation des interventions et chantiers avec Google Agenda : off · google */
+  AGENDA_SYNC: z.enum(['off', 'google']).default('off'),
+  /** Clé JSON du compte de service Google (contenu du fichier, brut ou en base64) */
+  GOOGLE_COMPTE_SERVICE: z.string().default(''),
+  /** ID de l'agenda Google des interventions (partagé avec le compte de service, droit « Modifier les événements ») */
+  GOOGLE_AGENDA_INTERVENTIONS: z.string().default(''),
+  /** ID de l'agenda des chantiers ; vide : chantiers non synchronisés (mettre le même ID pour un agenda commun) */
+  GOOGLE_AGENDA_CHANTIERS: z.string().default(''),
+  /** Intervalle (minutes) de la synchronisation de rattrapage ; chaque enregistrement la déclenche aussi tout de suite */
+  AGENDA_INTERVALLE_MIN: z.coerce.number().int().min(1).max(1440).default(10),
 })
 
 const parsed = schema.safeParse(process.env)
@@ -91,6 +101,11 @@ if (parsed.data.IMPORT_MAIL_SOURCE === 'imap' && (!parsed.data.IMAP_USER || !par
 
 if (parsed.data.DEMANDES_SOURCE === 'graph' && (!parsed.data.GRAPH_TENANT_ID || !parsed.data.GRAPH_CLIENT_ID || !parsed.data.GRAPH_CLIENT_SECRET)) {
   console.error('❌ DEMANDES_SOURCE=graph : renseignez GRAPH_TENANT_ID, GRAPH_CLIENT_ID et GRAPH_CLIENT_SECRET dans server/.env')
+  process.exit(1)
+}
+
+if (parsed.data.AGENDA_SYNC === 'google' && (!parsed.data.GOOGLE_COMPTE_SERVICE || !parsed.data.GOOGLE_AGENDA_INTERVENTIONS)) {
+  console.error('❌ AGENDA_SYNC=google : renseignez GOOGLE_COMPTE_SERVICE et GOOGLE_AGENDA_INTERVENTIONS dans server/.env')
   process.exit(1)
 }
 

@@ -1005,3 +1005,29 @@ model HeureTechnicien {
   @@index([validee])
   @@map("heures_techniciens")
 }
+
+// ─────────────────────────────────────────────────────────────
+// Google Agenda
+// ─────────────────────────────────────────────────────────────
+
+/// Événement envoyé à Google Agenda pour une intervention ou un chantier : sert à ne renvoyer que ce qui a changé
+/// et à retirer de l'agenda ce qui a été supprimé (ou n'a plus de date).
+model EvenementAgenda {
+  id        String    @id @default(cuid())
+  /// intervention · chantier
+  source    String    @db.VarChar(20)
+  sourceId  String    @db.VarChar(191)
+  agendaId  String    @db.VarChar(255)
+  /// Identifiant de l'événement chez Google, dérivé de sourceId (stable : pas de doublon)
+  eventId   String    @db.VarChar(255)
+  /// Empreinte SHA-256 du contenu envoyé (vide après un échec : renvoyé au tour suivant)
+  empreinte String    @db.VarChar(64)
+  synchroLe DateTime?
+  /// Dernière erreur de Google, affichée aux administrateurs
+  erreur    String?   @db.VarChar(500)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@unique([source, sourceId])
+  @@map("evenements_agenda")
+}

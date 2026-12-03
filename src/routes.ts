@@ -16,11 +16,16 @@ import { ticketsRouter } from './modules/tickets/routes.ts'
 import { intervenantsRouter } from './modules/intervenants/routes.ts'
 import { interventionsRouter } from './modules/interventions/routes.ts'
 import { utilisateursRouter } from './modules/utilisateurs/routes.ts'
+import { agendaRouter, synchroApresEcriture } from './modules/agenda/routes.ts'
 
 /** Toutes les routes de l'API, montées sous /api */
 export const apiRouter = Router()
 
 apiRouter.use('/health', healthRouter)
+// Google Agenda : toute écriture réussie sur ce qui y figure (interventions, chantiers, et leurs clients ou techniciens)
+// déclenche la synchronisation
+apiRouter.use(['/interventions', '/chantiers', '/demandes-devis', '/clients', '/intervenants'], synchroApresEcriture)
+apiRouter.use('/agenda', agendaRouter)
 apiRouter.use('/auth', authRouter)
 apiRouter.use('/utilisateurs', utilisateursRouter)
 apiRouter.use('/clients', clientsRouter)
