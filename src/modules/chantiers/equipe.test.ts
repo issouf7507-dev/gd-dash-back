@@ -131,6 +131,31 @@ describe('chantiers : équipe, heures, budget, plage', () => {
     await charge.patch(`/api/chantiers/${ids.chantier}`).send({ budget: { ...budget, etude: { inconnu: 1 } } }).expect(400)
   })
 
+  it('budget alloué et heures prévues suivent la grille ; un avenant relance la validation, le réalisé non', async () => {
+    const budget = {
+      avancement: null,
+      etude: { heuresMO: 12, mainOeuvre: 300, fournitures: 700 },
+      avenants: {},
+      engagement: {},
+      realise: {},
+    }
+    const c = (await charge.post('/api/chantiers').send(chantier('CHTP-9', { budget, heuresPrevues: 99, budgetAlloue: 9999 })).expect(201)).body.data
+    expect(c).toMatchObject({ budgetAlloue: 1000, heuresPrevues: 12, deboursePrevu: 1000 })
+    await direction.post(`/api/chantiers/${c.id}/validation`).send({ decision: 'Validée' }).expect(200)
+
+    // Saisie manuelle ignorée tant que la grille prévoit budget et heures
+    const m = (await charge.patch(`/api/chantiers/${c.id}`).send({ budgetAlloue: 5000, heuresPrevues: 50 }).expect(200)).body.data
+    expect(m).toMatchObject({ budgetAlloue: 1000, heuresPrevues: 12, validation: 'Validée' })
+
+    // Réalisé seul : budget prévu inchangé, reste validé
+    const r = (await charge.patch(`/api/chantiers/${c.id}`).send({ budget: { ...budget, realise: { '2026-12': { fournitures: 800 } } } }).expect(200)).body.data
+    expect(r).toMatchObject({ budgetAlloue: 1000, debourseReel: 800, validation: 'Validée' })
+
+    // Avenant : budget alloué et heures mis à jour, à valider de nouveau
+    const a = (await charge.patch(`/api/chantiers/${c.id}`).send({ budget: { ...budget, avenants: { heuresMO: 4, fournitures: 250 } } }).expect(200)).body.data
+    expect(a).toMatchObject({ budgetAlloue: 1250, heuresPrevues: 16, deboursePrevu: 1250, validation: 'À valider' })
+  })
+
   it('valideur choisi : lui seul prévenu (notification et email), il décide, le demandeur est prévenu de la décision', async () => {
     const dossier = await mkdtemp(path.join(os.tmpdir(), 'gd-test-validation-'))
     const dossierAvant = env.ENVOI_MAIL_DOSSIER
