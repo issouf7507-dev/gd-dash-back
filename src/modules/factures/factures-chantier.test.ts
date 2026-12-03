@@ -10,6 +10,7 @@ import { lireCsv } from '../../lib/csv.ts'
 import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { lireDocument, lireFacture, lireMontant } from './lecture.ts'
+import { assembler, corrigerEncodage } from './pdf-lignes.ts'
 
 if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests doivent tourner sur la base gd_test')
 
@@ -132,6 +133,132 @@ describe('lecture des factures', () => {
     const l = await lireFacture(xlsx, 'facture.xlsx')
     expect(l).toMatchObject({ format: 'Excel', mode: 'document' })
     expect(l.factures[0]).toMatchObject({ numero: 'ST-0091', date: '2026-11-20', montantHT: 4000, montantTTC: 4800, poste: 'Sous-traitances' })
+  })
+})
+
+// Mises en page reprises de vraies factures de négoces (texte tel que reconstitué ligne par ligne depuis le PDF)
+describe('factures de négoces : lecture détaillée', () => {
+  it('lignes reconstituées : colonnes séparées, mots d’une colonne gardés ensemble, accents Mac corrigés', () => {
+    const m = (x: number, y: number, texte: string, largeur = texte.length * 5) => ({ x, y, largeur, hauteur: 9, texte })
+    expect(assembler([m(40, 700, 'TOTAL'), m(68, 700, 'H.T.'), m(300, 701, '315,93€'), m(40, 720, 'FACTURE'), m(78, 720, '13535738')])).toBe('FACTURE 13535738\nTOTAL H.T.  315,93€')
+    expect(corrigerEncodage('…CH…ANCE : 06.11.2026')).toBe('ÉCHÉANCE : 06.11.2026')
+    expect(corrigerEncodage('Notre rÈfÈrence')).toBe('Notre référence')
+    expect(corrigerEncodage('Déjà correct…')).toBe('Déjà correct…')
+  })
+
+  it('totaux en tableau, libellé et montant sur la ligne suivante, échéance au talon, articles et frais', () => {
+    const f = lireDocument(
+      [
+        'LARIVIERE',
+        'FACTURE  13535738',
+        'S.A.S AU CAPITAL DE 5 679 440 EUROS',
+        'SARL  GD COUVERTURE',
+        'Angers, le 30/11/2026',
+        'QUANTITE  DESIGNATION DES ARTICLES  UNITE  MONTANT H.T.  T',
+        'BON 323334  DU 18/11/2026',
+        'n°Cde du Client : BC-2611106 /Cde :LE DREAN',
+        '12,000  099475  CARTOUCHE SUPER GAZ 60G  10,50  1 PIECE  126,00  01',
+        '33,000  059968  HF TUILE DOUBLE HP20 FLAMME RUSTIQUE  3 504,03  1000PCE  115,63  01',
+        '1,000  166547  MEMBRANE ETANX COAT - BIDON 1KG  42,34  1 PIECE  42,34  01',
+        'Total Eco contribution REP :  0,20',
+        'FRAIS DE GESTION  F.G  7,99',
+        '\f',
+        'Tonnage livré :  0,15',
+        'T  Taux  Base  Montant T.V.A  TOTAL H.T.',
+        '291,96€',
+        '01  20,00  291,96  58,39',
+        'T.V.A.  58,39€',
+        'TOTAL T.T.C A REGLER  350,35€',
+        'NOS TRAITES SONT À ÉCHÉANCE DU DERNIER JOUR OUVRÉ DU MOIS.',
+        'Joindre ce papillon à votre règlement  Paiement - Domiciliation  Echéance  Traite  Montant',
+        'L.C.R',
+        'RIB  30004  31/12/2026  350,35€',
+      ].join('\n'),
+      { nomFichier: '1058727.2149864_E_FAC_13535738_00983.pdf' },
+    )
+    expect(f).toMatchObject({ tiers: 'LARIVIERE', numero: '13535738', date: '2026-11-30', echeance: '2026-12-31', montantHT: 291.96, montantTVA: 58.39, montantTTC: 350.35, poste: 'Fournitures' })
+    expect(f.detail).toMatchObject({ sommeLignes: 291.96, references: { commande: 'BC-2611106', bonLivraison: '323334' } })
+    expect(f.detail?.lignes).toEqual([
+      { reference: '099475', designation: 'CARTOUCHE SUPER GAZ 60G', quantite: 12, prixUnitaire: 10.5, montantHT: 126 },
+      { reference: '059968', designation: 'HF TUILE DOUBLE HP20 FLAMME RUSTIQUE', quantite: 33, prixUnitaire: 3504.03, montantHT: 115.63 },
+      { reference: '166547', designation: 'MEMBRANE ETANX COAT - BIDON 1KG', quantite: 1, prixUnitaire: 42.34, montantHT: 42.34 },
+      { reference: null, designation: 'FRAIS DE GESTION', quantite: null, prixUnitaire: null, montantHT: 7.99 },
+    ])
+    expect(f.detail?.sources.montantHT).toContain('291,96€')
+  })
+
+  it('numéro sous « FACTURE N° », TVA après son taux, facture déjà réglée par acompte', () => {
+    const f = lireDocument(
+      [
+        'FACTURE N°  Num client  533  Cpte tiers  41110007',
+        '2026 017295  GD COUVERTURE',
+        'Date facture :  05/11/2026  1/2',
+        'Pos.  Art.  Description  Qté.  Larg.  Haut.  Ep.  M²/Pce  Prix/Pce  Prix/Total',
+        '001  184  VERRE ARME GM 6mm (maille 25x25) *  3  340  1650  6  0,56  33,04  99,12',
+        'Total commande  99,12',
+        'Surcharge Energétique : 61.3 Kg à 0.15  9,20',
+        'Les biens vendus resteront la propriété de Reverchon jusqu’au paiement intégral du prix.',
+        '\f',
+        'ÉCHÉANCE : 06.11.2026',
+        'MOYENS DE PAIEMENT: Chèque  TOTAL H.T.  108,32  EUR',
+        'T.V.A. 20.00 %  21,66  EUR',
+        'TOTAL T.T.C.  129,98  EUR',
+        'Acompte du 02/11/2026 (CB Web)  -129.98  EUR',
+        'Montant à régler  0,00  EUR',
+      ].join('\n'),
+      { nomFichier: '2026_017295.pdf' },
+    )
+    expect(f).toMatchObject({ tiers: 'Reverchon', numero: '2026 017295', date: '2026-11-05', echeance: '2026-11-06', montantHT: 108.32, montantTVA: 21.66, montantTTC: 129.98 })
+    expect(f.detail).toMatchObject({ sommeLignes: 108.32, dejaRegle: 129.98, resteARegler: 0 })
+  })
+
+  it('numéro sur la ligne sous « FACTURE », société au capital, chantier et commande en référence', () => {
+    const f = lireDocument(
+      [
+        'FACTURE',
+        'N°  26144702  Du  10/11/2026',
+        'SOPREMA SAS  Page  1',
+        'N° TVA CLIENT  FR44521984203',
+        'Référence  Désignation  Quantité  Prix Unit. HT  Montant HT',
+        'BL N°27417814 du 06/11/2026 - Délai demandé - 06/11/2026 - G D COUVERTURE',
+        '- V/Réf: BC-2611051/CHT26-2924',
+        '00033983  ALSAN 500 - 5 kg  5,000  kg  24,030  14  120,15',
+        'TVA : 1',
+        'C. TVA  Base T.V.A  Taux  Montant T.V.A  TOTAL  EUR',
+        'Poids Brut  23,410  kg  1  120,15  20,00  24,03  Total H.T.  120,15  EUR',
+        'T.V.A.  24,03  EUR',
+        'Total T.T.C.  144,18  EUR',
+        'R/fac LCR Directe 30 jrs FDM/15 - Echéance 15/01/2027',
+        'SOPREMA SAS au capital de 50 000 000€ 314527557 RCS Strasbourg',
+      ].join('\n'),
+    )
+    expect(f).toMatchObject({ tiers: 'SOPREMA', numero: '26144702', date: '2026-11-10', echeance: '2027-01-15', montantHT: 120.15, montantTVA: 24.03, montantTTC: 144.18 })
+    expect(f.detail?.references).toEqual({ commande: 'BC-2611051', chantier: 'CHT26-2924', bonLivraison: '27417814' })
+    expect(f.detail?.lignes).toEqual([{ reference: '00033983', designation: 'ALSAN 500 - 5 kg', quantite: 5, prixUnitaire: 24.03, montantHT: 120.15 }])
+  })
+
+  it('numéro sans libellé pris dans le nom du fichier ; fournisseur de la bibliothèque reconnu ; taux de TVA ignoré', () => {
+    const f = lireDocument(
+      [
+        '468259  GD COUVERTURE',
+        '611017254  1  11  26  Du  30/11/26',
+        'CODE  DESIGNATION  UN  QUANTITE FACTURÉE  PRIX UNITAIRE  MONTANT',
+        'V/REF  :  BC-2611192  CHANTIER  :  CHT26-2713',
+        '0217648  ZINC CHATIERE 1/2 RONDE BOUT ROND  NAT 220003841  UN  3,000  21,83  65,49  1',
+        'REGLEMENT AU PLUS TARD LE 15/01/27  BANQUE : LCL',
+        'MT HT  65,49',
+        'TAUX TVA  20,00',
+        'MT TVA  13,10',
+        'TOTAL TTC  78,59  EUR',
+        'RABONI IDF - Siège Social : 69 boulevard de la République',
+      ].join('\n'),
+      { nomFichier: '611017254_631330648.pdf', tiersConnus: ['POINT P', 'Raboni'] },
+    )
+    expect(f).toMatchObject({ tiers: 'Raboni', numero: '611017254', date: '2026-11-30', echeance: '2027-01-15', montantHT: 65.49, montantTVA: 13.1, montantTTC: 78.59 })
+    expect(f.detail?.references).toMatchObject({ commande: 'BC-2611192', chantier: 'CHT26-2713' })
+    expect(f.detail?.lignes[0]).toMatchObject({ reference: '0217648', quantite: 3, prixUnitaire: 21.83, montantHT: 65.49 })
+    // Sans bibliothèque : le nom vient de la mention légale
+    expect(lireDocument('RABONI IDF - Siège Social : 69 boulevard de la République\nMT HT  10,00').tiers).toBe('RABONI IDF')
   })
 })
 
