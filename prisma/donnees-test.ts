@@ -1,25 +1,31 @@
-// Données de test pour l'environnement LOCAL : techniciens (fiches complètes, heures, commentaires), sous-traitants,
-// interventions, devis et comptes de test.
+// Données de test pour l'environnement LOCAL : techniciens (fiches complètes, contrats et taux, heures, commentaires),
+// sous-traitants et intérimaire, interventions, chantiers (équipe et grille budgétaire), devis et comptes de test.
 // Relançable sans doublon. Tout est marqué « (test) » / DGD26-T… / *.test@gd.local pour être retiré d'un coup.
 //   pnpm db:donnees-test             → crée ou met à jour les données de test
 //   pnpm db:donnees-test --nettoyer  → les supprime
 // Refuse de tourner sur une base qui n'est pas locale.
 import { Categorie, NatureHeure, Planification, Prisma, Role, StatutADCI, StatutChantier, ThemeSuivi, TypeChantier, TypeIntervenant, ValidationIntervention } from '../src/generated/prisma/client.ts'
+import { syntheseBudget, type BudgetChantier, type Valeurs } from '@gd/shared/budget'
+import { coutHoraire, MODES_TARIF, type ContratTechnicien } from '@gd/shared/techniciens'
 import { hashPassword } from '../src/lib/password.ts'
 import { prisma } from '../src/lib/prisma.ts'
 
 /** Mot de passe des comptes de test (modifiable avec TEST_PASSWORD dans .env) */
 const MOT_DE_PASSE = process.env.TEST_PASSWORD || 'Essai-Local-2026'
 
-const TECHNICIENS: { nom: string; type: TypeIntervenant; specialites: string[]; telephone: string }[] = [
+const TECHNICIENS: ({ nom: string; type: TypeIntervenant; specialites: string[]; telephone: string } & Partial<Pick<Prisma.IntervenantCreateInput, 'contrat' | 'categorieSalarie' | 'qualification' | 'qualificationComplement' | 'nature' | 'modeTarif' | 'tauxBrut' | 'coefCharge' | 'prixVente' | 'panier' | 'panierComplementaire' | 'transport' | 'heuresHebdo'>>)[] = [
   { nom: 'Karim BENALI (test)', type: TypeIntervenant.INTERNE, specialites: ['Couverture'], telephone: '06 00 00 00 01' },
   { nom: 'Lucas MARTIN (test)', type: TypeIntervenant.INTERNE, specialites: ['Couverture', 'Étanchéité'], telephone: '06 00 00 00 02' },
   { nom: 'Moussa DIALLO (test)', type: TypeIntervenant.INTERNE, specialites: ['Plomberie'], telephone: '06 00 00 00 03' },
   { nom: 'Jean DUPUIS (test)', type: TypeIntervenant.INTERNE, specialites: ['Ravalement / Peinture'], telephone: '06 00 00 00 04' },
   { nom: 'Samir HADDAD (test)', type: TypeIntervenant.INTERNE, specialites: ['Couverture', 'Plomberie'], telephone: '06 00 00 00 05' },
-  { nom: 'Toitures Express (test)', type: TypeIntervenant.SOUS_TRAITANT, specialites: ['Couverture'], telephone: '01 00 00 00 01' },
-  { nom: 'Étanch’Pro (test)', type: TypeIntervenant.SOUS_TRAITANT, specialites: ['Étanchéité'], telephone: '01 00 00 00 02' },
-  { nom: 'Plomberie Rapide (test)', type: TypeIntervenant.SOUS_TRAITANT, specialites: ['Plomberie'], telephone: '01 00 00 00 03' },
+  { nom: 'Toitures Express (test)', type: TypeIntervenant.SOUS_TRAITANT, specialites: ['Couverture'], telephone: '01 00 00 00 01', contrat: 'Sous-traitance', nature: 'Couvreur zingueur, équipe de 2', modeTarif: 'Journalier', tauxBrut: 320, coefCharge: 1, prixVente: 480 },
+  { nom: 'Étanch’Pro (test)', type: TypeIntervenant.SOUS_TRAITANT, specialites: ['Étanchéité'], telephone: '01 00 00 00 02', contrat: 'Sous-traitance', nature: 'Étanchéité bitume et résine', modeTarif: 'Horaire', tauxBrut: 48, coefCharge: 1, prixVente: 70 },
+  { nom: 'Plomberie Rapide (test)', type: TypeIntervenant.SOUS_TRAITANT, specialites: ['Plomberie'], telephone: '01 00 00 00 03', contrat: 'Sous-traitance', nature: 'Plombier chauffagiste', modeTarif: 'Journalier', tauxBrut: 290, coefCharge: 1, prixVente: 420 },
+  // Intérimaire : taux de l'agence = brut × coefficient de l'agence
+  { nom: 'Kevin LEROY (test)', type: TypeIntervenant.INTERNE, specialites: ['Couverture'], telephone: '06 00 00 00 06', contrat: 'Intérim', categorieSalarie: 'Ouvrier', qualification: 'Manœuvre couvreur', nature: 'Agence Intérim Exemple', modeTarif: 'Horaire', tauxBrut: 12.5, coefCharge: 2.05, prixVente: 42, panier: 9.5, heuresHebdo: 35 },
+  // Nouvel arrivant dont le taux n'est pas encore saisi : montre l'alerte « taux non renseigné »
+  { nom: 'Ibrahim KONE (test)', type: TypeIntervenant.INTERNE, specialites: ['Plomberie'], telephone: '06 00 00 00 07', contrat: 'CDD', categorieSalarie: 'Ouvrier', qualification: 'Plombier N2' },
 ]
 
 const COMPTES: { prenom: string; nom: string; email: string; role: Role }[] = [
@@ -58,6 +64,7 @@ function hasard(graine: number) {
  */
 const FICHES: Record<string, Prisma.IntervenantUpdateInput & { habilitations: [string, number | null, number | null][]; productivite: number }> = {
   'Karim BENALI (test)': {
+    contrat: 'CDI', categorieSalarie: 'Ouvrier', qualification: 'Chef d’équipe - N4P2', qualificationComplement: 'Couvreur zingueur, travaux sur cordes', nature: 'Temps plein', tauxBrut: 21.5, coefCharge: 1.45, prixVente: 65, panier: 11.4, panierComplementaire: 4, transport: 6,
     pseudo: 'Karim',
     poste: 'Chef d’équipe',
     email: 'karim.benali@exemple.fr',
@@ -75,6 +82,7 @@ const FICHES: Record<string, Prisma.IntervenantUpdateInput & { habilitations: [s
     productivite: 0.86,
   },
   'Lucas MARTIN (test)': {
+    contrat: 'CDI', categorieSalarie: 'Ouvrier', qualification: 'Compagnon professionnel - N3P1', qualificationComplement: 'Couverture et étanchéité', nature: 'Temps plein', tauxBrut: 16.8, coefCharge: 1.45, prixVente: 52, panier: 11.4, transport: 4,
     pseudo: 'Lucas',
     poste: 'Compagnon',
     email: 'lucas.martin@exemple.fr',
@@ -92,6 +100,7 @@ const FICHES: Record<string, Prisma.IntervenantUpdateInput & { habilitations: [s
     productivite: 0.8,
   },
   'Moussa DIALLO (test)': {
+    contrat: 'CDD', categorieSalarie: 'Ouvrier', qualification: 'Ouvrier qualifié - N2', qualificationComplement: 'Plomberie sanitaire', nature: 'CDD 12 mois', tauxBrut: 14.9, coefCharge: 1.45, prixVente: 48, panier: 11.4,
     pseudo: 'Moussa',
     poste: 'Ouvrier qualifié',
     email: 'moussa.diallo@exemple.fr',
@@ -108,6 +117,7 @@ const FICHES: Record<string, Prisma.IntervenantUpdateInput & { habilitations: [s
     productivite: 0.78,
   },
   'Jean DUPUIS (test)': {
+    contrat: 'CDI', categorieSalarie: 'Ouvrier', qualification: 'Compagnon professionnel - N3P2', qualificationComplement: 'Ravalement, peinture façade', nature: 'Temps plein', tauxBrut: 18.2, coefCharge: 1.45, prixVente: 55, panier: 11.4, transport: 4,
     pseudo: 'Jeannot',
     poste: 'Compagnon',
     email: 'jean.dupuis@exemple.fr',
@@ -125,6 +135,7 @@ const FICHES: Record<string, Prisma.IntervenantUpdateInput & { habilitations: [s
     productivite: 0.83,
   },
   'Samir HADDAD (test)': {
+    contrat: 'Apprentissage', categorieSalarie: 'Ouvrier', qualification: 'Apprenti couvreur', qualificationComplement: 'CAP couvreur, 2e année', nature: 'Alternance', modeTarif: 'Horaire', tauxBrut: 7.9, coefCharge: 1.1, prixVente: 30, panier: 6,
     pseudo: 'Samir',
     poste: 'Apprenti',
     email: 'samir.haddad@exemple.fr',
@@ -243,10 +254,61 @@ const CHANTIERS: {
   montant: number
 }[] = [
   { numero: 'CHT26-T001', type: TypeChantier.GROS, designation: 'Réfection complète de la couverture zinc – bâtiment A (test)', chef: 'Karim BENALI (test)', equipe: ['Lucas MARTIN (test)', 'Samir HADDAD (test)'], heures: 420, budget: 38_000, debut: -20, fin: 25, validation: ValidationIntervention.VALIDEE, montant: 64_500 },
-  { numero: 'CHT26-T002', type: TypeChantier.GROS, designation: 'Ravalement des façades sur cour (test)', chef: 'Jean DUPUIS (test)', equipe: ['Toitures Express (test)'], heures: 300, budget: 27_000, debut: 10, fin: 55, validation: ValidationIntervention.A_VALIDER, montant: 48_000 },
-  { numero: 'CHTP26-T001', type: TypeChantier.PETIT, designation: 'Remplacement du chauffe-eau et des robinets (test)', chef: 'Moussa DIALLO (test)', equipe: [], heures: 16, budget: 1_800, debut: 2, fin: 3, validation: ValidationIntervention.VALIDEE, montant: 2_950 },
+  { numero: 'CHT26-T002', type: TypeChantier.GROS, designation: 'Ravalement des façades sur cour (test)', chef: 'Jean DUPUIS (test)', equipe: ['Toitures Express (test)', 'Kevin LEROY (test)'], heures: 300, budget: 27_000, debut: 10, fin: 55, validation: ValidationIntervention.A_VALIDER, montant: 48_000 },
+  { numero: 'CHTP26-T001', type: TypeChantier.PETIT, designation: 'Remplacement du chauffe-eau et des robinets (test)', chef: 'Moussa DIALLO (test)', equipe: ['Ibrahim KONE (test)'], heures: 16, budget: 1_800, debut: 2, fin: 3, validation: ValidationIntervention.VALIDEE, montant: 2_950 },
   { numero: 'CHTP26-T002', type: TypeChantier.PETIT, designation: 'Reprise d’étanchéité d’un balcon (test)', chef: 'Lucas MARTIN (test)', equipe: ['Étanch’Pro (test)'], heures: 24, budget: 2_600, debut: -6, fin: -4, validation: ValidationIntervention.VALIDEE, montant: 4_100 },
 ]
+
+/**
+ * Grille budgétaire d'un chantier de test, cohérente avec le coût de l'équipe :
+ * main d'œuvre (internes), intérimaires et sous-traitance au coût horaire de chacun, heures partagées à parts égales ;
+ * fournitures, matériels, locations et frais en pourcentage du marché ; réalisé réparti sur les mois écoulés.
+ */
+async function budgetFictif(c: (typeof CHANTIERS)[number], noms: string[]): Promise<BudgetChantier> {
+  const membres = await prisma.intervenant.findMany({ where: { nom: { in: noms } } })
+  const part = c.heures / Math.max(1, membres.length)
+  const etude: Valeurs = { marche: c.montant }
+  const ajoute = (v: Valeurs, k: keyof Valeurs, n: number) => (v[k] = Math.round(((v[k] ?? 0) + n) * 100) / 100)
+  for (const t of membres) {
+    const contrat: ContratTechnicien = {
+      contrat: t.contrat, categorieSalarie: t.categorieSalarie, qualification: t.qualification, qualificationComplement: t.qualificationComplement, nature: t.nature,
+      modeTarif: (MODES_TARIF as readonly string[]).includes(t.modeTarif) ? (t.modeTarif as ContratTechnicien['modeTarif']) : 'Horaire',
+      tauxBrut: t.tauxBrut && Number(t.tauxBrut), coefCharge: t.coefCharge && Number(t.coefCharge), prixVente: null,
+      panier: t.panier && Number(t.panier), panierComplementaire: t.panierComplementaire && Number(t.panierComplementaire), transport: t.transport && Number(t.transport),
+    }
+    const cout = (coutHoraire(contrat, Number(t.heuresHebdo)) ?? 0) * part
+    if (t.type === TypeIntervenant.SOUS_TRAITANT) ajoute(etude, 'sousTraitances', cout)
+    else if (t.contrat === 'Intérim') (ajoute(etude, 'heuresINT', part), ajoute(etude, 'interimaires', cout))
+    else (ajoute(etude, 'heuresMO', part), ajoute(etude, 'mainOeuvre', cout))
+  }
+  ajoute(etude, 'fournitures', c.montant * 0.22)
+  ajoute(etude, 'materiels', c.montant * 0.03)
+  if (c.type === TypeChantier.GROS) ajoute(etude, 'locations', c.montant * 0.04) // échafaudage, nacelle
+  ajoute(etude, 'autresFrais', c.montant * 0.01)
+  if (c.type === TypeChantier.GROS) ajoute(etude, 'retenues', c.montant * 0.05) // retenue de garantie
+
+  // Un avenant sur le premier gros chantier (travaux supplémentaires)
+  const avenants: Valeurs = c.numero === 'CHT26-T001' ? { marche: 3_500, fournitures: 1_150, mainOeuvre: 900, heuresMO: 28 } : {}
+
+  // Avancement : part de la plage écoulée
+  const avancement = c.debut >= 0 ? 0 : Math.min(1, -c.debut / Math.max(1, c.fin - c.debut))
+  const engagement: Valeurs = avancement > 0 ? { fournitures: Math.round((etude.fournitures ?? 0) * 0.9), locations: etude.locations ?? 0 } : {}
+  const realise: Record<string, Valeurs> = {}
+  if (avancement > 0) {
+    const mois: string[] = []
+    for (let d = dans(c.debut); d <= (c.fin < 0 ? dans(c.fin) : aujourdhui); d = new Date(d.getTime() + 7 * JOUR)) if (!mois.includes(iso(d).slice(0, 7))) mois.push(iso(d).slice(0, 7))
+    const derive = c.numero === 'CHTP26-T002' ? 1.12 : 0.97 // un petit chantier qui dépasse, les autres un peu sous le budget
+    for (const [i, m] of mois.entries()) {
+      const v: Valeurs = {}
+      for (const k of ['heuresMO', 'heuresINT', 'mainOeuvre', 'interimaires', 'fournitures', 'materiels', 'locations', 'autresFrais', 'sousTraitances'] as const)
+        if (etude[k]) v[k] = Math.round(((etude[k] ?? 0) + (avenants[k] ?? 0)) * avancement * derive * (i === 0 && mois.length > 1 ? 0.4 : 1) / (mois.length > 1 ? mois.length - 0.6 : 1) * 100) / 100
+      // Chiffre d'affaires : situations facturées au fil de l'avancement
+      v.marche = Math.round((c.montant + (avenants.marche ?? 0)) * avancement / mois.length * 100) / 100
+      realise[m] = v
+    }
+  }
+  return { avancement: Math.round(avancement * 100) / 100, etude, avenants, engagement, realise }
+}
 
 /** Fiches complètes des techniciens internes : informations, habilitations, commentaires, interventions et heures. */
 async function fichesTechniciens() {
@@ -333,6 +395,8 @@ async function fichesTechniciens() {
       valideLe: c.validation === ValidationIntervention.VALIDEE ? dans(c.debut - 3) : null,
     }
     const equipe = c.equipe.map((n) => ({ id: parNom.get(n)! })).filter((e) => e.id)
+    const budget = await budgetFictif(c, [c.chef, ...c.equipe])
+    Object.assign(data, syntheseBudget(budget), { budget: budget as unknown as Prisma.InputJsonValue })
     await prisma.chantier.upsert({
       where: { numero: c.numero },
       create: { numero: c.numero, ...data, equipe: { connect: equipe } },

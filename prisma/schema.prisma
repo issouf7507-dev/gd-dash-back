@@ -209,6 +209,9 @@ model Utilisateur {
   chantiersCharges        Chantier[]              @relation("ChantierChargeAffaires")
   chantiersConduits       Chantier[]              @relation("ChantierConducteur")
   chantiersValides        Chantier[]              @relation("ChantiersValides")
+  chantiersAValider       Chantier[]              @relation("ChantiersAValider")
+  validationsDemandees    Chantier[]              @relation("ValidationsChantierDemandees")
+  facturesAchatCreees     FactureAchat[]          @relation("FacturesAchatCreees")
   commentairesTechniciens CommentaireTechnicien[]
   heuresSaisies           HeureTechnicien[]       @relation("HeuresSaisies")
   heuresValidees          HeureTechnicien[]       @relation("HeuresValidees")
@@ -292,6 +295,8 @@ model Fournisseur {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
+  facturesAchat FactureAchat[]
+
   @@index([nom])
   @@map("fournisseurs")
 }
@@ -325,6 +330,26 @@ model Intervenant {
   visiteMedicaleProchaine       DateTime? @db.Date
   /// Heures contractuelles par semaine
   heuresHebdo                   Decimal   @default(35) @db.Decimal(5, 2)
+
+  // ── Contrat et taux (direction et administrateurs) ──
+  /// CDI, CDD, intérim, apprentissage, sous-traitance…
+  contrat                 String?  @db.VarChar(40)
+  /// Ouvrier, ETAM, cadre
+  categorieSalarie        String?  @db.VarChar(40)
+  /// Ex. « Compagnon professionnel - N3P1 »
+  qualification           String?  @db.VarChar(100)
+  qualificationComplement String?  @db.VarChar(200)
+  nature                  String?  @db.VarChar(100)
+  /// Taux à l'heure ou à la journée : Horaire, Journalier
+  modeTarif               String   @default("Horaire") @db.VarChar(20)
+  tauxBrut                Decimal? @db.Decimal(10, 2)
+  /// Coefficient de charges patronales (1 : sans charge)
+  coefCharge              Decimal? @db.Decimal(6, 3)
+  prixVente               Decimal? @db.Decimal(10, 2)
+  /// Indemnités par jour travaillé (€)
+  panier                  Decimal? @db.Decimal(8, 2)
+  panierComplementaire    Decimal? @db.Decimal(8, 2)
+  transport               Decimal? @db.Decimal(8, 2)
 
   interventions       Intervention[]
   /// Interventions où il fait partie de l'équipe
@@ -473,50 +498,59 @@ model PieceIntervention {
 // ─────────────────────────────────────────────────────────────
 
 model Chantier {
-  id                  String                 @id @default(cuid())
-  numero              String                 @unique @db.VarChar(50)
-  type                TypeChantier           @default(GROS)
+  id                     String                 @id @default(cuid())
+  numero                 String                 @unique @db.VarChar(50)
+  type                   TypeChantier           @default(GROS)
   /// Libellé des travaux (ex. « Réfection de la couverture »)
-  designation         String?                @db.VarChar(500)
+  designation            String?                @db.VarChar(500)
   /// Un chantier peut regrouper plusieurs devis, ex. ["DGD26-0506/1","DGD26-0507"]
-  devisNumeros        Json
-  adresse             String                 @db.VarChar(500)
+  devisNumeros           Json
+  adresse                String                 @db.VarChar(500)
   /// Site d'intervention : code postal, commune et position (Base Adresse Nationale)
-  codePostal          String?                @db.VarChar(10)
-  ville               String?                @db.VarChar(100)
-  latitude            Float?
-  longitude           Float?
-  clientId            String
-  client              Client                 @relation(fields: [clientId], references: [id])
-  categorie           Categorie
-  equipes             String                 @db.VarChar(500)
-  statut              StatutChantier         @default(A_VENIR)
-  chargeAffairesId    String?
-  chargeAffaires      Utilisateur?           @relation("ChantierChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
-  conducteurId        String?
-  conducteur          Utilisateur?           @relation("ChantierConducteur", fields: [conducteurId], references: [id], onDelete: SetNull)
+  codePostal             String?                @db.VarChar(10)
+  ville                  String?                @db.VarChar(100)
+  latitude               Float?
+  longitude              Float?
+  clientId               String
+  client                 Client                 @relation(fields: [clientId], references: [id])
+  categorie              Categorie
+  equipes                String                 @db.VarChar(500)
+  statut                 StatutChantier         @default(A_VENIR)
+  chargeAffairesId       String?
+  chargeAffaires         Utilisateur?           @relation("ChantierChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
+  conducteurId           String?
+  conducteur             Utilisateur?           @relation("ChantierConducteur", fields: [conducteurId], references: [id], onDelete: SetNull)
   /// Équipe : chef d'équipe et autres techniciens / sous-traitants, heures prévues et budget, validés par la Direction ou l'Admin
-  technicienId        String?
-  technicien          Intervenant?           @relation("ChefChantier", fields: [technicienId], references: [id], onDelete: SetNull)
-  equipe              Intervenant[]          @relation("EquipeChantier")
-  heuresPrevues       Decimal?               @db.Decimal(8, 2)
-  budgetAlloue        Decimal?               @db.Decimal(12, 2)
-  validation          ValidationIntervention @default(A_VALIDER)
-  validationMotif     String?                @db.VarChar(500)
-  valideParId         String?
-  valideur            Utilisateur?           @relation("ChantiersValides", fields: [valideParId], references: [id], onDelete: SetNull)
-  valideLe            DateTime?
-  dateDebut           DateTime?              @db.Date
-  dateFin             DateTime?              @db.Date
-  montantMarcheHT     Decimal?               @db.Decimal(12, 2)
-  budgetSousTraitance Decimal?               @db.Decimal(12, 2)
-  deboursePrevu       Decimal?               @db.Decimal(12, 2)
-  debourseReel        Decimal?               @db.Decimal(12, 2)
-  createdAt           DateTime               @default(now())
-  updatedAt           DateTime               @updatedAt
+  technicienId           String?
+  technicien             Intervenant?           @relation("ChefChantier", fields: [technicienId], references: [id], onDelete: SetNull)
+  equipe                 Intervenant[]          @relation("EquipeChantier")
+  heuresPrevues          Decimal?               @db.Decimal(8, 2)
+  budgetAlloue           Decimal?               @db.Decimal(12, 2)
+  validation             ValidationIntervention @default(A_VALIDER)
+  validationMotif        String?                @db.VarChar(500)
+  valideParId            String?
+  valideur               Utilisateur?           @relation("ChantiersValides", fields: [valideParId], references: [id], onDelete: SetNull)
+  valideLe               DateTime?
+  /// Personne choisie pour valider (Direction ou Admin) : seule prévenue, par notification et email
+  valideurDemandeId      String?
+  valideurDemande        Utilisateur?           @relation("ChantiersAValider", fields: [valideurDemandeId], references: [id], onDelete: SetNull)
+  /// Qui a demandé la validation : prévenu de la décision
+  validationDemandeParId String?
+  validationDemandePar   Utilisateur?           @relation("ValidationsChantierDemandees", fields: [validationDemandeParId], references: [id], onDelete: SetNull)
+  dateDebut              DateTime?              @db.Date
+  dateFin                DateTime?              @db.Date
+  montantMarcheHT        Decimal?               @db.Decimal(12, 2)
+  budgetSousTraitance    Decimal?               @db.Decimal(12, 2)
+  deboursePrevu          Decimal?               @db.Decimal(12, 2)
+  debourseReel           Decimal?               @db.Decimal(12, 2)
+  /// Grille budgétaire (étude, avenants, engagement, réalisé par mois) : voir @gd/shared/budget
+  budget                 Json?
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
 
   observations      Observation[]
   factures          Facture[]
+  facturesAchat     FactureAchat[]
   demandes          DemandeMail[]
   heuresTechniciens HeureTechnicien[]
 
@@ -527,6 +561,7 @@ model Chantier {
   @@index([technicienId])
   @@index([type])
   @@index([validation])
+  @@index([valideurDemandeId])
   @@map("chantiers")
 }
 
@@ -573,7 +608,13 @@ model Facture {
   situation          String        @db.VarChar(100)
   dateFacture        DateTime      @db.Date
   montantTTC         Decimal       @db.Decimal(12, 2)
+  /// Lu sur la facture importée (facultatif)
+  montantHT          Decimal?      @db.Decimal(12, 2)
   delaiPaiementJours Int           @default(15)
+  /// Fichier de la facture importée (PDF, Excel, CSV) : nom sur le disque, nom d'origine, type
+  fichier            String?       @db.VarChar(100)
+  fichierNom         String?       @db.VarChar(255)
+  fichierType        String?       @db.VarChar(100)
   statut             StatutFacture @default(A_VALIDER)
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
@@ -585,6 +626,39 @@ model Facture {
   @@index([chantierId])
   @@index([dateFacture])
   @@map("factures")
+}
+
+/// Facture d'achat (fournisseur, sous-traitant, location…) rattachée à un chantier et imputée à un poste du budget
+model FactureAchat {
+  id             String       @id @default(cuid())
+  chantierId     String
+  chantier       Chantier     @relation(fields: [chantierId], references: [id])
+  fournisseurId  String?
+  fournisseur    Fournisseur? @relation(fields: [fournisseurId], references: [id], onDelete: SetNull)
+  /// Nom tel que sur la facture (gardé si la fiche fournisseur est supprimée)
+  fournisseurNom String       @db.VarChar(191)
+  numero         String       @db.VarChar(60)
+  dateFacture    DateTime     @db.Date
+  dateEcheance   DateTime?    @db.Date
+  libelle        String?      @db.VarChar(500)
+  /// Fournitures, Matériels, Locations, Sous-traitances, Intérimaires, Autres frais
+  poste          String       @db.VarChar(30)
+  montantHT      Decimal?     @db.Decimal(12, 2)
+  montantTVA     Decimal?     @db.Decimal(12, 2)
+  montantTTC     Decimal      @db.Decimal(12, 2)
+  payee          Boolean      @default(false)
+  fichier        String?      @db.VarChar(100)
+  fichierNom     String?      @db.VarChar(255)
+  fichierType    String?      @db.VarChar(100)
+  creeParId      String?
+  creePar        Utilisateur? @relation("FacturesAchatCreees", fields: [creeParId], references: [id], onDelete: SetNull)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([chantierId])
+  @@index([fournisseurId])
+  @@index([dateFacture])
+  @@map("factures_achat")
 }
 
 model Reglement {

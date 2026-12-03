@@ -1,4 +1,5 @@
 import { CATEGORIES, STATUTS_CHANTIER, TYPES_CHANTIER } from '@gd/shared/types'
+import { POSTES_SAISIS, syntheseBudget, type BudgetChantier } from '@gd/shared/budget'
 import express, { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
@@ -17,7 +18,7 @@ import { dossierPhotos, ecrirePhoto, effacerPhotos, PHOTOS_MAX_PAR_OBSERVATION, 
 import { siteDto, siteSchema } from '../../lib/site.ts'
 import { parPaquets } from '../../lib/import-referentiel.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
-import { avecEquipe, changeValidation, demanderValidation, devisValide, VALIDEURS, validationCreation, valideChantier, type ChantierAvecEquipe } from './validation.ts'
+import { avecEquipe, changeValidation, demanderValidation, devisValide, informerDecision, VALIDEURS, validationCreation, valideChantier, verifierValideur, type ChantierAvecEquipe } from './validation.ts'
 import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle as cleImport, lireChantiers, trouverPersonne } from './import.ts'
 
 const nombre = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
@@ -42,6 +43,7 @@ export const toChantierDto = (c: ChantierAvecEquipe) => ({
   budgetSousTraitance: montant(c.budgetSousTraitance),
   deboursePrevu: montant(c.deboursePrevu),
   debourseReel: montant(c.debourseReel),
+  budget: (c.budget ?? null) as BudgetChantier | null,
   technicienId: c.technicienId,
   equipeIds: (c.equipe ?? []).map((e) => e.id),
   heuresPrevues: nombre(c.heuresPrevues),
@@ -50,6 +52,7 @@ export const toChantierDto = (c: ChantierAvecEquipe) => ({
   validationMotif: c.validationMotif,
   valideParId: c.valideParId,
   valideLe: c.valideLe?.toISOString() ?? null,
+  valideurDemandeId: c.valideurDemandeId,
 })
 
 export const nomAuteur = (u: Pick<Utilisateur, 'prenom' | 'nom'> | null) => (u ? `${u.prenom} ${u.nom}`.trim() : 'Utilisateur supprimé')
@@ -75,6 +78,15 @@ const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
 const idParams = z.object({ id: z.string().min(1) })
 const date = z.iso.date().nullable()
 const euros = z.number().nonnegative().max(9_999_999_999).nullable()
+/** Une colonne de la grille budgétaire : correctifs et retenues peuvent être négatifs */
+const valeursBudget = z.partialRecord(z.enum(POSTES_SAISIS), z.number().min(-9_999_999_999).max(9_999_999_999))
+const budgetSchema = z.object({
+  avancement: z.number().min(0).max(1).nullable().default(null),
+  etude: valeursBudget.default({}),
+  avenants: valeursBudget.default({}),
+  engagement: valeursBudget.default({}),
+  realise: z.record(z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Mois AAAA-MM attendu'), valeursBudget).default({}),
+})
 
 export const chantierSchema = z.object({
   numero: z.string().trim().min(1, 'Le numéro est obligatoire').max(50),
@@ -99,6 +111,10 @@ export const chantierSchema = z.object({
   equipeIds: z.array(z.string().min(1)).max(30).default([]),
   heuresPrevues: z.number().nonnegative().max(999_999).nullable().default(null),
   budgetAlloue: euros.default(null),
+  /** Personne choisie pour valider (Direction ou Admin) ; null : toute la Direction et l'Admin */
+  valideurDemandeId: z.string().min(1).nullable().default(null),
+  /** Grille budgétaire : quand elle est envoyée, marché et déboursés en sont tirés */
+  budget: budgetSchema.optional(),
 })
 export type ChantierInput = z.infer<typeof chantierSchema>
 type Input = ChantierInput
@@ -119,6 +135,7 @@ export const toChantierData = (v: Partial<Input>, creation = false) => {
   const equipe = equipeIds === undefined ? undefined : [...new Set(equipeIds)].filter((id) => id !== v.technicienId).map((id) => ({ id }))
   return defini({
     ...reste,
+    ...(v.budget && syntheseBudget(v.budget)),
     type: v.type && typeChantier.key(v.type),
     categorie: v.categorie && categorie.key(v.categorie),
     statut: v.statut && statutChantier.key(v.statut),
@@ -154,7 +171,7 @@ chantiersRouter.post('/import', canWrite, express.raw({ type: () => true, limit:
   const simulation = req.query.simulation === '1'
   const { lignes, erreurs } = lireChantiers(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
   const [existants, clients, personnes] = await Promise.all([
-    prisma.chantier.findMany({ select: { id: true, numero: true, designation: true, adresse: true, chargeAffairesId: true, conducteurId: true, dateDebut: true, dateFin: true, montantMarcheHT: true } }),
+    prisma.chantier.findMany({ select: { id: true, numero: true, designation: true, adresse: true, chargeAffairesId: true, conducteurId: true, dateDebut: true, dateFin: true, montantMarcheHT: true, budget: true } }),
     prisma.client.findMany({ select: { id: true, nom: true } }),
     prisma.utilisateur.findMany({ select: { id: true, prenom: true, nom: true } }),
   ])
@@ -193,7 +210,8 @@ chantiersRouter.post('/import', canWrite, express.raw({ type: () => true, limit:
       if (conducteurId && conducteurId !== existant.conducteurId) data.conducteurId = conducteurId
       if (l.dateDebut && !memeJour(l.dateDebut, existant.dateDebut)) data.dateDebut = l.dateDebut
       if (l.dateFin && !memeJour(l.dateFin, existant.dateFin)) data.dateFin = l.dateFin
-      if (l.montantMarcheHT !== null && l.montantMarcheHT !== existant.montantMarcheHT?.toNumber()) data.montantMarcheHT = l.montantMarcheHT
+      // Le montant du marché vient de la grille budgétaire quand elle existe
+      if (l.montantMarcheHT !== null && !existant.budget && l.montantMarcheHT !== existant.montantMarcheHT?.toNumber()) data.montantMarcheHT = l.montantMarcheHT
       if (Object.keys(data).length) misesAJour.push({ id: existant.id, data })
       else inchanges++
       continue
@@ -283,7 +301,8 @@ chantiersRouter.post('/', canWrite, validate({ body: creationSchema }), async (_
     const numero = await devisValide(devisId)
     if (!v.devisNumeros.includes(numero)) v.devisNumeros = [numero, ...v.devisNumeros]
   }
-  const data = { ...toChantierData(v, true), ...validationCreation(user) } as Prisma.ChantierUncheckedCreateInput
+  await verifierValideur(v.valideurDemandeId)
+  const data = { ...toChantierData(v, true), ...validationCreation(user, v.valideurDemandeId) } as Prisma.ChantierUncheckedCreateInput
   const c = await prisma.chantier.create({ data, include: avecEquipe }).catch(mapChantierError)
   if (c.validation === ValidationIntervention.A_VALIDER) await demanderValidation(c, user, false)
   ok(res, toChantierDto(c), { status: 201 })
@@ -299,14 +318,17 @@ chantiersRouter.patch('/:id', canWrite, validate({ params: idParams, body: modif
   const debut = v.dateDebut !== undefined ? v.dateDebut : isoDate(avant.dateDebut)
   const fin = v.dateFin !== undefined ? v.dateFin : isoDate(avant.dateFin)
   if (debut && fin && fin < debut) throw new ValidationError({ body: { fieldErrors: { dateFin: ['La date de fin précède la date de début'] } } })
+  await verifierValideur(v.valideurDemandeId)
   // Équipe, heures, budget ou plage changés par quelqu'un d'autre que la Direction ou l'Admin : à valider de nouveau
   const aRevalider = !valideChantier(user.role) && avant.validation !== ValidationIntervention.A_VALIDER && changeValidation(avant, v)
+  // Chantier en attente dont on change le valideur : le nouveau est prévenu
+  const nouveauValideur = !aRevalider && avant.validation === ValidationIntervention.A_VALIDER && !!v.valideurDemandeId && v.valideurDemandeId !== avant.valideurDemandeId
   const data = {
     ...toChantierData(v),
     ...(aRevalider && { validation: ValidationIntervention.A_VALIDER, validationMotif: null, valideParId: null, valideLe: null }),
   }
   const c = await prisma.chantier.update({ where: { id }, data, include: avecEquipe }).catch(mapChantierError)
-  if (aRevalider) await demanderValidation(c, user, true)
+  if (aRevalider || nouveauValideur) await demanderValidation(c, user, aRevalider)
   ok(res, toChantierDto(c))
 })
 
@@ -323,6 +345,7 @@ chantiersRouter.post('/:id/validation', requireRole(...VALIDEURS), validate({ pa
     data: { validation: validationIntervention.key(decision), validationMotif: decision === 'Refusée' ? motif : null, valideParId: res.locals.user!.id, valideLe: new Date() },
     include: avecEquipe,
   })
+  await informerDecision(id, decision, motif, res.locals.user!)
   ok(res, toChantierDto(c))
 })
 

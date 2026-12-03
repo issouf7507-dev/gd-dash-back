@@ -1,5 +1,5 @@
 // Fiche technicien : informations, suivi administratif, documents, commentaires, feuilles d'heures, compteur et alertes.
-import { compteur, echeances, periodes, soldeRecuperation, type HeureTechnicien } from '@gd/shared/techniciens'
+import { compteur, coutEquipe, coutHoraire, echeances, periodes, soldeRecuperation, type HeureTechnicien } from '@gd/shared/techniciens'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../../app.ts'
@@ -165,6 +165,45 @@ describe('fiche technicien', () => {
       'TRAORE Hamady : Titre de séjour à échéance dans moins de 30 jours',
       'TRAORE Hamady : Visite médicale expiré(e) depuis le 15/11/2026',
     ])
+  })
+})
+
+describe('contrat et coût', () => {
+  it('contrat enregistré par la direction ; taux visibles selon le rôle ; une modification partielle garde le contrat', async () => {
+    const t = (
+      await direction
+        .patch(`/api/intervenants/${id}`)
+        .send({ contrat: 'CDI', categorieSalarie: 'Ouvrier', qualification: 'Compagnon professionnel - N3P1', tauxBrut: 20, coefCharge: 1.5, prixVente: 87.5, panier: 14 })
+        .expect(200)
+    ).body.data
+    // 20 × 1,5 = 30 €/h, plus 14 € de panier sur 7 h = 32 €/h
+    expect(t).toMatchObject({ contrat: { contrat: 'CDI', modeTarif: 'Horaire', tauxBrut: 20, coefCharge: 1.5, prixVente: 87.5, panier: 14 }, coutHoraire: 32, venteHoraire: 87.5 })
+    expect((await direction.patch(`/api/intervenants/${id}`).send({ telephone: '0600000000' }).expect(200)).body.data.contrat).toMatchObject({ contrat: 'CDI', tauxBrut: 20 })
+    await prisma.utilisateur.create({ data: { prenom: 'charge', nom: 'TEST', email: 'charge@test.local', role: Role.CHARGE_AFFAIRES, passwordHash: await hashPassword(PASSWORD) } })
+    const charge = request.agent(app)
+    await charge.post('/api/auth/login').send({ email: 'charge@test.local', password: PASSWORD }).expect(200)
+    const vu = (await charge.get('/api/intervenants').expect(200)).body.data.find((x: { id: string }) => x.id === id)
+    expect(vu).toMatchObject({ coutHoraire: 32, venteHoraire: 87.5 })
+    expect(vu.contrat).toBeUndefined()
+    const parConducteur = (await conducteur.get('/api/intervenants').expect(200)).body.data.find((x: { id: string }) => x.id === id)
+    expect(parConducteur.coutHoraire).toBeUndefined()
+    await direction.patch(`/api/intervenants/${id}`).send({ modeTarif: 'Mensuel' }).expect(400)
+  })
+
+  it('coût horaire au jour et coût d’une équipe', () => {
+    const base = { contrat: null, categorieSalarie: null, qualification: null, qualificationComplement: null, nature: null, prixVente: null, panier: null, panierComplementaire: null, transport: null }
+    expect(coutHoraire({ ...base, modeTarif: 'Journalier', tauxBrut: 280, coefCharge: null }, 35)).toBe(40)
+    expect(coutHoraire({ ...base, modeTarif: 'Horaire', tauxBrut: null, coefCharge: 2 }, 35)).toBeNull()
+    const e = coutEquipe(
+      [
+        { id: 'a', nom: 'A', coutHoraire: 30, venteHoraire: 60, heuresJour: 7 },
+        { id: 'b', nom: 'B', coutHoraire: 40, venteHoraire: 80, heuresJour: 7 },
+        { id: 'c', nom: 'C', coutHoraire: null, venteHoraire: null, heuresJour: 7 },
+      ],
+      30,
+    )
+    // 10 h chacun : 300 + 400 ; C sans taux
+    expect(e).toMatchObject({ heure: 70, jour: 490, prevu: 700, vente: null, manquants: ['C'] })
   })
 })
 

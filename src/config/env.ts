@@ -68,10 +68,14 @@ const schema = z.object({
   INVITATIONS_ENVOI: modeEnvoiFacultatif,
   /** Envoi des emails « demande affectée », s'il doit différer de ENVOI_MAIL. Vide : ENVOI_MAIL */
   AFFECTATIONS_ENVOI: modeEnvoiFacultatif,
+  /** Envoi des emails de validation des chantiers (demande et décision), s'il doit différer de ENVOI_MAIL. Vide : ENVOI_MAIL */
+  VALIDATIONS_ENVOI: modeEnvoiFacultatif,
   /** Dossier des photos du journal de chantier */
   PHOTOS_STOCKAGE: z.string().default('data/photos'),
   /** Dossier des pièces jointes des interventions (à inclure dans les sauvegardes) */
   PIECES_INTERVENTIONS_STOCKAGE: z.string().default('data/pieces-interventions'),
+  /** Dossier des factures importées sur les chantiers (vente et achat) */
+  FACTURES_STOCKAGE: z.string().default('data/factures'),
   /** Dossier des documents des fiches techniciens (titres de séjour, aptitudes…) : à inclure dans les sauvegardes */
   TECHNICIENS_DOCUMENTS_STOCKAGE: z.string().default('data/documents-techniciens'),
   /** Adresse publique du front, pour les liens envoyés par email (invitation, mot de passe oublié). Vide : CORS_ORIGIN. */

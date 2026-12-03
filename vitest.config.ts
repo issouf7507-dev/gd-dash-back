@@ -29,9 +29,11 @@ export default defineConfig({
       TICKETS_ENVOI: 'off',
       INVITATIONS_ENVOI: 'off',
       AFFECTATIONS_ENVOI: 'off',
+      VALIDATIONS_ENVOI: 'off',
       PHOTOS_STOCKAGE: path.join(os.tmpdir(), 'gd-test-photos'),
       PIECES_INTERVENTIONS_STOCKAGE: path.join(os.tmpdir(), 'gd-test-pieces-interventions'),
       TECHNICIENS_DOCUMENTS_STOCKAGE: path.join(os.tmpdir(), 'gd-test-documents-techniciens'),
+      FACTURES_STOCKAGE: path.join(os.tmpdir(), 'gd-test-factures'),
     },
   },
 })
