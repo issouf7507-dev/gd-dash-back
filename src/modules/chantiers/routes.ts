@@ -1,5 +1,5 @@
 import { CATEGORIES, STATUTS_CHANTIER, TYPES_CHANTIER } from '@gd/shared/types'
-import { POSTES_SAISIS, syntheseBudget, type BudgetChantier } from '@gd/shared/budget'
+import { POSTES_SAISIS, prevuDepuisBudget, syntheseBudget, type BudgetChantier } from '@gd/shared/budget'
 import express, { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
@@ -143,6 +143,18 @@ export const toChantierData = (v: Partial<Input>, creation = false) => {
     dateFin: toDate(v.dateFin),
     equipe: equipe && (creation ? { connect: equipe } : { set: equipe }),
   }) satisfies Prisma.ChantierUncheckedUpdateInput
+}
+
+/**
+ * Budget alloué et heures prévues suivent la grille (étude + avenants) quand elle les prévoit : la saisie manuelle
+ * est alors remplacée. Appliqué avant la détection des changements, un avenant relance donc la validation.
+ */
+function lierAuBudget(v: Partial<Input>, grilleEnregistree: unknown = null) {
+  const grille = v.budget ?? (grilleEnregistree as BudgetChantier | null)
+  if (!grille) return
+  const p = prevuDepuisBudget(grille)
+  if (p.budgetAlloue !== null) v.budgetAlloue = p.budgetAlloue
+  if (p.heuresPrevues !== null) v.heuresPrevues = p.heuresPrevues
 }
 
 export const mapChantierError = erreurEcriture('Ce numéro de chantier existe déjà', 'clientId', 'Client, chargé d’affaires ou technicien introuvable')
@@ -302,6 +314,7 @@ chantiersRouter.post('/', canWrite, validate({ body: creationSchema }), async (_
     if (!v.devisNumeros.includes(numero)) v.devisNumeros = [numero, ...v.devisNumeros]
   }
   await verifierValideur(v.valideurDemandeId)
+  lierAuBudget(v)
   const data = { ...toChantierData(v, true), ...validationCreation(user, v.valideurDemandeId) } as Prisma.ChantierUncheckedCreateInput
   const c = await prisma.chantier.create({ data, include: avecEquipe }).catch(mapChantierError)
   if (c.validation === ValidationIntervention.A_VALIDER) await demanderValidation(c, user, false)
@@ -319,6 +332,7 @@ chantiersRouter.patch('/:id', canWrite, validate({ params: idParams, body: modif
   const fin = v.dateFin !== undefined ? v.dateFin : isoDate(avant.dateFin)
   if (debut && fin && fin < debut) throw new ValidationError({ body: { fieldErrors: { dateFin: ['La date de fin précède la date de début'] } } })
   await verifierValideur(v.valideurDemandeId)
+  lierAuBudget(v, avant.budget)
   // Équipe, heures, budget ou plage changés par quelqu'un d'autre que la Direction ou l'Admin : à valider de nouveau
   const aRevalider = !valideChantier(user.role) && avant.validation !== ValidationIntervention.A_VALIDER && changeValidation(avant, v)
   // Chantier en attente dont on change le valideur : le nouveau est prévenu
