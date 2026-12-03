@@ -1,4 +1,4 @@
-import { Router } from 'express'
+import express, { Router } from 'express'
 import { z } from 'zod'
 import { Prisma, StatutADCI, TypeSuiviDevis } from '../../generated/prisma/client.ts'
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
@@ -12,6 +12,11 @@ import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { AVEC_SUIVI, toDevisDto } from './dto.ts'
 import { devisSchema, toDevisCreate, toDevisData, type DevisInput } from './schema.ts'
+import { avance, lireDevis } from './import.ts'
+import { CLIENT_A_COMPLETER, cle as cleImport, trouverPersonne } from '../chantiers/import.ts'
+import { typeDepuisFamille } from '../clients/routes.ts'
+import { parPaquets } from '../../lib/import-referentiel.ts'
+import { categorie as categorieLabel } from '../../lib/labels.ts'
 
 export const devisRouter = Router()
 devisRouter.use(requireAuth)
@@ -79,6 +84,117 @@ function mapError(err: unknown): never {
 devisRouter.get('/', async (_req, res) => {
   const devis = await prisma.devis.findMany({ orderBy: [{ dateReception: 'desc' }, { numero: 'desc' }], include: AVEC_SUIVI })
   ok(res, devis.map(toDevisDto))
+})
+
+/**
+ * Import de la liste des devis de l'ancien logiciel (.xlsx, fichier brut dans le corps) ; ?simulation=1 : sans rien écrire.
+ * Devis nouveaux : créés avec leur étape et la réponse du client. Devis déjà présents (même numéro) : seulement complétés,
+ * sans jamais faire reculer leur étape ni effacer ce qui a été saisi dans l'application.
+ */
+devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+  const simulation = req.query.simulation === '1'
+  const { lignes, erreurs } = lireDevis(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const [existants, clients, personnes, chantiers] = await Promise.all([
+    prisma.devis.findMany({ select: { id: true, numero: true, statutADCI: true, resultat: true, montantHT: true, conducteurId: true, valideLe: true, envoyeLe: true } }),
+    prisma.client.findMany({ select: { id: true, nom: true } }),
+    prisma.utilisateur.findMany({ select: { id: true, prenom: true, nom: true } }),
+    prisma.chantier.findMany({ select: { id: true, numero: true, devisNumeros: true } }),
+  ])
+  const parNumero = new Map(existants.map((d) => [d.numero.toUpperCase(), d]))
+  const clientParCle = new Map(clients.map((c) => [cleImport(c.nom), c]))
+  const nomClient = (l: (typeof lignes)[number]) => l.client ?? CLIENT_A_COMPLETER
+
+  const nouveauxClients = new Map<string, string>()
+  const inconnus = new Set<string>()
+  const creations: (Prisma.DevisCreateManyInput & { ligne: number; nomClient: string })[] = []
+  const misesAJour: { id: string; data: Prisma.DevisUncheckedUpdateInput }[] = []
+  let inchanges = 0
+  for (const l of lignes) {
+    const conducteurId = trouverPersonne(l.conducteur, personnes)
+    if (l.conducteur && !conducteurId) inconnus.add(l.conducteur)
+    const existant = parNumero.get(l.numero.toUpperCase())
+    if (existant) {
+      const data: Prisma.DevisUncheckedUpdateInput = {}
+      if (avance(existant.statutADCI, l.statutADCI)) {
+        data.statutADCI = l.statutADCI
+        if (l.valideLe && !existant.valideLe) data.valideLe = l.valideLe
+        if (l.envoyeLe && !existant.envoyeLe) data.envoyeLe = l.envoyeLe
+      }
+      if (existant.resultat === 'EN_ATTENTE' && l.resultat !== 'EN_ATTENTE') Object.assign(data, { resultat: l.resultat, resultatLe: l.resultatLe })
+      if (existant.montantHT === null && l.montantHT !== null) data.montantHT = l.montantHT
+      if (!existant.conducteurId && conducteurId) data.conducteurId = conducteurId
+      if (Object.keys(data).length) misesAJour.push({ id: existant.id, data })
+      else inchanges++
+      continue
+    }
+    const nom = nomClient(l)
+    if (!clientParCle.has(cleImport(nom)) && !nouveauxClients.has(cleImport(nom))) nouveauxClients.set(cleImport(nom), nom)
+    creations.push({
+      ligne: l.ligne,
+      nomClient: nom,
+      numero: l.numero,
+      dateReception: l.dateReception,
+      categorie: l.categorie,
+      clientId: '',
+      adresse: l.adresse,
+      codePostal: l.codePostal,
+      ville: l.ville,
+      descriptif: l.descriptif,
+      commentaires: l.commentaires,
+      conducteurId,
+      montantHT: l.montantHT,
+      statutADCI: l.statutADCI,
+      resultat: l.resultat,
+      resultatLe: l.resultatLe,
+      valideLe: l.valideLe,
+      envoyeLe: l.envoyeLe,
+    })
+  }
+
+  // Devis rattachés aux chantiers de l'ancien logiciel déjà présents (colonne Chantier)
+  const chantierParNumero = new Map(chantiers.map((c) => [c.numero.toUpperCase(), c]))
+  const liens = new Map<string, string[]>()
+  for (const l of lignes) {
+    const c = l.chantier && chantierParNumero.get(l.chantier)
+    if (c && !(c.devisNumeros as string[]).includes(l.numero)) liens.set(c.id, [...(liens.get(c.id) ?? (c.devisNumeros as string[])), l.numero])
+  }
+
+  if (!simulation) {
+    if (nouveauxClients.size) {
+      await prisma.client.createMany({ data: [...nouveauxClients.values()].map((nom) => ({ nom, type: typeDepuisFamille(null) })), skipDuplicates: true })
+      for (const c of await prisma.client.findMany({ where: { nom: { in: [...nouveauxClients.values()] } }, select: { id: true, nom: true } }))
+        clientParCle.set(cleImport(c.nom), c)
+    }
+    await parPaquets(creations, 200, (paquet) =>
+      prisma.devis.createMany({ data: paquet.map(({ ligne: _l, nomClient: n, ...d }) => ({ ...d, clientId: clientParCle.get(cleImport(n))!.id })), skipDuplicates: true }),
+    )
+    await parPaquets(misesAJour, 100, (paquet) => prisma.$transaction(paquet.map((m) => prisma.devis.update({ where: { id: m.id }, data: m.data }))))
+    await parPaquets([...liens], 100, (paquet) => prisma.$transaction(paquet.map(([id, devisNumeros]) => prisma.chantier.update({ where: { id }, data: { devisNumeros } }))))
+  }
+
+  const compte = (f: (c: (typeof creations)[number]) => boolean) => creations.filter(f).length
+  const notes = [
+    nouveauxClients.size &&
+      `${nouveauxClients.size} client(s) absent(s) de la base ${simulation ? 'seront créés' : 'ont été créés'} : ${[...nouveauxClients.values()].slice(0, 15).join(', ')}${nouveauxClients.size > 15 ? '…' : ''}`,
+    creations.length &&
+      `Nouveaux devis : ${compte((c) => c.resultat === 'ACCEPTE')} acceptés, ${compte((c) => c.resultat === 'REFUSE')} refusés, ${compte((c) => c.statutADCI === 'ENVOYE' && c.resultat === 'EN_ATTENTE')} envoyés en attente de réponse, ${compte((c) => c.statutADCI === 'VALIDE')} validés, ${compte((c) => c.statutADCI === 'ANNULE')} annulés, ${compte((c) => c.statutADCI === 'NON_TRAITE' || c.statutADCI === 'EN_ATTENTE_VALIDATION')} à traiter`,
+    liens.size && `${liens.size} chantier(s) existant(s) ${simulation ? 'seront reliés' : 'ont été reliés'} à leurs devis`,
+    inconnus.size && `Personnes non retrouvées parmi les utilisateurs (laissées vides) : ${[...inconnus].slice(0, 15).join(', ')}`,
+    'Statuts repris de l’ancien logiciel : Accepté / GAGNE → accepté, Perdu → refusé, « Annuler » → annulé, Expédié → envoyé, Chiffré « OK … » → validé, autres → à traiter.',
+  ].filter((n): n is string => !!n)
+
+  ok(res, {
+    simulation,
+    total: lignes.length + erreurs.length,
+    crees: creations.length,
+    misAJour: misesAJour.length,
+    inchanges,
+    ignores: erreurs.length,
+    renommes: [],
+    erreurs: erreurs.slice(0, 100),
+    notes,
+    apercu: creations.slice(0, 8).map((c) => ({ ligne: c.ligne, code: c.numero, nom: c.descriptif.slice(0, 80) || '—', famille: categorieLabel.label(c.categorie), ville: c.nomClient })),
+  })
 })
 
 // Suppression groupée (sélection dans la liste) : déclarée avant les routes /:id
