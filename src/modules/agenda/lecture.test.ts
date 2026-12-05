@@ -6,7 +6,7 @@ import { Role } from '../../generated/prisma/client.ts'
 import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { lireRendezVous, rendezVous, texteBrut, viderCacheRendezVous } from './lecture.ts'
-import type { ConfigAgenda } from './sync.ts'
+import { lancerSynchro, type ConfigAgenda } from './sync.ts'
 
 const cfg: ConfigAgenda = {
   token: async () => 'jeton',
@@ -98,5 +98,13 @@ describe('GET /api/agenda/rendez-vous', () => {
     expect(r).toEqual({ actif: false, erreur: null, rendezVous: [] })
     // L'état de la synchronisation reste réservé à la Direction
     await agent.get('/api/agenda/etat').expect(403)
+  })
+})
+
+describe('lecture seule (AGENDA_SYNC=lecture)', () => {
+  it('aucune synchronisation : rien n’est écrit dans Google', async () => {
+    const espion = vi.spyOn(globalThis, 'fetch')
+    expect(await lancerSynchro({ ...cfg, ecriture: false })).toBeNull()
+    expect(espion).not.toHaveBeenCalled()
   })
 })

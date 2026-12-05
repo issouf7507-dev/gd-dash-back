@@ -45,6 +45,8 @@ async function etat() {
   ])
   return {
     actif: !!cfg,
+    /** false : AGENDA_SYNC=lecture, rien n'est envoyé dans Google */
+    ecriture: !!cfg?.ecriture,
     compte: cfg?.compte ?? null,
     agendaInterventions: cfg?.agendaInterventions ?? null,
     agendaChantiers: cfg?.agendaChantiers || null,

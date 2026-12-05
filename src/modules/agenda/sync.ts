@@ -24,6 +24,8 @@ export interface ConfigAgenda {
   /** Vide : chantiers non synchronisés */
   agendaChantiers: string
   appUrl: string
+  /** false (AGENDA_SYNC=lecture) : on lit les rendez-vous Google, rien n'est écrit dans l'agenda */
+  ecriture?: boolean
   /** Date du jour (tests) ; par défaut maintenant */
   aujourdhui?: Date
 }
@@ -35,10 +37,10 @@ export interface ConfigAgenda {
 export const HORIZON_JOURS = 60
 
 let configEnv: ConfigAgenda | null | undefined
-/** Configuration lue dans .env (null : AGENDA_SYNC=off) */
+/** Configuration lue dans .env (null : AGENDA_SYNC=off ; lecture seule : AGENDA_SYNC=lecture) */
 export function configDepuisEnv(): ConfigAgenda | null {
   if (configEnv !== undefined) return configEnv
-  if (env.AGENDA_SYNC !== 'google') return (configEnv = null)
+  if (env.AGENDA_SYNC === 'off') return (configEnv = null)
   const compte = lireCompteService(env.GOOGLE_COMPTE_SERVICE)
   configEnv = {
     token: jetonGoogle(compte, SCOPE),
@@ -46,6 +48,7 @@ export function configDepuisEnv(): ConfigAgenda | null {
     agendaInterventions: env.GOOGLE_AGENDA_INTERVENTIONS,
     agendaChantiers: env.GOOGLE_AGENDA_CHANTIERS,
     appUrl: env.APP_URL,
+    ecriture: env.AGENDA_SYNC === 'google',
   }
   return configEnv
 }
@@ -221,7 +224,7 @@ let minuterie: NodeJS.Timeout | null = null
 
 /** Lance une synchronisation (une seule à la fois ; une demande pendant qu'elle tourne en relance une à la fin) */
 export function lancerSynchro(cfg = configDepuisEnv()): Promise<BilanSynchro | null> {
-  if (!cfg) return Promise.resolve(null)
+  if (!cfg || cfg.ecriture === false) return Promise.resolve(null)
   if (enCours) {
     aRefaire = true
     return enCours
@@ -249,7 +252,7 @@ export function lancerSynchro(cfg = configDepuisEnv()): Promise<BilanSynchro | n
 
 /** Après un enregistrement : synchronisation dans 2 s (plusieurs enregistrements rapprochés n'en font qu'une) */
 export function declencherSynchro() {
-  if (!configDepuisEnv()) return
+  if (!configDepuisEnv()?.ecriture) return
   if (minuterie) clearTimeout(minuterie)
   minuterie = setTimeout(() => {
     minuterie = null
@@ -262,6 +265,10 @@ export function declencherSynchro() {
 export function demarrerSynchroAgenda() {
   const cfg = configDepuisEnv()
   if (!cfg) return () => {}
+  if (!cfg.ecriture) {
+    logger.info('Agenda Google : lecture seule (AGENDA_SYNC=lecture), rien n’est envoyé dans l’agenda')
+    return () => {}
+  }
   logger.info(`Agenda Google : synchronisation active (compte ${cfg.compte}, toutes les ${env.AGENDA_INTERVALLE_MIN} min)`)
   const premier = setTimeout(() => void lancerSynchro(cfg), 10_000)
   const suivant = setInterval(() => void lancerSynchro(cfg), env.AGENDA_INTERVALLE_MIN * 60_000)

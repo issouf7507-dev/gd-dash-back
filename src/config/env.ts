@@ -81,7 +81,7 @@ const schema = z.object({
   /** Adresse publique du front, pour les liens envoyés par email (invitation, mot de passe oublié). Vide : CORS_ORIGIN. */
   APP_URL: z.string().optional().transform((v) => v || undefined),
   /** Synchronisation des interventions et chantiers avec Google Agenda : off · google */
-  AGENDA_SYNC: z.enum(['off', 'google']).default('off'),
+  AGENDA_SYNC: z.enum(['off', 'google', 'lecture']).default('off'),
   /** Clé JSON du compte de service Google (contenu du fichier, brut ou en base64) */
   GOOGLE_COMPTE_SERVICE: z.string().default(''),
   /** ID de l'agenda Google des interventions (partagé avec le compte de service, droit « Modifier les événements ») */
@@ -108,8 +108,8 @@ if (parsed.data.DEMANDES_SOURCE === 'graph' && (!parsed.data.GRAPH_TENANT_ID || 
   process.exit(1)
 }
 
-if (parsed.data.AGENDA_SYNC === 'google' && (!parsed.data.GOOGLE_COMPTE_SERVICE || !parsed.data.GOOGLE_AGENDA_INTERVENTIONS)) {
-  console.error('❌ AGENDA_SYNC=google : renseignez GOOGLE_COMPTE_SERVICE et GOOGLE_AGENDA_INTERVENTIONS dans server/.env')
+if (parsed.data.AGENDA_SYNC !== 'off' && (!parsed.data.GOOGLE_COMPTE_SERVICE || !parsed.data.GOOGLE_AGENDA_INTERVENTIONS)) {
+  console.error(`❌ AGENDA_SYNC=${parsed.data.AGENDA_SYNC} : renseignez GOOGLE_COMPTE_SERVICE et GOOGLE_AGENDA_INTERVENTIONS dans server/.env`)
   process.exit(1)
 }
 
