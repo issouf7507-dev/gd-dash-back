@@ -122,7 +122,31 @@ type Input = ChantierInput
 /** Plage : la fin ne peut pas précéder le début */
 const plageValide = (v: { dateDebut?: string | null; dateFin?: string | null }) => !v.dateDebut || !v.dateFin || v.dateFin >= v.dateDebut
 const erreurPlage = { message: 'La date de fin précède la date de début', path: ['dateFin'] }
-const creationSchema = chantierSchema.extend({ devisId: z.string().min(1).nullable().default(null) }).refine(plageValide, erreurPlage)
+const creationSchema = chantierSchema
+  .extend({
+    devisId: z.string().min(1).nullable().default(null),
+    /** Chantier créé depuis des factures ou des contrats importés sans chantier : ils lui sont rattachés */
+    factureIds: z.array(z.string().min(1)).max(500).default([]),
+    contratIds: z.array(z.string().min(1)).max(500).default([]),
+  })
+  .refine(plageValide, erreurPlage)
+
+/**
+ * Factures et contrats importés en attente de ce chantier : ceux qui citent son numéro, et ceux d'où il a été créé.
+ * Les factures SAV (« SAV26 »…) ne sont rattachées que si on les désigne : leur code regroupe plusieurs chantiers.
+ */
+export async function rattacherEnAttente(
+  chantier: { id: string; numero: string; clientId: string },
+  { factureIds = [], contratIds = [] }: { factureIds?: string[]; contratIds?: string[] } = {},
+) {
+  const parCode = /^CHT/i.test(chantier.numero) ? [{ chantierCode: chantier.numero.toUpperCase() }] : []
+  const ou = (ids: string[]) => [...parCode, ...(ids.length ? [{ id: { in: ids } }] : [])]
+  if (parCode.length || factureIds.length) {
+    const { count } = await prisma.facture.updateMany({ where: { chantierId: null, OR: ou(factureIds) }, data: { chantierId: chantier.id } })
+    if (count) await prisma.facture.updateMany({ where: { chantierId: chantier.id, clientId: null }, data: { clientId: chantier.clientId } })
+  }
+  if (parCode.length || contratIds.length) await prisma.contrat.updateMany({ where: { chantierId: null, OR: ou(contratIds) }, data: { chantierId: chantier.id } })
+}
 
 /** Modification : seuls les champs envoyés changent (sans les valeurs par défaut de la création, qui videraient l'équipe) */
 const modificationSchema = z
@@ -163,7 +187,7 @@ export const mapChantierError = erreurEcriture('Ce numéro de chantier existe d�
 async function supprimer(ids: string[]) {
   const photos = await prisma.photoObservation.findMany({ where: { observation: { chantierId: { in: ids } } }, select: { fichier: true } })
   const resultat = await prisma.chantier.deleteMany({ where: { id: { in: ids } } }).catch((err) => {
-    if (isForeignKeyViolation(err)) throw new ConflictError('Ce chantier a encore des factures : supprimez-les d’abord')
+    if (isForeignKeyViolation(err)) throw new ConflictError('Ce chantier a encore des factures ou des contrats : supprimez-les ou rattachez-les ailleurs d’abord')
     throw err
   })
   await effacerPhotos(photos.map((p) => p.fichier))
@@ -264,6 +288,10 @@ chantiersRouter.post('/import', canWrite, express.raw({ type: () => true, limit:
       }),
     ).catch(mapChantierError)
     await parPaquets(misesAJour, 100, (paquet) => prisma.$transaction(paquet.map((m) => prisma.chantier.update({ where: { id: m.id }, data: m.data }))))
+    // Factures et contrats importés qui attendaient ces chantiers
+    if (creations.length)
+      for (const c of await prisma.chantier.findMany({ where: { numero: { in: creations.map((c) => c.numero) } }, select: { id: true, numero: true, clientId: true } }))
+        await rattacherEnAttente(c)
   }
 
   const sansAdresse = creations.filter((c) => c.adresse === ADRESSE_A_COMPLETER).length
@@ -308,7 +336,7 @@ chantiersRouter.post('/supprimer', canDelete, validate({ body: idsSchema }), asy
  */
 chantiersRouter.post('/', canWrite, validate({ body: creationSchema }), async (_req, res) => {
   const user = res.locals.user!
-  const { devisId, ...v } = res.locals.body as Input & { devisId: string | null }
+  const { devisId, factureIds, contratIds, ...v } = res.locals.body as Input & { devisId: string | null; factureIds: string[]; contratIds: string[] }
   if (devisId) {
     const numero = await devisValide(devisId)
     if (!v.devisNumeros.includes(numero)) v.devisNumeros = [numero, ...v.devisNumeros]
@@ -317,6 +345,7 @@ chantiersRouter.post('/', canWrite, validate({ body: creationSchema }), async (_
   lierAuBudget(v)
   const data = { ...toChantierData(v, true), ...validationCreation(user, v.valideurDemandeId) } as Prisma.ChantierUncheckedCreateInput
   const c = await prisma.chantier.create({ data, include: avecEquipe }).catch(mapChantierError)
+  await rattacherEnAttente(c, { factureIds, contratIds })
   if (c.validation === ValidationIntervention.A_VALIDER) await demanderValidation(c, user, false)
   ok(res, toChantierDto(c), { status: 201 })
 })
