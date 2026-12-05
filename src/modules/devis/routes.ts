@@ -62,7 +62,9 @@ async function transition(
     }
   }
   if (nouveau === StatutADCI.ENVOYE) {
-    if (actuel.statutADCI !== StatutADCI.VALIDE && !estValidateur(user.role))
+    // Un devis clos (facturé / terminé) qu'on rouvre a déjà été envoyé : pas de nouvelle validation
+    const rouvert = actuel.statutADCI === StatutADCI.FACTURE || actuel.statutADCI === StatutADCI.TERMINE
+    if (actuel.statutADCI !== StatutADCI.VALIDE && !rouvert && !estValidateur(user.role))
       throw new ConflictError('Le devis doit être validé par la Direction avant d’être envoyé au client')
     return { statutADCI: nouveau, envoyeLe: envoyeLe ?? actuel.envoyeLe ?? aujourdhui(), ...noter(TypeSuiviDevis.ENVOYE) }
   }
