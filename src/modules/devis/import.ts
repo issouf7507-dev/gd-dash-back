@@ -185,5 +185,7 @@ const ORDRE: Record<StatutADCI, number> = {
   ENVOYE: 3,
   TRANSFERE: 3,
   ANNULE: 4,
+  FACTURE: 4,
+  TERMINE: 4,
 }
 export const avance = (avant: StatutADCI, apres: StatutADCI) => ORDRE[apres] > ORDRE[avant]

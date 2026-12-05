@@ -44,6 +44,9 @@ enum StatutADCI {
   TRANSFERE             @map("Transféré")
   A_VENIR               @map("À venir")
   ANNULE                @map("Annulé")
+  /// Clôture du devis : travaux facturés, ou terminés sans facture à suivre
+  FACTURE               @map("Facturé")
+  TERMINE               @map("Terminé")
 }
 
 enum StatutConducteur {
@@ -81,6 +84,8 @@ enum StatutChantier {
   EN_STAND_BY          @map("En stand-by")
   TERMINE              @map("Terminé")
   ANNULE               @map("Annulé")
+  /// Clôturé : n'apparaît plus dans la liste des chantiers
+  CLOTURE              @map("Clôturé")
 }
 
 /// Statut saisi. « En attente règlement », « Partiellement réglée », « En retard » et « Réglée » sont calculés.
@@ -207,6 +212,7 @@ model Utilisateur {
 
   devisConduits           Devis[]                 @relation("DevisConducteur")
   chantiersCharges        Chantier[]              @relation("ChantierChargeAffaires")
+  contratsCharges         Contrat[]               @relation("ContratChargeAffaires")
   chantiersConduits       Chantier[]              @relation("ChantierConducteur")
   chantiersValides        Chantier[]              @relation("ChantiersValides")
   chantiersAValider       Chantier[]              @relation("ChantiersAValider")
@@ -274,6 +280,8 @@ model Client {
   devis         Devis[]
   interventions Intervention[]
   chantiers     Chantier[]
+  factures      Facture[]
+  contrats      Contrat[]
 
   @@map("clients")
 }
@@ -460,6 +468,11 @@ model Intervention {
   numeroDevis       String?                @db.VarChar(50)
   /// Numéro de devis venant d'ADCI (saisi à la main, absent de la plateforme)
   devisADCI         Boolean                @default(false)
+  /// Contrat d'entretien de l'intervention (passage prévu au contrat)
+  contratId         String?
+  contrat           Contrat?               @relation(fields: [contratId], references: [id], onDelete: SetNull)
+  /// Code contrat lu à l'import (CT-260007…) : l'intervention est rattachée au contrat créé avec ce numéro
+  contratCode       String?                @db.VarChar(50)
   commentaires      String                 @db.Text
   demandes          DemandeMail[]
   /// Pièces jointes (photos, PDF, plans, documents)
@@ -473,6 +486,8 @@ model Intervention {
   @@index([clientId])
   @@index([technicienId])
   @@index([devisId])
+  @@index([contratId])
+  @@index([contratCode])
   @@index([validation])
   @@map("interventions")
 }
@@ -550,6 +565,7 @@ model Chantier {
 
   observations      Observation[]
   factures          Facture[]
+  contrats          Contrat[]
   facturesAchat     FactureAchat[]
   demandes          DemandeMail[]
   heuresTechniciens HeureTechnicien[]
@@ -602,8 +618,16 @@ model PhotoObservation {
 model Facture {
   id                 String        @id @default(cuid())
   numero             String        @unique @db.VarChar(50)
-  chantierId         String
-  chantier           Chantier      @relation(fields: [chantierId], references: [id])
+  /// Null : facture importée dont le chantier n'existe pas encore (voir chantierCode et infosImport)
+  chantierId         String?
+  chantier           Chantier?     @relation(fields: [chantierId], references: [id], onDelete: Restrict)
+  /// Client facturé, lu à l'import (sinon celui du chantier)
+  clientId           String?
+  client             Client?       @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  /// Code chantier lu dans le fichier importé (CHT26-2979, SAV26…) : la facture est rattachée au chantier créé avec ce numéro
+  chantierCode       String?       @db.VarChar(50)
+  /// Infos de l'ancien logiciel pour préremplir le chantier à créer : désignation, site, chargé d'affaires, conducteur…
+  infosImport        Json?
   /// Acompte, S1…S9, SOLDE, Travaux supplémentaires…
   situation          String        @db.VarChar(100)
   dateFacture        DateTime      @db.Date
@@ -624,8 +648,45 @@ model Facture {
   demandes   DemandeMail[]
 
   @@index([chantierId])
+  @@index([clientId])
+  @@index([chantierCode])
   @@index([dateFacture])
   @@map("factures")
+}
+
+/// Contrat d'entretien (ancien logiciel : CT-26…) : un site, un client, une date de démarrage, rattaché à un chantier
+model Contrat {
+  id               String         @id @default(cuid())
+  numero           String         @unique @db.VarChar(50)
+  /// Accepté, Brouillon, Résilié… (repris tel quel de l'ancien logiciel)
+  etat             String         @default("Accepté") @db.VarChar(50)
+  /// Site sous contrat (colonne Désignation de l'ancien logiciel)
+  adresse          String?        @db.VarChar(500)
+  dateDemarrage    DateTime?      @db.Date
+  clientId         String?
+  client           Client?        @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  chargeAffairesId String?
+  chargeAffaires   Utilisateur?   @relation("ContratChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
+  /// Entretien, Couverture…
+  metier           String?        @db.VarChar(100)
+  reference        String?        @db.VarChar(500)
+  /// Null : chantier pas encore créé (voir chantierCode)
+  chantierId       String?
+  chantier         Chantier?      @relation(fields: [chantierId], references: [id], onDelete: Restrict)
+  /// Code chantier lu à l'import (CHT26-2729…) : le contrat est rattaché au chantier créé avec ce numéro
+  chantierCode     String?        @db.VarChar(50)
+  commentaires     String?        @db.Text
+  /// Créateur et date de création dans l'ancien logiciel
+  creeParOrigine   String?        @db.VarChar(100)
+  creeLeOrigine    DateTime?      @db.Date
+  interventions    Intervention[]
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([clientId])
+  @@index([chantierId])
+  @@index([chantierCode])
+  @@map("contrats")
 }
 
 /// Facture d'achat (fournisseur, sous-traitant, location…) rattachée à un chantier et imputée à un poste du budget
@@ -1078,4 +1139,30 @@ model HeureTechnicien {
   @@index([intervenantId, date])
   @@index([validee])
   @@map("heures_techniciens")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Google Agenda
+// ─────────────────────────────────────────────────────────────
+
+/// Événement envoyé à Google Agenda pour une intervention ou un chantier : sert à ne renvoyer que ce qui a changé
+/// et à retirer de l'agenda ce qui a été supprimé (ou n'a plus de date).
+model EvenementAgenda {
+  id        String    @id @default(cuid())
+  /// intervention · chantier
+  source    String    @db.VarChar(20)
+  sourceId  String    @db.VarChar(191)
+  agendaId  String    @db.VarChar(255)
+  /// Identifiant de l'événement chez Google, dérivé de sourceId (stable : pas de doublon)
+  eventId   String    @db.VarChar(255)
+  /// Empreinte SHA-256 du contenu envoyé (vide après un échec : renvoyé au tour suivant)
+  empreinte String    @db.VarChar(64)
+  synchroLe DateTime?
+  /// Dernière erreur de Google, affichée aux administrateurs
+  erreur    String?   @db.VarChar(500)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@unique([source, sourceId])
+  @@map("evenements_agenda")
 }
