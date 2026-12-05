@@ -9,6 +9,7 @@ import { devisRouter } from './modules/devis/routes.ts'
 import { equipesRouter } from './modules/equipes/routes.ts'
 import { facturesAchatRouter } from './modules/factures/achats.ts'
 import { facturesRouter, reglementsRouter } from './modules/factures/routes.ts'
+import { contratsRouter } from './modules/contrats/routes.ts'
 import { importsDevisRouter } from './modules/import-mail/routes.ts'
 import { healthRouter } from './modules/health/routes.ts'
 import { relancesRouter } from './modules/relances/routes.ts'
@@ -35,6 +36,7 @@ apiRouter.use('/intervenants', intervenantsRouter)
 apiRouter.use('/interventions', interventionsRouter)
 apiRouter.use('/chantiers', chantiersRouter)
 apiRouter.use('/observations', observationsRouter)
+apiRouter.use('/contrats', contratsRouter)
 // Les relances partagent le préfixe /factures (POST /factures/:id/relances, GET /factures/relances/envoi)
 apiRouter.use('/factures', relancesRouter)
 apiRouter.use('/factures-achat', facturesAchatRouter)

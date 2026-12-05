@@ -1,5 +1,5 @@
 import { CATEGORIES, PLANIFICATIONS, STATUTS_ADCI } from '@gd/shared/types'
-import { Router } from 'express'
+import express, { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
 import type { Intervention, PieceIntervention, Prisma } from '../../generated/prisma/client.ts'
@@ -14,6 +14,11 @@ import { siteDto, siteSchema } from '../../lib/site.ts'
 import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { notifier } from '../notifications/routes.ts'
+import { lireInterventions } from './import.ts'
+import { parPaquets } from '../../lib/import-referentiel.ts'
+import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle } from '../chantiers/import.ts'
+import { typeDepuisFamille } from '../clients/routes.ts'
+import { StatutADCI } from '../../generated/prisma/client.ts'
 import { corpsPiece, dossierPieces, ecrirePiece, effacerPieces, lireNom, PIECES_MAX_PAR_INTERVENTION, TYPES_AFFICHABLES } from './pieces.ts'
 
 /** L'équipe (autres techniciens) et les pièces jointes sont chargées avec l'intervention */
@@ -42,6 +47,9 @@ export const toInterventionDto = (i: AvecEquipe) => ({
   numeroDevis: i.numeroDevis,
   devisADCI: i.devisADCI,
   commentaires: i.commentaires,
+  /** Contrat d'entretien ; contratCode : code lu à l'import tant que le contrat n'existe pas */
+  contratId: i.contratId,
+  contratCode: i.contratCode,
   validation: validationIntervention.label(i.validation),
   validationMotif: i.validationMotif,
   valideParId: i.valideParId,
@@ -80,6 +88,7 @@ export const interventionSchema = z.object({
   numeroFacture: texte(50).nullable().default(null),
   numeroDevis: texte(50).nullable().default(null),
   devisADCI: z.boolean().default(false),
+  contratId: z.string().min(1).nullable().default(null),
   commentaires: texte(10_000).default(''),
 })
 export type InterventionInput = z.infer<typeof interventionSchema>
@@ -269,4 +278,126 @@ interventionsRouter.delete('/pieces/:pieceId', canWrite, validate({ params: piec
   await effacerPieces([p.fichier])
   const maj = await prisma.intervention.findUniqueOrThrow({ where: { id: p.interventionId }, include: avecEquipe })
   ok(res, toInterventionDto(maj))
+})
+
+// ─── Import de la liste des interventions de l'ancien logiciel ─
+
+const CLOS: StatutADCI[] = [StatutADCI.FACTURE, StatutADCI.TERMINE, StatutADCI.ANNULE]
+/** « INT26-0654 », « INT-2602002 » cités dans une facture importée */
+const NUMEROS_INTERVENTION = /\bINT-?\d{2}-?\d+\b/gi
+
+/**
+ * Import du fichier Excel des interventions (fichier brut dans le corps) ; ?simulation=1 : sans rien écrire.
+ * Interventions nouvelles : créées (validées : elles viennent de l'ancien logiciel), rattachées à leur contrat
+ * s'il existe et à la facture importée qui les cite. Interventions déjà présentes (même numéro) : seulement
+ * complétées (date de passage, contrat, n° de facture) et avancées si l'ancien logiciel les a facturées,
+ * clôturées ou annulées ; rien n'est effacé ni dupliqué. Aucun contrat n'est créé ; les clients absents le sont.
+ */
+interventionsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+  const simulation = req.query.simulation === '1'
+  const { lignes, erreurs } = lireInterventions(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const [existantes, clients, contrats, factures] = await Promise.all([
+    prisma.intervention.findMany({ select: { id: true, numero: true, statutADCI: true, planification: true, datePassage: true, contratId: true, contratCode: true, numeroFacture: true } }),
+    prisma.client.findMany({ select: { id: true, nom: true, adresse: true, codePostal: true, ville: true } }),
+    prisma.contrat.findMany({ select: { id: true, numero: true } }),
+    prisma.facture.findMany({ select: { numero: true, infosImport: true } }),
+  ])
+  const parNumero = new Map(existantes.map((i) => [i.numero.toUpperCase(), i]))
+  const clientParCle = new Map(clients.map((c) => [cle(c.nom), c]))
+  const contratParCode = new Map(contrats.map((c) => [c.numero.toUpperCase(), c.id]))
+  const factureDe = new Map<string, string>()
+  for (const f of factures) {
+    const infos = (f.infosImport ?? {}) as { designation?: string | null; reference?: string | null }
+    for (const m of `${infos.designation ?? ''} ${infos.reference ?? ''}`.matchAll(NUMEROS_INTERVENTION)) factureDe.set(m[0].toUpperCase(), f.numero)
+  }
+  const nomClient = (l: (typeof lignes)[number]) => l.client ?? CLIENT_A_COMPLETER
+
+  const nouveauxClients = new Map<string, string>()
+  for (const l of lignes)
+    if (!parNumero.has(l.numero) && !clientParCle.has(cle(nomClient(l))) && !nouveauxClients.has(cle(nomClient(l)))) nouveauxClients.set(cle(nomClient(l)), nomClient(l))
+
+  const creations: (typeof lignes)[number][] = []
+  const misesAJour: { id: string; data: Prisma.InterventionUncheckedUpdateInput }[] = []
+  let inchanges = 0
+  for (const l of lignes) {
+    const ex = parNumero.get(l.numero)
+    if (!ex) {
+      creations.push(l)
+      continue
+    }
+    const data: Prisma.InterventionUncheckedUpdateInput = {}
+    if (CLOS.includes(l.statutADCI) && !CLOS.includes(ex.statutADCI)) data.statutADCI = l.statutADCI
+    if (ex.planification === 'A_PLANIFIER' && l.planification === 'PLANIFIE' && l.datePassage) data.planification = l.planification
+    if (!ex.datePassage && l.datePassage) data.datePassage = l.datePassage
+    const contratId = l.contratCode ? contratParCode.get(l.contratCode) : undefined
+    if (!ex.contratId && contratId) data.contratId = contratId
+    if (!ex.contratId && l.contratCode && l.contratCode !== ex.contratCode) data.contratCode = l.contratCode
+    if (!ex.numeroFacture && factureDe.has(l.numero)) data.numeroFacture = factureDe.get(l.numero)
+    if (Object.keys(data).length) misesAJour.push({ id: ex.id, data })
+    else inchanges++
+  }
+
+  if (!simulation) {
+    if (nouveauxClients.size) {
+      await prisma.client.createMany({ data: [...nouveauxClients.values()].map((nom) => ({ nom, type: typeDepuisFamille(null) })), skipDuplicates: true })
+      for (const c of await prisma.client.findMany({ where: { nom: { in: [...nouveauxClients.values()] } }, select: { id: true, nom: true, adresse: true, codePostal: true, ville: true } }))
+        clientParCle.set(cle(c.nom), c)
+    }
+    await parPaquets(creations, 200, (paquet) =>
+      prisma.intervention.createMany({
+        data: paquet.map((l) => {
+          const client = clientParCle.get(cle(nomClient(l)))!
+          // Site absent ou générique : celui du client s'il est connu
+          const site = l.adresse
+            ? { adresse: l.adresse, codePostal: null, ville: l.ville }
+            : client.adresse
+              ? { adresse: client.adresse, codePostal: client.codePostal, ville: client.ville }
+              : { adresse: ADRESSE_A_COMPLETER, codePostal: null, ville: l.ville }
+          return {
+            numero: l.numero,
+            planification: l.planification,
+            categorie: l.categorie,
+            clientId: client.id,
+            ...site,
+            descriptif: l.descriptif,
+            datePassage: l.datePassage,
+            statutADCI: l.statutADCI,
+            numeroFacture: factureDe.get(l.numero) ?? null,
+            contratId: (l.contratCode && contratParCode.get(l.contratCode)) || null,
+            contratCode: l.contratCode,
+            validation: ValidationIntervention.VALIDEE,
+            commentaires: l.etat ? `Importée de l’ancien logiciel (état : ${l.etat})` : 'Importée de l’ancien logiciel',
+          }
+        }),
+      }),
+    ).catch(mapInterventionError)
+    await parPaquets(misesAJour, 100, (paquet) => prisma.$transaction(paquet.map((m) => prisma.intervention.update({ where: { id: m.id }, data: m.data }))))
+  }
+
+  const compte = (f: (l: (typeof lignes)[number]) => boolean) => creations.filter(f).length
+  const sansContrat = new Set(creations.filter((l) => l.contratCode && !contratParCode.has(l.contratCode)).map((l) => l.contratCode))
+  const sansSite = compte((l) => !l.adresse && !clientParCle.get(cle(nomClient(l)))?.adresse)
+  const fait = simulation ? 'seront' : 'ont été'
+  const notes = [
+    nouveauxClients.size && `${nouveauxClients.size} client(s) absent(s) de la base ${simulation ? 'seront créés' : 'ont été créés'} : ${[...nouveauxClients.values()].slice(0, 15).join(', ')}${nouveauxClients.size > 15 ? '…' : ''}`,
+    compte((l) => !l.client) && `${compte((l) => !l.client)} intervention(s) sans client rattachée(s) au client « ${CLIENT_A_COMPLETER} »`,
+    sansSite && `${sansSite} intervention(s) sans adresse de site (ni adresse client) : « ${ADRESSE_A_COMPLETER} »`,
+    compte((l) => !!l.contratCode && contratParCode.has(l.contratCode)) && `${compte((l) => !!l.contratCode && contratParCode.has(l.contratCode))} intervention(s) ${fait} rattachées à leur contrat d’entretien.`,
+    sansContrat.size && `Contrat(s) absent(s) de l’application (${[...sansContrat].join(', ')}) : aucun contrat n’est créé, les interventions y seront rattachées dès qu’il existera.`,
+    compte((l) => factureDe.has(l.numero)) && `${compte((l) => factureDe.has(l.numero))} intervention(s) reliées au n° de la facture importée qui les cite.`,
+    creations.length && `Statuts repris : Facturée → Facturé, Clôturée → Terminé, Annulée → Annulé, les autres « Non traité ». Catégorie déduite du métier.`,
+  ].filter((n): n is string => !!n)
+
+  ok(res, {
+    simulation,
+    total: lignes.length + erreurs.length,
+    crees: creations.length,
+    misAJour: misesAJour.length,
+    inchanges,
+    ignores: erreurs.length,
+    renommes: [],
+    erreurs: erreurs.slice(0, 100),
+    notes,
+    apercu: creations.slice(0, 8).map((l) => ({ ligne: l.ligne, code: l.numero, nom: l.adresse ?? '—', famille: l.etat, ville: nomClient(l) })),
+  })
 })
