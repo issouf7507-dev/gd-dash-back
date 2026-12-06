@@ -97,6 +97,12 @@ export function sansHistorique(corps: string): string {
 /** Objet d'une demande de chiffrage : « Demande de devis n° … », relance, devis concurrentiel, devis à actualiser, demande de proposition… */
 const OBJET_DEVIS =
   /d(?:eman)?de (?:de |d\s?['’]\s?un |du )?devis|devis concurrentiels?|demande (?:de |d['’]une )?proposition|demande d['’]offre|actualisation (?:du |de |des )?devis|mise [àa] jour (?:du |de |des )?devis|consultation d['’]entreprises|d(?:eman)?de de chiffrage|d(?:eman)?de de visite\b[^\n]{0,30}\b(?:audit|devis|chiffrage)|demande d['’]audit/i
+/**
+ * Objet en abrégé des syndics : « SDC 17 rue Brunel - DD pente gouttière » (DD = demande de devis, en majuscules),
+ * ou « URGENT : chiffrage pour le traitement de 3 fissures ».
+ */
+const OBJET_DEVIS_ABREGE = /(?:^|[\s\-–—/:])DD\s+\p{L}/u
+const OBJET_CHIFFRAGE = /\bchiffrage (?:pour|de|des|du)\b/i
 /** Objet d'un devis déjà accepté ou refusé : c'est la suite d'un devis (ordre de service, acompte…), plus une demande de chiffrage */
 const DEVIS_TRANCHE = /accord (?:sur )?(?:votre |le |du |de )?devis|devis (?:sign[ée]|valid[ée]|accept[ée]|refus[ée])|validation (?:du |de |de votre )?devis|bon pour accord|\bBPA\b|refus du devis/i
 
@@ -116,7 +122,7 @@ const DEVIS_CITE = /demande de devis|(?:[ée]tablir|faire|chiffrer|transmettre|a
  */
 export function estDemandeDeDevis(objet: string, corps: string): boolean {
   if (DEVIS_TRANCHE.test(objet)) return false
-  return OBJET_DEVIS.test(objet) || DEMANDE_DEVIS.test([objet, sansHistorique(corps)].join('\n'))
+  return OBJET_DEVIS.test(objet) || OBJET_DEVIS_ABREGE.test(objet) || OBJET_CHIFFRAGE.test(objet) || DEMANDE_DEVIS.test([objet, sansHistorique(corps)].join('\n'))
 }
 
 /** Outils de GD : notifications internes (« Devis validé », relances) et logiciel de devis qui envoie les devis aux clients */

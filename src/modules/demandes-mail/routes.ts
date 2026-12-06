@@ -174,6 +174,7 @@ const aTraiter = async (userId: string) => {
 
 /**
  * ?boite=Intervention : les demandes d'intervention (par défaut : les demandes de devis).
+ * Boîte Devis sans dossier (« Tous les mails ») : toute la boîte contact@, quelles que soient la boîte et le statut.
  * ?dossier=<id> : les demandes du dossier et de ses sous-dossiers ; ?dossier=aucun : celles qui ne sont dans aucun dossier ;
  * ?dossier=devis : les seules demandes de devis écrites par des clients, toutes boîtes confondues (rubrique « Demandes de devis ») ;
  * ?dossier=moi : les demandes affectées à la personne connectée ; ?dossier=pour:<id> : celles affectées à cette personne ;
@@ -181,6 +182,11 @@ const aTraiter = async (userId: string) => {
  * ?client=<id> : les mails reconnus comme venant de ce client, toutes boîtes confondues (fiche client).
  * Hors Direction, Admin et ADCI : toujours les seules demandes affectées à la personne.
  */
+/** « Tous les mails » de la page Demandes reçues (boîte Devis) : toute la boîte contact@, toutes boîtes confondues */
+const tousLesMails = (boite: (typeof BOITES)[number], dossier: string | undefined) => boite === 'Devis' && !dossier
+/** Mails renvoyés au plus par liste (les plus récents) */
+const LIMITE_LISTE = 3000
+
 const listeQuery = z.object({ dossier: z.string().min(1).optional(), boite: z.enum(BOITES).default('Devis'), client: z.string().min(1).optional() })
 demandesDevisRouter.get('/', validate({ query: listeQuery }), async (_req, res) => {
   const user = res.locals.user!
@@ -201,9 +207,9 @@ demandesDevisRouter.get('/', validate({ query: listeQuery }), async (_req, res) 
             ? enRetard()
             : { dossierId: { in: sousArbre(await dossiersPlats(), dossier) } }
   // Demandes de devis, en retard et affectées : réunies quelle que soit leur boîte (un mail ancien a pu être rangé ailleurs)
-  const parBoite = dossier === DEMANDES_DEVIS || dossier === EN_RETARD || pour || client ? {} : dansBoite(boite)
+  const parBoite = dossier === DEMANDES_DEVIS || dossier === EN_RETARD || pour || client || tousLesMails(boite, dossier) ? {} : dansBoite(boite)
   const parClient: Prisma.DemandeMailWhereInput = client ? { donnees: { path: '$.client.clientId', equals: client } } : {}
-  const demandes = await prisma.demandeMail.findMany({ where: { AND: [parDossier, parBoite, parClient] }, orderBy: { recuLe: 'desc' }, take: 500 })
+  const demandes = await prisma.demandeMail.findMany({ where: { AND: [parDossier, parBoite, parClient] }, orderBy: { recuLe: 'desc' }, take: LIMITE_LISTE })
   const maintenant = new Date()
   const limite = limiteRetard(maintenant)
   ok(res, demandes.map((d) => toDemandeDto(d, maintenant, limite)))
@@ -401,9 +407,11 @@ async function verifierNomLibre(nom: string, parentId: string | null, saufId?: s
 /** ?boite=Intervention : compteurs de la boîte Intervention (par défaut : boîte Devis). */
 demandesDevisRouter.get('/dossiers', validate({ query: z.object({ boite: z.enum(BOITES).default('Devis') }) }), async (_req, res) => {
   const { boite } = res.locals.query as { boite: (typeof BOITES)[number] }
-  const [dossiers, comptes, comptesDevis, comptesMoi, retards] = await Promise.all([
+  const [dossiers, comptes, comptesTous, comptesDevis, comptesMoi, retards] = await Promise.all([
     dossiersPlats(),
     prisma.demandeMail.groupBy({ by: ['dossierId', 'statut'], where: dansBoite(boite), _count: { _all: true } }),
+    // « Tous les mails » de la boîte Devis : toute la boîte contact@
+    tousLesMails(boite, undefined) ? prisma.demandeMail.groupBy({ by: ['statut'], _count: { _all: true } }) : Promise.resolve(null),
     prisma.demandeMail.groupBy({ by: ['statut'], where: SEULES_DEMANDES_DEVIS, _count: { _all: true } }),
     prisma.demandeMail.groupBy({ by: ['statut'], where: { affecteAId: res.locals.user!.id }, _count: { _all: true } }),
     prisma.demandeMail.count({ where: enRetard() }),
@@ -422,7 +430,7 @@ demandesDevisRouter.get('/dossiers', validate({ query: z.object({ boite: z.enum(
   ok(res, {
     dossiers: dossiers.map((d) => ({ ...d, ...compter((c) => c.dossierId === d.id) })),
     sansDossier: compter((c) => c.dossierId === null),
-    tous: compter(() => true),
+    tous: comptesTous ? total(comptesTous) : compter(() => true),
     demandesDevis: total(comptesDevis),
     mesDemandes: total(comptesMoi),
     // Toutes à traiter, par définition
