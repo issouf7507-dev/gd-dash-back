@@ -9,6 +9,7 @@ import { devisRouter } from './modules/devis/routes.ts'
 import { equipesRouter } from './modules/equipes/routes.ts'
 import { facturesAchatRouter } from './modules/factures/achats.ts'
 import { facturesRouter, reglementsRouter } from './modules/factures/routes.ts'
+import { contratsRouter } from './modules/contrats/routes.ts'
 import { importsDevisRouter } from './modules/import-mail/routes.ts'
 import { healthRouter } from './modules/health/routes.ts'
 import { relancesRouter } from './modules/relances/routes.ts'
@@ -17,11 +18,16 @@ import { ticketsRouter } from './modules/tickets/routes.ts'
 import { intervenantsRouter } from './modules/intervenants/routes.ts'
 import { interventionsRouter } from './modules/interventions/routes.ts'
 import { utilisateursRouter } from './modules/utilisateurs/routes.ts'
+import { agendaRouter, synchroApresEcriture } from './modules/agenda/routes.ts'
 
 /** Toutes les routes de l'API, montées sous /api */
 export const apiRouter = Router()
 
 apiRouter.use('/health', healthRouter)
+// Google Agenda : toute écriture réussie sur ce qui y figure (interventions, chantiers, et leurs clients ou techniciens)
+// déclenche la synchronisation
+apiRouter.use(['/interventions', '/chantiers', '/demandes-devis', '/clients', '/intervenants'], synchroApresEcriture)
+apiRouter.use('/agenda', agendaRouter)
 apiRouter.use('/auth', authRouter)
 apiRouter.use('/utilisateurs', utilisateursRouter)
 apiRouter.use('/clients', clientsRouter)
@@ -35,6 +41,7 @@ apiRouter.use('/intervenants', intervenantsRouter)
 apiRouter.use('/interventions', interventionsRouter)
 apiRouter.use('/chantiers', chantiersRouter)
 apiRouter.use('/observations', observationsRouter)
+apiRouter.use('/contrats', contratsRouter)
 // Les relances partagent le préfixe /factures (POST /factures/:id/relances, GET /factures/relances/envoi)
 apiRouter.use('/factures', relancesRouter)
 apiRouter.use('/factures-achat', facturesAchatRouter)

@@ -82,6 +82,8 @@ export const statutADCI = mapping<StatutADCI, StatutADCILabel>({
   TRANSFERE: 'Transféré',
   A_VENIR: 'À venir',
   ANNULE: 'Annulé',
+  FACTURE: 'Facturé',
+  TERMINE: 'Terminé',
 })
 export const statutConducteur = mapping<StatutConducteur, StatutConducteurLabel>({ A_VERIFIER: 'À vérifier', VALIDE: 'Validé' })
 export const relanceDevis = mapping<RelanceDevis, 'OUI' | 'NON' | 'RAS'>({ OUI: 'OUI', NON: 'NON', RAS: 'RAS' })
@@ -152,6 +154,7 @@ export const statutChantier = mapping<StatutChantier, StatutChantierLabel>({
   EN_STAND_BY: 'En stand-by',
   TERMINE: 'Terminé',
   ANNULE: 'Annulé',
+  CLOTURE: 'Clôturé',
 })
 export const statutFacture = mapping<StatutFacture, StatutFactureSaisi>({ A_VALIDER: 'À valider', VALIDEE: 'Validée' })
 export const niveauRelance = mapping<NiveauRelance, NiveauRelanceLabel>({ R1: 'R1', R2: 'R2', R3: 'R3', MD: 'MD' })
