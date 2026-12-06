@@ -279,6 +279,7 @@ model Client {
   devis         Devis[]
   interventions Intervention[]
   chantiers     Chantier[]
+  factures      Facture[]
 
   @@map("clients")
 }
@@ -607,8 +608,16 @@ model PhotoObservation {
 model Facture {
   id                 String        @id @default(cuid())
   numero             String        @unique @db.VarChar(50)
-  chantierId         String
-  chantier           Chantier      @relation(fields: [chantierId], references: [id])
+  /// Null : facture importée dont le chantier n'existe pas encore (voir chantierCode et infosImport)
+  chantierId         String?
+  chantier           Chantier?     @relation(fields: [chantierId], references: [id], onDelete: Restrict)
+  /// Client facturé, lu à l'import (sinon celui du chantier)
+  clientId           String?
+  client             Client?       @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  /// Code chantier lu dans le fichier importé (CHT26-2979, SAV26…) : la facture est rattachée au chantier créé avec ce numéro
+  chantierCode       String?       @db.VarChar(50)
+  /// Infos de l'ancien logiciel pour préremplir le chantier à créer : désignation, site, chargé d'affaires, conducteur…
+  infosImport        Json?
   /// Acompte, S1…S9, SOLDE, Travaux supplémentaires…
   situation          String        @db.VarChar(100)
   dateFacture        DateTime      @db.Date
@@ -629,6 +638,8 @@ model Facture {
   demandes   DemandeMail[]
 
   @@index([chantierId])
+  @@index([clientId])
+  @@index([chantierCode])
   @@index([dateFacture])
   @@map("factures")
 }

@@ -122,7 +122,28 @@ type Input = ChantierInput
 /** Plage : la fin ne peut pas précéder le début */
 const plageValide = (v: { dateDebut?: string | null; dateFin?: string | null }) => !v.dateDebut || !v.dateFin || v.dateFin >= v.dateDebut
 const erreurPlage = { message: 'La date de fin précède la date de début', path: ['dateFin'] }
-const creationSchema = chantierSchema.extend({ devisId: z.string().min(1).nullable().default(null) }).refine(plageValide, erreurPlage)
+const creationSchema = chantierSchema
+  .extend({
+    devisId: z.string().min(1).nullable().default(null),
+    /** Chantier créé depuis des factures importées sans chantier : elles lui sont rattachées */
+    factureIds: z.array(z.string().min(1)).max(500).default([]),
+  })
+  .refine(plageValide, erreurPlage)
+
+/**
+ * Factures importées en attente de ce chantier : celles qui citent son numéro, et celles d'où il a été créé.
+ * Les factures SAV (« SAV26 »…) ne sont rattachées que si on les désigne : leur code regroupe plusieurs chantiers.
+ */
+export async function rattacherFactures(chantier: { id: string; numero: string; clientId: string }, factureIds: string[] = []) {
+  const parCode = /^CHT/i.test(chantier.numero) ? [{ chantierCode: chantier.numero.toUpperCase() }] : []
+  if (!parCode.length && !factureIds.length) return 0
+  const { count } = await prisma.facture.updateMany({
+    where: { chantierId: null, OR: [...parCode, ...(factureIds.length ? [{ id: { in: factureIds } }] : [])] },
+    data: { chantierId: chantier.id },
+  })
+  if (count) await prisma.facture.updateMany({ where: { chantierId: chantier.id, clientId: null }, data: { clientId: chantier.clientId } })
+  return count
+}
 
 /** Modification : seuls les champs envoyés changent (sans les valeurs par défaut de la création, qui videraient l'équipe) */
 const modificationSchema = z
@@ -264,6 +285,10 @@ chantiersRouter.post('/import', canWrite, express.raw({ type: () => true, limit:
       }),
     ).catch(mapChantierError)
     await parPaquets(misesAJour, 100, (paquet) => prisma.$transaction(paquet.map((m) => prisma.chantier.update({ where: { id: m.id }, data: m.data }))))
+    // Factures importées qui attendaient ces chantiers
+    if (creations.length)
+      for (const c of await prisma.chantier.findMany({ where: { numero: { in: creations.map((c) => c.numero) } }, select: { id: true, numero: true, clientId: true } }))
+        await rattacherFactures(c)
   }
 
   const sansAdresse = creations.filter((c) => c.adresse === ADRESSE_A_COMPLETER).length
@@ -308,7 +333,7 @@ chantiersRouter.post('/supprimer', canDelete, validate({ body: idsSchema }), asy
  */
 chantiersRouter.post('/', canWrite, validate({ body: creationSchema }), async (_req, res) => {
   const user = res.locals.user!
-  const { devisId, ...v } = res.locals.body as Input & { devisId: string | null }
+  const { devisId, factureIds, ...v } = res.locals.body as Input & { devisId: string | null; factureIds: string[] }
   if (devisId) {
     const numero = await devisValide(devisId)
     if (!v.devisNumeros.includes(numero)) v.devisNumeros = [numero, ...v.devisNumeros]
@@ -317,6 +342,7 @@ chantiersRouter.post('/', canWrite, validate({ body: creationSchema }), async (_
   lierAuBudget(v)
   const data = { ...toChantierData(v, true), ...validationCreation(user, v.valideurDemandeId) } as Prisma.ChantierUncheckedCreateInput
   const c = await prisma.chantier.create({ data, include: avecEquipe }).catch(mapChantierError)
+  await rattacherFactures(c, factureIds)
   if (c.validation === ValidationIntervention.A_VALIDER) await demanderValidation(c, user, false)
   ok(res, toChantierDto(c), { status: 201 })
 })
