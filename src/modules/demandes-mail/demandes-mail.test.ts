@@ -218,6 +218,12 @@ describe('extraction', () => {
     // Une demande de visite seule (constat d'humidité…) n'est pas une demande de devis ; avec audit ou devis, oui
     expect(estDemandeDeDevis('DDE DE VISITE SUR SITE BAT B - GROSSE HUMIDITE', '')).toBe(false)
     expect(estDemandeDeDevis('Demande de visite technique/audit – couverture', '')).toBe(true)
+    // Abrégés des syndics : « DD » (en majuscules) et « chiffrage pour… »
+    expect(estDemandeDeDevis('SDC 17 rue BRUNEL - DD pente gouttière', '')).toBe(true)
+    expect(estDemandeDeDevis('SDC 9B Barbès - DD remplacement feuille de zinc', '')).toBe(true)
+    expect(estDemandeDeDevis('456 - SDC 6 RUE JACQUES JORISSEN / URGENT : CHIFFRAGE POUR LE TRAITEMENT DE 3 FISSURES', '')).toBe(true)
+    expect(estDemandeDeDevis('Add-on dd 2 : relevé', '')).toBe(false)
+    expect(estDemandeDeDevis('Réf. ADD 12 - DDE DE VISITE', '')).toBe(false)
     expect(estDemandeDeDevis('IENA - Demande de visite et devis – état des toitures', '')).toBe(true)
     expect(sansHistorique('Merci.\n\nLe jeu. 5 nov. 2026 à 09:16, GD a écrit :\nancien message').trim()).toBe('Merci.')
   })
@@ -340,12 +346,16 @@ describe('relève et traitement', () => {
     expect(etat.dernierResultat).toEqual({ 'à traiter': 3, ignorée: 1 })
 
     type Ligne = { objet: string; statut: string; boite: string; anomalies: string[]; pieces: unknown[] }
-    const devis = (await adci.get('/api/demandes-devis').expect(200)).body.data as Ligne[]
+    // « Tous les mails » (boîte Devis, sans dossier) : toute la boîte contact@, masqués compris
+    const liste = (await adci.get('/api/demandes-devis').expect(200)).body.data as Ligne[]
     const interventions = (await adci.get('/api/demandes-devis?boite=Intervention').expect(200)).body.data as Ligne[]
     // Les ordres de service commandent des travaux : boîte Intervention
     expect(interventions.map((d) => d.boite)).toEqual(['Intervention', 'Intervention'])
-    expect(devis.every((d) => d.boite === 'Devis')).toBe(true)
-    const liste = [...devis, ...interventions]
+    expect(liste).toHaveLength(4)
+    expect(liste.filter((d) => d.boite === 'Intervention')).toHaveLength(2)
+    // Un dossier de la boîte Devis ne montre que la boîte Devis
+    expect(((await adci.get('/api/demandes-devis?dossier=aucun').expect(200)).body.data as Ligne[]).every((d) => d.boite === 'Devis')).toBe(true)
+    expect((await adci.get('/api/demandes-devis/dossiers').expect(200)).body.data.tous).toEqual({ mails: 4, aTraiter: 3 })
     const pdf = liste.find((d) => d.objet === 'Reprise maçonnerie sol cave')!
     expect(pdf).toMatchObject({ statut: 'À traiter', pieces: [{ nom: 'Reprise maçonnerie sol cave166484.pdf', type: 'application/pdf' }] })
     expect(pdf.anomalies).toEqual(['Client inconnu : CABINET MOREAU', 'Catégorie non détectée'])
@@ -746,7 +756,8 @@ describe('relève et traitement', () => {
     const arbre = (await adci.get(dossiers).expect(200)).body.data
     expect(arbre.dossiers.find((d: { id: string }) => d.id === foncia.id)).toMatchObject({ mails: 1, parentId: null })
     expect(arbre.dossiers.find((d: { id: string }) => d.id === urgent.id)).toMatchObject({ mails: 1, parentId: foncia.id })
-    expect(arbre.tous.mails).toBe(arbre.sansDossier.mails + 2)
+    // « Tous les mails » : toute la boîte contact@, toutes boîtes confondues
+    expect(arbre.tous.mails).toBe(await prisma.demandeMail.count())
 
     // Déplacer « Urgent » à la racine puis supprimer « Foncia » avec ses sous-dossiers
     await adci.patch(`${dossiers}/${urgent.id}`).send({ parentId: archives.id }).expect(409)
