@@ -44,6 +44,9 @@ enum StatutADCI {
   TRANSFERE             @map("Transféré")
   A_VENIR               @map("À venir")
   ANNULE                @map("Annulé")
+  /// Clôture du devis : travaux facturés, ou terminés sans facture à suivre
+  FACTURE               @map("Facturé")
+  TERMINE               @map("Terminé")
 }
 
 enum StatutConducteur {
@@ -81,6 +84,8 @@ enum StatutChantier {
   EN_STAND_BY          @map("En stand-by")
   TERMINE              @map("Terminé")
   ANNULE               @map("Annulé")
+  /// Clôturé : n'apparaît plus dans la liste des chantiers
+  CLOTURE              @map("Clôturé")
 }
 
 /// Statut saisi. « En attente règlement », « Partiellement réglée », « En retard » et « Réglée » sont calculés.
