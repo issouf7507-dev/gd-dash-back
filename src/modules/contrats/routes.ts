@@ -70,8 +70,14 @@ contratsRouter.get('/', async (_req, res) => {
   ok(res, liste.map(toContratDto))
 })
 
+/** Interventions importées qui citent ces contrats (code contrat) et n'y sont pas encore rattachées */
+async function rattacherInterventions(contrats: { id: string; numero: string }[]) {
+  for (const c of contrats) await prisma.intervention.updateMany({ where: { contratId: null, contratCode: c.numero.toUpperCase() }, data: { contratId: c.id } })
+}
+
 contratsRouter.post('/', canWrite, validate({ body: schema }), async (_req, res) => {
   const c = await prisma.contrat.create({ data: toData(res.locals.body as Input) as Prisma.ContratUncheckedCreateInput }).catch(mapError)
+  await rattacherInterventions([c])
   ok(res, toContratDto(c), { status: 201 })
 })
 
@@ -170,6 +176,7 @@ contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
     await parPaquets(misesAJour, 100, (paquet) =>
       prisma.$transaction(paquet.map((m) => prisma.contrat.update({ where: { id: m.id }, data: { ...m.data, ...(m.client && { clientId: clientId(m.client) }) } }))),
     )
+    if (creations.length) await rattacherInterventions(await prisma.contrat.findMany({ where: { numero: { in: creations.map((p) => p.ligne.numero) } }, select: { id: true, numero: true } }))
   }
 
   const sansChantier = creations.filter((p) => !p.chantierId)

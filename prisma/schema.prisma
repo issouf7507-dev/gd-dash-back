@@ -468,6 +468,11 @@ model Intervention {
   numeroDevis       String?                @db.VarChar(50)
   /// Numéro de devis venant d'ADCI (saisi à la main, absent de la plateforme)
   devisADCI         Boolean                @default(false)
+  /// Contrat d'entretien de l'intervention (passage prévu au contrat)
+  contratId         String?
+  contrat           Contrat?               @relation(fields: [contratId], references: [id], onDelete: SetNull)
+  /// Code contrat lu à l'import (CT-260007…) : l'intervention est rattachée au contrat créé avec ce numéro
+  contratCode       String?                @db.VarChar(50)
   commentaires      String                 @db.Text
   demandes          DemandeMail[]
   /// Pièces jointes (photos, PDF, plans, documents)
@@ -481,6 +486,8 @@ model Intervention {
   @@index([clientId])
   @@index([technicienId])
   @@index([devisId])
+  @@index([contratId])
+  @@index([contratCode])
   @@index([validation])
   @@map("interventions")
 }
@@ -649,31 +656,32 @@ model Facture {
 
 /// Contrat d'entretien (ancien logiciel : CT-26…) : un site, un client, une date de démarrage, rattaché à un chantier
 model Contrat {
-  id               String       @id @default(cuid())
-  numero           String       @unique @db.VarChar(50)
+  id               String         @id @default(cuid())
+  numero           String         @unique @db.VarChar(50)
   /// Accepté, Brouillon, Résilié… (repris tel quel de l'ancien logiciel)
-  etat             String       @default("Accepté") @db.VarChar(50)
+  etat             String         @default("Accepté") @db.VarChar(50)
   /// Site sous contrat (colonne Désignation de l'ancien logiciel)
-  adresse          String?      @db.VarChar(500)
-  dateDemarrage    DateTime?    @db.Date
+  adresse          String?        @db.VarChar(500)
+  dateDemarrage    DateTime?      @db.Date
   clientId         String?
-  client           Client?      @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  client           Client?        @relation(fields: [clientId], references: [id], onDelete: Restrict)
   chargeAffairesId String?
-  chargeAffaires   Utilisateur? @relation("ContratChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
+  chargeAffaires   Utilisateur?   @relation("ContratChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
   /// Entretien, Couverture…
-  metier           String?      @db.VarChar(100)
-  reference        String?      @db.VarChar(500)
+  metier           String?        @db.VarChar(100)
+  reference        String?        @db.VarChar(500)
   /// Null : chantier pas encore créé (voir chantierCode)
   chantierId       String?
-  chantier         Chantier?    @relation(fields: [chantierId], references: [id], onDelete: Restrict)
+  chantier         Chantier?      @relation(fields: [chantierId], references: [id], onDelete: Restrict)
   /// Code chantier lu à l'import (CHT26-2729…) : le contrat est rattaché au chantier créé avec ce numéro
-  chantierCode     String?      @db.VarChar(50)
-  commentaires     String?      @db.Text
+  chantierCode     String?        @db.VarChar(50)
+  commentaires     String?        @db.Text
   /// Créateur et date de création dans l'ancien logiciel
-  creeParOrigine   String?      @db.VarChar(100)
-  creeLeOrigine    DateTime?    @db.Date
-  createdAt        DateTime     @default(now())
-  updatedAt        DateTime     @updatedAt
+  creeParOrigine   String?        @db.VarChar(100)
+  creeLeOrigine    DateTime?      @db.Date
+  interventions    Intervention[]
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
 
   @@index([clientId])
   @@index([chantierId])
