@@ -6,6 +6,7 @@ import { regrouperAnciens } from './modules/demandes-mail/fils.ts'
 import { classerAnciens, demarrerReleve as demarrerReleveDemandes, lireResultatsDevis, marquerDemandesDevis, rangerDossiersAuto } from './modules/demandes-mail/service.ts'
 import { demarrerReleve } from './modules/import-mail/service.ts'
 import { demarrerAlertesTechniciens } from './modules/intervenants/alertes.ts'
+import { demarrerSynchroAgenda } from './modules/agenda/sync.ts'
 
 const onListen = () => logger.info(`API GD démarrée sur http://${env.HOST ?? 'localhost'}:${env.PORT}/api`)
 const server = env.HOST ? createApp().listen(env.PORT, env.HOST, onListen) : createApp().listen(env.PORT, onListen)
@@ -16,6 +17,8 @@ const arreterReleve = demarrerReleve()
 const arreterReleveDemandes = demarrerReleveDemandes()
 // Échéances des fiches techniciens (titres de séjour, visites médicales, habilitations) : notifications à la direction
 const arreterAlertes = demarrerAlertesTechniciens()
+// Interventions et chantiers dans Google Agenda (si AGENDA_SYNC=google)
+const arreterAgenda = demarrerSynchroAgenda()
 // Regroupe en fils les demandes reçues avant la mise en place des fils (une seule fois)
 void regrouperAnciens().catch((err) => logger.error({ err }, 'demandes mail : regroupement des anciens mails en échec'))
 // Range dans la boîte Devis ou Intervention les demandes reçues avant les demandes d'intervention (une seule fois)
@@ -37,6 +40,7 @@ async function shutdown(signal: string) {
   arreterReleve()
   arreterReleveDemandes()
   arreterAlertes()
+  arreterAgenda()
   server.close(async () => {
     await prisma.$disconnect()
     process.exit(0)
