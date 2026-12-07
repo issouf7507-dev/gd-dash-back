@@ -284,6 +284,8 @@ describe('Mail rattaché à une intervention', () => {
       statut: 'Intervention créée',
     })
     await admin.post(`/api/demandes-devis/${d.id}/lier-intervention`).send({ numero: 'INT26-0645' }).expect(409)
+    const lies = await admin.get(`/api/demandes-devis/lies?intervention=${ids.int645}`).expect(200)
+    expect(lies.body.data).toMatchObject([{ id: d.id, objet: 'Fuite' }])
     const e = await prisma.demandeMail.create({
       data: {
         messageId: '<int-x@test>',

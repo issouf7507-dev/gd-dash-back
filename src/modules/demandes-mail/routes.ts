@@ -580,6 +580,19 @@ demandesDevisRouter.get('/envoyes/:id/pieces/:index', validate({ params: idParam
   res.sendFile(path.join(dossierPiecesEnvoi(), path.basename(p.fichier)))
 })
 
+/** Mails rattachés à une intervention ou à un chantier (fiche intervention / chantier) */
+const liesQuery = z.object({ intervention: z.string().min(1).optional(), chantier: z.string().min(1).optional() }).refine((q) => q.intervention || q.chantier)
+demandesDevisRouter.get('/lies', validate({ query: liesQuery }), async (_req, res) => {
+  const { intervention, chantier } = res.locals.query as z.infer<typeof liesQuery>
+  const mails = await prisma.demandeMail.findMany({
+    where: intervention ? { interventionId: intervention } : { chantierId: chantier },
+    orderBy: { recuLe: 'desc' },
+    take: 200,
+    select: { id: true, recuLe: true, expediteur: true, objet: true },
+  })
+  ok(res, mails.map((m) => ({ ...m, recuLe: m.recuLe.toISOString() })))
+})
+
 demandesDevisRouter.get('/:id', validate({ params: idParams }), async (_req, res) => {
   const d = await trouver(res.locals.params.id)
   const fil = await mailsDuFil(d.id, d.filId)
