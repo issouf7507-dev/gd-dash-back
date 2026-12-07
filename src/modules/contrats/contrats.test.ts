@@ -123,4 +123,58 @@ describe('/api/contrats', () => {
     await direction.post('/api/auth/login').send({ email: 'dir@test.local', password: PASSWORD }).expect(200)
     expect((await direction.post('/api/contrats/supprimer').send({ ids: [cree.id] }).expect(200)).body.data.count).toBe(1)
   })
+  it('passages prévus, montant, durée, devis lié et dernier passage', async () => {
+    const devis = await prisma.devis.create({ data: { numero: 'DGD26-0001', clientId: ids.ifnor, adresse: 'Paris', descriptif: '', commentaires: '', categorie: Categorie.COUVERTURE } })
+    const c = (
+      await adci
+        .post('/api/contrats')
+        .send({
+          numero: 'CT-268888',
+          dateDemarrage: '2026-01-01',
+          dureeMois: 12,
+          nombrePassages: 2,
+          devisId: devis.id,
+          passages: [
+            { datePrevue: '2026-03-01', montantHT: 450 },
+            { datePrevue: '2026-09-01', montantHT: 450.5 },
+          ],
+        })
+        .expect(201)
+    ).body.data
+    expect(c).toMatchObject({
+      dureeMois: 12,
+      nombrePassages: 2,
+      devisId: devis.id,
+      montantHT: 900.5,
+      dernierPassage: null,
+      passages: [
+        { datePrevue: '2026-03-01', montantHT: 450 },
+        { datePrevue: '2026-09-01', montantHT: 450.5 },
+      ],
+    })
+
+    // Modifier sans envoyer les passages ne les touche pas ; les envoyer les remplace
+    expect((await adci.patch(`/api/contrats/${c.id}`).send({ dateDernierPassage: '2026-03-02' }).expect(200)).body.data).toMatchObject({
+      dernierPassage: '2026-03-02',
+      montantHT: 900.5,
+    })
+    const remplace = (await adci.patch(`/api/contrats/${c.id}`).send({ nombrePassages: 1, passages: [{ datePrevue: null, montantHT: null }] }).expect(200)).body.data
+    expect(remplace).toMatchObject({ passages: [{ datePrevue: null, montantHT: null }], montantHT: null })
+    await adci.patch(`/api/contrats/${c.id}`).send({ passages: [{ datePrevue: '2026-01-01', montantHT: -1 }] }).expect(400)
+
+    // Dernière intervention passée du contrat, plus récente que la date saisie : c'est elle qui compte
+    await prisma.intervention.create({
+      data: { numero: 'INT-CT-1', categorie: Categorie.COUVERTURE, clientId: ids.ifnor, adresse: 'x', descriptif: '', commentaires: '', contratId: c.id, datePassage: new Date('2026-06-15') },
+    })
+    await prisma.intervention.create({
+      data: { numero: 'INT-CT-2', categorie: Categorie.COUVERTURE, clientId: ids.ifnor, adresse: 'x', descriptif: '', commentaires: '', contratId: c.id, datePassage: new Date('2099-01-01') },
+    })
+    const liste = (await adci.get('/api/contrats').expect(200)).body.data as { id: string; dernierPassage: string }[]
+    expect(liste.find((x) => x.id === c.id)?.dernierPassage).toBe('2026-06-15')
+
+    // Devis supprimé : le contrat reste, sans devis
+    await prisma.devis.delete({ where: { id: devis.id } })
+    expect((await adci.get('/api/contrats').expect(200)).body.data.find((x: { id: string }) => x.id === c.id).devisId).toBeNull()
+    await prisma.intervention.deleteMany({ where: { contratId: c.id } })
+  })
 })
