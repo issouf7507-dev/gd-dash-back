@@ -1,6 +1,7 @@
 // CRM des équipes : équipes d'utilisateurs, et charge de chacun (demandes reçues qui lui sont affectées).
 import { Router } from 'express'
 import { z } from 'zod'
+import { partielSansDefauts } from '../../lib/crud.ts'
 import { StatutDemande } from '../../generated/prisma/client.ts'
 import { ConflictError, NotFoundError } from '../../lib/app-error.ts'
 import { env } from '../../config/env.ts'
@@ -111,7 +112,7 @@ equipesRouter.post('/', validate({ body: equipeSchema }), async (_req, res) => {
   ok(res, toEquipeDto(e), { status: 201 })
 })
 
-equipesRouter.patch('/:id', validate({ params: idParams, body: equipeSchema.partial() }), async (_req, res) => {
+equipesRouter.patch('/:id', validate({ params: idParams, body: partielSansDefauts(equipeSchema) }), async (_req, res) => {
   const { id } = res.locals.params as { id: string }
   const { nom, couleur, membres } = res.locals.body as Partial<z.infer<typeof equipeSchema>>
   if (!(await prisma.equipe.findUnique({ where: { id }, select: { id: true } }))) throw new NotFoundError('Équipe introuvable')

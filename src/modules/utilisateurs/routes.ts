@@ -3,6 +3,7 @@ import { ROLES, type Role as RoleLabel } from '@gd/shared/types'
 import { Prisma } from '../../generated/prisma/client.ts'
 import { Router } from 'express'
 import { z } from 'zod'
+import { partielSansDefauts } from '../../lib/crud.ts'
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../lib/app-error.ts'
 import { env } from '../../config/env.ts'
 import { envoyerMail } from '../../lib/envoi-mail.ts'
@@ -51,7 +52,7 @@ function pagesAEnregistrer(pages: string[] | null | undefined, role: RoleLabel |
   if (pages === null || (role && memesPages(role, pages))) return Prisma.DbNull
   return [...new Set(pages)]
 }
-const updateSchema = createSchema.partial()
+const updateSchema = partielSansDefauts(createSchema)
 
 /** Mode d'envoi des emails d'accès */
 const modeAcces = () => env.INVITATIONS_ENVOI ?? env.ENVOI_MAIL

@@ -1,6 +1,7 @@
 import { TYPES_CLIENT } from '@gd/shared/types'
 import express, { Router } from 'express'
 import { z } from 'zod'
+import { partielSansDefauts } from '../../lib/crud.ts'
 import type { Client } from '../../generated/prisma/client.ts'
 import { TypeClient } from '../../generated/prisma/client.ts'
 import { ConflictError, NotFoundError } from '../../lib/app-error.ts'
@@ -47,7 +48,7 @@ const createSchema = z.object({
   ville: texte(100),
   actif: z.boolean().default(true),
 })
-const updateSchema = createSchema.partial()
+const updateSchema = partielSansDefauts(createSchema)
 
 const conflict = (err: unknown) => {
   if (isUniqueViolation(err)) throw new ConflictError('Un client existe déjà avec ce nom ou ce code')

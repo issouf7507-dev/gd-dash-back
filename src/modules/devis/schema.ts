@@ -27,11 +27,13 @@ export const devisSchema = z.object({
   montantHT: z.number().nonnegative().max(9_999_999_999).nullable().default(null),
   resultat: z.enum(RESULTATS_DEVIS).default('En attente'),
   resultatLe: date.default(null),
+  /** Date d'envoi au client ; à défaut, la date du jour au passage à « Envoyé » */
+  envoyeLe: date.optional(),
   motifRefus: texte(500).nullable().default(null),
 })
 export type DevisInput = z.infer<typeof devisSchema>
 
-const toDate = (d: string | null | undefined) => (d === undefined ? undefined : d === null ? null : new Date(`${d}T00:00:00Z`))
+export const toDate = (d: string | null | undefined) => (d === undefined ? undefined : d === null ? null : new Date(`${d}T00:00:00Z`))
 
 const aujourdhui = () => new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`)
 
@@ -78,6 +80,7 @@ export function toDevisData(input: Partial<DevisInput>, creation = false) {
     ...(v.relance !== undefined && { relance: v.relance && relanceDevis.key(v.relance) }),
     ...(v.commentaires !== undefined && { commentaires: v.commentaires }),
     ...(v.montantHT !== undefined && { montantHT: v.montantHT }),
+    ...(v.envoyeLe !== undefined && { envoyeLe: toDate(v.envoyeLe) }),
     ...resultatData(v, creation),
   } satisfies Prisma.DevisUpdateInput
 }

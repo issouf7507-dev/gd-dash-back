@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
+import { partielSansDefauts } from '../../lib/crud.ts'
 import { BoiteDemande, StatutDemande, type CategorieDemande, type DemandeMail, type MailEnvoye, type Prisma, type Utilisateur } from '../../generated/prisma/client.ts'
 import { ConflictError, ForbiddenError, NotFoundError } from '../../lib/app-error.ts'
 import { env } from '../../config/env.ts'
@@ -341,7 +342,7 @@ demandesDevisRouter.post('/categories', validate({ body: categorieSchema }), asy
   ok(res, toCategorieDto(c), { status: 201 })
 })
 
-demandesDevisRouter.patch('/categories/:id', validate({ params: idParams, body: categorieSchema.partial() }), async (_req, res) => {
+demandesDevisRouter.patch('/categories/:id', validate({ params: idParams, body: partielSansDefauts(categorieSchema) }), async (_req, res) => {
   const id = res.locals.params.id as string
   if (!(await prisma.categorieDemande.findUnique({ where: { id }, select: { id: true } }))) throw new NotFoundError('Catégorie introuvable')
   const c = await prisma.categorieDemande.update({ where: { id }, data: res.locals.body }).catch(nomPris)
@@ -447,7 +448,7 @@ demandesDevisRouter.post('/dossiers', validate({ body: dossierSchema }), async (
 })
 
 /** Renomme et/ou déplace un dossier (parentId null : à la racine). */
-demandesDevisRouter.patch('/dossiers/:id', validate({ params: idParams, body: dossierSchema.partial() }), async (_req, res) => {
+demandesDevisRouter.patch('/dossiers/:id', validate({ params: idParams, body: partielSansDefauts(dossierSchema) }), async (_req, res) => {
   const actuel = await trouverDossier(res.locals.params.id as string)
   const body = res.locals.body as Partial<z.infer<typeof dossierSchema>>
   const nom = body.nom ?? actuel.nom
@@ -579,6 +580,19 @@ demandesDevisRouter.get('/envoyes/:id/pieces/:index', validate({ params: idParam
   res.sendFile(path.join(dossierPiecesEnvoi(), path.basename(p.fichier)))
 })
 
+/** Mails rattachés à une intervention ou à un chantier (fiche intervention / chantier) */
+const liesQuery = z.object({ intervention: z.string().min(1).optional(), chantier: z.string().min(1).optional() }).refine((q) => q.intervention || q.chantier)
+demandesDevisRouter.get('/lies', validate({ query: liesQuery }), async (_req, res) => {
+  const { intervention, chantier } = res.locals.query as z.infer<typeof liesQuery>
+  const mails = await prisma.demandeMail.findMany({
+    where: intervention ? { interventionId: intervention } : { chantierId: chantier },
+    orderBy: { recuLe: 'desc' },
+    take: 200,
+    select: { id: true, recuLe: true, expediteur: true, objet: true },
+  })
+  ok(res, mails.map((m) => ({ ...m, recuLe: m.recuLe.toISOString() })))
+})
+
 demandesDevisRouter.get('/:id', validate({ params: idParams }), async (_req, res) => {
   const d = await trouver(res.locals.params.id)
   const fil = await mailsDuFil(d.id, d.filId)
@@ -673,6 +687,20 @@ demandesDevisRouter.post(
     ok(res, toDemandeDto(await lierChantier(d.id, chantierId, observation, res.locals.user!.id)))
   },
 )
+
+/** Rattache la demande à une intervention existante, par son id ou son numéro (INT26-0645). */
+const lierInterventionSchema = z
+  .object({ interventionId: z.string().min(1).optional(), numero: z.string().trim().min(1).optional() })
+  .refine((v) => v.interventionId || v.numero, { message: 'Choisissez une intervention', path: ['interventionId'] })
+demandesDevisRouter.post('/:id/lier-intervention', validate({ params: idParams, body: lierInterventionSchema }), async (_req, res) => {
+  const d = await trouver(res.locals.params.id)
+  verifierNonTraitee(d)
+  const { interventionId, numero } = res.locals.body as z.infer<typeof lierInterventionSchema>
+  const i = await prisma.intervention.findUnique({ where: interventionId ? { id: interventionId } : { numero: numero! }, select: { id: true } })
+  if (!i) throw new NotFoundError(numero ? `Aucune intervention n° ${numero}` : 'Intervention introuvable')
+  await marquerTraitee(prisma, d.id, { statut: StatutDemande.INTERVENTION_CREEE, interventionId: i.id, traiteParId: res.locals.user!.id, traiteLe: new Date() })
+  ok(res, toDemandeDto(await trouver(d.id)))
+})
 
 /** Rattache le mail à une facture ; `reglement` (facultatif) enregistre le paiement annoncé par le mail. */
 const rattacherFactureSchema = z.object({
