@@ -12,6 +12,7 @@ import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
+import { emailOptionnel } from '../../lib/email.ts'
 
 export const toClientDto = (c: Client) => ({
   id: c.id,
@@ -39,7 +40,7 @@ const texte = (max: number) => z.string().trim().max(max).transform((s) => s || 
 const createSchema = z.object({
   nom: z.string().trim().min(1).max(191),
   type: z.enum(TYPES_CLIENT).default('Syndic / Gestionnaire'),
-  email: z.email().trim().toLowerCase().nullable().default(null),
+  email: emailOptionnel().default(null),
   telephone: z.string().trim().max(30).nullable().default(null),
   code: texte(30),
   famille: texte(60),

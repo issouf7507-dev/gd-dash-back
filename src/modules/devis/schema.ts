@@ -1,4 +1,4 @@
-import { CATEGORIES, PLANIFICATIONS, RELANCES_DEVIS, RESULTATS_DEVIS, STATUTS_ADCI, STATUTS_CONDUCTEUR } from '@gd/shared/types'
+import { CATEGORIES, PLANIFICATIONS_DEVIS, RELANCES_DEVIS, RESULTATS_DEVIS, STATUTS_ADCI, STATUTS_CONDUCTEUR } from '@gd/shared/types'
 import { z } from 'zod'
 import type { Prisma } from '../../generated/prisma/client.ts'
 import { siteSchema } from '../../lib/site.ts'
@@ -11,7 +11,7 @@ const texte = (max: number) => z.string().trim().max(max)
 export const devisSchema = z.object({
   numero: texte(50).min(1, 'Le numéro est obligatoire'),
   dateReception: date.default(null),
-  planification: z.enum(PLANIFICATIONS).default('À planifier'),
+  planification: z.enum(PLANIFICATIONS_DEVIS).default('À planifier'),
   categorie: z.enum(CATEGORIES),
   clientId: z.string().min(1, 'Le client est obligatoire'),
   adresse: texte(500).min(1, 'L’adresse est obligatoire'),

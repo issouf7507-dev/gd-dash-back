@@ -10,6 +10,7 @@ import { ConflictError } from '../../lib/app-error.ts'
 import { logger } from '../../lib/logger.ts'
 import { isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
+import { alignerPlanification } from '../devis/planification.ts'
 import { toDevisCreate, type DevisInput } from '../devis/schema.ts'
 import { boiteDemande } from '../../lib/labels.ts'
 import { toChantierData, type ChantierInput } from '../chantiers/routes.ts'
@@ -101,7 +102,7 @@ export function devisPropose(d: DonneesDemande): Partial<DevisInput> {
 /** Champs de l'intervention pré-remplis à partir de la demande. Le n° d'intervention reste à saisir. */
 export function interventionProposee(d: DonneesDemande): Partial<InterventionInput> {
   const { numero: _numero, dateReception: _date, montantHT: _montant, ...commun } = devisPropose(d)
-  return { ...commun, numero: '', technicienId: null, datePassage: null }
+  return { ...commun, planification: 'À planifier', numero: '', technicienId: null, datePassage: null }
 }
 
 /** Statuts d'une demande déjà traitée : elle ne peut plus être traitée une seconde fois. */
@@ -596,6 +597,8 @@ export async function appliquerResultatDevis(id: string): Promise<string | null>
       resultatMailId: m.id,
     },
   })
+  // Le client a répondu : plus de passage à planifier
+  await alignerPlanification([devisId])
   return devis.numero
 }
 

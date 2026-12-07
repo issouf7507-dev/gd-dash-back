@@ -1,7 +1,7 @@
 import express, { Router } from 'express'
 import { z } from 'zod'
 import { partielSansDefauts } from '../../lib/crud.ts'
-import { Prisma, StatutADCI, TypeSuiviDevis } from '../../generated/prisma/client.ts'
+import { Planification, Prisma, ResultatDevis, StatutADCI, TypeSuiviDevis } from '../../generated/prisma/client.ts'
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { envoiParServeur, envoyerMail } from '../../lib/envoi-mail.ts'
 import { resultatDevis, Role, statutADCI } from '../../lib/labels.ts'
@@ -14,10 +14,12 @@ import { validate } from '../../middleware/validate.ts'
 import { AVEC_SUIVI, toDevisDto } from './dto.ts'
 import { devisSchema, toDate, toDevisCreate, toDevisData, type DevisInput } from './schema.ts'
 import { avance, lireDevis } from './import.ts'
+import { alignerPlanification, doitEtreSansObjet } from './planification.ts'
 import { CLIENT_A_COMPLETER, cle as cleImport, trouverPersonne } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { parPaquets } from '../../lib/import-referentiel.ts'
 import { categorie as categorieLabel } from '../../lib/labels.ts'
+import { email } from '../../lib/email.ts'
 
 export const devisRouter = Router()
 devisRouter.use(requireAuth)
@@ -172,6 +174,8 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
       prisma.devis.createMany({ data: paquet.map(({ ligne: _l, nomClient: n, ...d }) => ({ ...d, clientId: clientParCle.get(cleImport(n))!.id })), skipDuplicates: true }),
     )
     await parPaquets(misesAJour, 100, (paquet) => prisma.$transaction(paquet.map((m) => prisma.devis.update({ where: { id: m.id }, data: m.data }))))
+    // Devis créés ou avancés par l'import : plus « À planifier » s'ils sont déjà traités
+    await alignerPlanification()
     await parPaquets([...liens], 100, (paquet) => prisma.$transaction(paquet.map(([id, devisNumeros]) => prisma.chantier.update({ where: { id }, data: { devisNumeros } }))))
   }
 
@@ -221,6 +225,13 @@ devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, re
     throw new ConflictError('Le devis doit être validé par la Direction avant d’être envoyé au client')
   const data = toDevisCreate(input)
   if (statut === StatutADCI.ENVOYE) data.envoyeLe = toDate(input.envoyeLe) ?? aujourdhui()
+  const etat = {
+    planification: data.planification ?? Planification.A_PLANIFIER,
+    datePassage: (data.datePassage as Date | null | undefined) ?? null,
+    statutADCI: data.statutADCI ?? StatutADCI.NON_TRAITE,
+    resultat: data.resultat ?? ResultatDevis.EN_ATTENTE,
+  }
+  if (doitEtreSansObjet(etat)) data.planification = Planification.SANS_OBJET
   const d = await prisma.devis.create({ data, include: AVEC_SUIVI }).catch(mapError)
   ok(res, toDevisDto(d), { status: 201 })
 })
@@ -242,7 +253,8 @@ devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSa
     if (body.resultatLe === null) delete body.resultatLe
     delete body.motifRefus
   }
-  const d = await prisma.devis.update({ where: { id }, data: { ...toDevisData(body), ...statut }, include: AVEC_SUIVI }).catch(mapError)
+  let d = await prisma.devis.update({ where: { id }, data: { ...toDevisData(body), ...statut }, include: AVEC_SUIVI }).catch(mapError)
+  if (doitEtreSansObjet(d)) d = await prisma.devis.update({ where: { id }, data: { planification: Planification.SANS_OBJET }, include: AVEC_SUIVI })
   ok(res, toDevisDto(d))
 })
 
@@ -285,12 +297,13 @@ devisRouter.post('/:id/etape', canWrite, validate({ params: idParams, body: etap
     if (action === 'envoyer' && d.statutADCI === StatutADCI.ENVOYE) throw new ConflictError('Ce devis est déjà envoyé')
     data = await transition(d, ETAPES[action], user, { commentaire, envoyeLe: date ? new Date(`${date}T00:00:00Z`) : undefined })
   }
-  const maj = await prisma.devis.update({ where: { id }, data, include: AVEC_SUIVI })
+  let maj = await prisma.devis.update({ where: { id }, data, include: AVEC_SUIVI })
+  if (doitEtreSansObjet(maj)) maj = await prisma.devis.update({ where: { id }, data: { planification: Planification.SANS_OBJET }, include: AVEC_SUIVI })
   ok(res, toDevisDto(maj))
 })
 
 const relanceSchema = z.object({
-  email: z.email().trim().toLowerCase(),
+  email: email(),
   objet: z.string().trim().min(1).max(255),
   corps: z.string().trim().min(1).max(20_000),
 })

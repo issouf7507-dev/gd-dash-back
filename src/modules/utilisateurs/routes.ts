@@ -17,6 +17,7 @@ import { validate } from '../../middleware/validate.ts'
 import { openSession } from '../auth/session.ts'
 import { toUtilisateurDto } from './dto.ts'
 import { htmlInvitation, objetInvitation, texteInvitation } from './mail-invitation.ts'
+import { email } from '../../lib/email.ts'
 
 export const utilisateursRouter = Router()
 
@@ -37,7 +38,7 @@ const motDePasse = z.string().regex(PASSWORD_RULE, PASSWORD_RULE_MESSAGE)
 const createSchema = z.object({
   prenom: z.string().trim().min(1).max(100),
   nom: z.string().trim().max(100).default(''),
-  email: z.email().transform((e) => e.trim().toLowerCase()),
+  email: email(),
   role: z.enum(ROLES),
   actif: z.boolean().default(true),
   /** Mot de passe initial (en attendant l'invitation par email) */

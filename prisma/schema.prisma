@@ -34,6 +34,8 @@ enum Planification {
   PLANIFIE    @map("Planifié")
   EN_ATTENTE  @map("En attente")
   ANNULE      @map("Annulé")
+  /// Devis traité (envoyé, répondu, clos) sans passage à prévoir : n'est plus « À planifier ». Jamais sur une intervention.
+  SANS_OBJET  @map("Sans objet")
 }
 
 enum StatutADCI {
