@@ -200,7 +200,8 @@ export async function rattacherFacture(
 export async function creerDevisDepuisDemande(demandeId: string, input: DevisInput, userId: string) {
   return prisma.$transaction(async (tx) => {
     await marquerTraitee(tx, demandeId, { statut: StatutDemande.DEVIS_CREE, traiteParId: userId, traiteLe: new Date() })
-    const devis = await tx.devis.create({ data: { ...toDevisCreate(input), source: SourceDevis.MAIL } })
+    // La demande est arrivée par mail : origine « Mail client » sauf autre choix à l'écran
+    const devis = await tx.devis.create({ data: { ...toDevisCreate({ ...input, origine: input.origine ?? 'Mail client' }), source: SourceDevis.MAIL } })
     await tx.demandeMail.update({ where: { id: demandeId }, data: { devisId: devis.id } })
     return devis
   })

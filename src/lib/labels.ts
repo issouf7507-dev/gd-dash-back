@@ -3,6 +3,7 @@
 import {
   type Categorie as CategorieLabel,
   type Planification as PlanificationLabel,
+  type OrigineDevis as OrigineDevisLabel,
   type StatutADCI as StatutADCILabel,
   type StatutConducteur as StatutConducteurLabel,
   type TypeClient as TypeClientLabel,
@@ -22,6 +23,7 @@ import {
   Planification,
   RelanceDevis,
   ResultatDevis,
+  OrigineDevis,
   Role,
   StatutADCI,
   StatutChantier,
@@ -88,6 +90,12 @@ export const statutADCI = mapping<StatutADCI, StatutADCILabel>({
 })
 export const statutConducteur = mapping<StatutConducteur, StatutConducteurLabel>({ A_VERIFIER: 'À vérifier', VALIDE: 'Validé' })
 export const relanceDevis = mapping<RelanceDevis, 'OUI' | 'NON' | 'RAS'>({ OUI: 'OUI', NON: 'NON', RAS: 'RAS' })
+export const origineDevis = mapping<OrigineDevis, OrigineDevisLabel>({
+  MAIL_CLIENT: 'Mail client',
+  TELEPHONE: 'Téléphone',
+  VISITE_COMMERCIALE: 'Visite commerciale',
+  SUITE_INTERVENTION: 'Suite à intervention',
+})
 export const resultatDevis = mapping<ResultatDevis, 'En attente' | 'Accepté' | 'Refusé' | 'Sans suite'>({
   EN_ATTENTE: 'En attente',
   ACCEPTE: 'Accepté',

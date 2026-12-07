@@ -1,4 +1,5 @@
 import express, { Router } from 'express'
+import { notifier } from '../notifications/routes.ts'
 import { z } from 'zod'
 import { partielSansDefauts } from '../../lib/crud.ts'
 import { Planification, Prisma, ResultatDevis, StatutADCI, TypeSuiviDevis } from '../../generated/prisma/client.ts'
@@ -80,7 +81,7 @@ function mapError(err: unknown): never {
   if (isUniqueViolation(err)) throw new ConflictError('Ce numéro de devis existe déjà')
   // Client ou conducteur inexistant (connect sur un id inconnu)
   if (err instanceof Prisma.PrismaClientKnownRequestError && (err.code === 'P2025' || err.code === 'P2003')) {
-    throw new ValidationError({ body: { fieldErrors: { clientId: ['Client ou conducteur introuvable'] } } })
+    throw new ValidationError({ body: { fieldErrors: { clientId: ['Client, responsable ou intervention introuvable'] } } }, 'Client, responsable ou intervention introuvable')
   }
   throw err
 }
@@ -223,7 +224,8 @@ devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, re
   if (statut === StatutADCI.VALIDE && !estValidateur(res.locals.user!.role)) throw new ForbiddenError('Seules la Direction et l’Admin peuvent valider un devis')
   if (statut === StatutADCI.ENVOYE && !estValidateur(res.locals.user!.role))
     throw new ConflictError('Le devis doit être validé par la Direction avant d’être envoyé au client')
-  const data = toDevisCreate(input)
+  // Devis demandé depuis une intervention : origine « Suite à intervention » si elle n'est pas donnée
+  const data = toDevisCreate(input.interventionOrigineId && !input.origine ? { ...input, origine: 'Suite à intervention' } : input)
   if (statut === StatutADCI.ENVOYE) data.envoyeLe = toDate(input.envoyeLe) ?? aujourdhui()
   const etat = {
     planification: data.planification ?? Planification.A_PLANIFIER,
@@ -233,13 +235,14 @@ devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, re
   }
   if (doitEtreSansObjet(etat)) data.planification = Planification.SANS_OBJET
   const d = await prisma.devis.create({ data, include: AVEC_SUIVI }).catch(mapError)
+  await prevenirChargeAffaires(d, res.locals.user!)
   ok(res, toDevisDto(d), { status: 201 })
 })
 
 // PATCH partiel : seuls les champs envoyés changent (aucune valeur par défaut appliquée)
 devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSansDefauts(devisSchema) }), async (_req, res) => {
   const id = res.locals.params.id as string
-  const actuel = await prisma.devis.findUnique({ where: { id }, select: { resultat: true, statutADCI: true, envoyeLe: true } })
+  const actuel = await prisma.devis.findUnique({ where: { id }, select: { resultat: true, statutADCI: true, envoyeLe: true, chargeAffairesId: true } })
   if (!actuel) throw new NotFoundError('Devis introuvable')
   const body = { ...(res.locals.body as Partial<DevisInput>) }
   const statut = body.statutADCI === undefined ? {} : await transition(actuel, statutADCI.key(body.statutADCI), res.locals.user!, { envoyeLe: toDate(body.envoyeLe) ?? undefined })
@@ -255,8 +258,23 @@ devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSa
   }
   let d = await prisma.devis.update({ where: { id }, data: { ...toDevisData(body), ...statut }, include: AVEC_SUIVI }).catch(mapError)
   if (doitEtreSansObjet(d)) d = await prisma.devis.update({ where: { id }, data: { planification: Planification.SANS_OBJET }, include: AVEC_SUIVI })
+  if (d.chargeAffairesId !== actuel.chargeAffairesId) await prevenirChargeAffaires(d, res.locals.user!)
   ok(res, toDevisDto(d))
 })
+
+/** Prévient le chargé d'affaires qu'un devis lui est confié (sauf s'il se l'est confié lui-même). */
+async function prevenirChargeAffaires(d: { id: string; numero: string; chargeAffairesId: string | null; interventionOrigineId: string | null }, par: { id: string; prenom: string; nom: string }) {
+  if (!d.chargeAffairesId || d.chargeAffairesId === par.id) return
+  const interv = d.interventionOrigineId ? await prisma.intervention.findUnique({ where: { id: d.interventionOrigineId }, select: { numero: true } }) : null
+  await notifier({
+    utilisateurId: d.chargeAffairesId,
+    type: 'devis-confie',
+    titre: `Devis ${d.numero} à suivre`,
+    texte: interv ? `Devis demandé à la suite de l’intervention ${interv.numero}` : 'Ce devis vous est confié',
+    lien: `/devis/${d.id}`,
+    par: `${par.prenom} ${par.nom}`.trim(),
+  })
+}
 
 // ─── Circuit de validation interne, envoi au client, relances ───
 
