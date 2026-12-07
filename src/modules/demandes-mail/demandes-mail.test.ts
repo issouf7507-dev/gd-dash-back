@@ -191,8 +191,9 @@ describe('extraction', () => {
     expect(extraireDemande(mailLu({ objet: 'Sinistre dégât des eaux', corps: 'Bonjour, pouvez-vous intervenir chez Mme Durand ?' })).estUneDemande).toBe(true)
   })
 
-  it('range dans la boîte Chantier ce qui concerne un gros chantier', () => {
-    expect(boiteDe('Compte-rendu de chantier n°4 - résidence Les Tilleuls')).toBe('Chantier')
+  it('range dans la boîte Chantier ce qui concerne un gros chantier, et les comptes rendus à part', () => {
+    expect(boiteDe('Compte-rendu de chantier n°4 - résidence Les Tilleuls')).toBe('CR chantier')
+    expect(boiteDe('CR de réunion du 12/11 - SDC 30 rue du Bac')).toBe('CR chantier')
     expect(boiteDe('Réunion de chantier mardi 9h, merci de confirmer')).toBe('Chantier')
     expect(boiteDe('Appel d’offres : réfection complète de la toiture, DCE en pièce jointe')).toBe('Chantier')
     expect(boiteDe('Montage de l’échafaudage prévu lundi')).toBe('Chantier')
@@ -275,10 +276,12 @@ describe('extraction', () => {
     expect(dossier('RE: Demande de prix\nVeuillez trouver notre proposition, merci de nous transmettre votre devis signé.', 'agence@pointp.fr')).toMatchObject({ nom: 'Fournisseurs' })
   })
 
-  it('range dans la boîte Facture les paiements et factures, et lit le règlement', () => {
-    expect(boiteDe('Avis de virement - FONCIA SEINE OUEST')).toBe('Facture')
-    expect(boiteDe('Relance facture impayée FGD26-00012')).toBe('Facture')
+  it('range les paiements dans Règlements clients, les factures en Facturation, et lit le règlement', () => {
+    expect(boiteDe('Avis de virement - FONCIA SEINE OUEST')).toBe('Règlement')
+    expect(boiteDe('Relance facture impayée FGD26-00012')).toBe('Règlement')
     expect(boiteDe('Pouvez-vous nous envoyer un duplicata de la facture n° FGD26-00007 ?')).toBe('Facture')
+    // Réponse du client à une relance de devis
+    expect(boiteDe('RE: Relance devis DGD26-0103\nBonjour, nous revenons vers vous la semaine prochaine.')).toBe('Relance devis')
     // Un ordre de service qui parle de « votre facture » reste une intervention
     expect(boiteDe('Ordre de service N° OS123 : fuite. Votre facture devra être adressée au syndic.')).toBe('Intervention')
     const r = extraireReglement('Avis de virement\nNous avons effectué le virement de 4 250,50 € pour la facture FGD26-00012.\nDate de valeur : 20/10/2026', new Date('2026-10-21'))

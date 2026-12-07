@@ -170,10 +170,16 @@ enum StatutDemande {
 
 /// Boîte où apparaît une demande reçue : demandes de devis, d'intervention, mails de gros chantier ou de facturation
 enum BoiteDemande {
-  DEVIS        @map("Devis")
-  INTERVENTION @map("Intervention")
-  CHANTIER     @map("Chantier")
-  FACTURE      @map("Facture")
+  DEVIS         @map("Devis")
+  INTERVENTION  @map("Intervention")
+  CHANTIER      @map("Chantier")
+  FACTURE       @map("Facture")
+  /// Avis de paiement, virements annoncés par les clients
+  REGLEMENT     @map("Règlement")
+  /// Réponses des clients aux relances de devis
+  RELANCE_DEVIS @map("Relance devis")
+  /// Comptes rendus de chantier
+  CR_CHANTIER   @map("CR chantier")
 }
 
 enum StatutImport {

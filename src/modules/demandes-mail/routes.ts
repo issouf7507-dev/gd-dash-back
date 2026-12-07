@@ -79,7 +79,7 @@ demandesDevisRouter.use(requireAuth, accesDemandes)
 const gestionSeulement = requirePage('demandes')
 
 const idParams = z.object({ id: z.string().min(1) })
-const BOITES = ['Devis', 'Intervention', 'Chantier', 'Facture'] as const
+const BOITES = ['Devis', 'Intervention', 'Chantier', 'Facture', 'Règlement', 'Relance devis', 'CR chantier'] as const
 
 /** Les mails pas encore rangés (reçus avant les demandes d'intervention) sont dans la boîte Devis. */
 const boiteDe = (d: Pick<DemandeMail, 'boite'>) => boiteDemande.label(d.boite ?? BoiteDemande.DEVIS)
@@ -151,11 +151,14 @@ async function trouver(id: string) {
 const aTraiter = async (userId: string) => {
   const compter = (boite: (typeof BOITES)[number]) => prisma.demandeMail.count({ where: { statut: StatutDemande.A_TRAITER, ...dansBoite(boite) } })
   const retard = enRetard()
-  const [devis, interventions, chantiers, factures, mesDemandes, retards, mesRetards] = await Promise.all([
+  const [devis, interventions, chantiers, factures, reglements, relancesDevis, crChantiers, mesDemandes, retards, mesRetards] = await Promise.all([
     compter('Devis'),
     compter('Intervention'),
     compter('Chantier'),
     compter('Facture'),
+    compter('Règlement'),
+    compter('Relance devis'),
+    compter('CR chantier'),
     prisma.demandeMail.count({ where: { statut: StatutDemande.A_TRAITER, affecteAId: userId } }),
     prisma.demandeMail.count({ where: retard }),
     prisma.demandeMail.count({ where: { AND: [retard, { affecteAId: userId }] } }),
@@ -165,6 +168,9 @@ const aTraiter = async (userId: string) => {
     aTraiterInterventions: interventions,
     aTraiterChantiers: chantiers,
     aTraiterFactures: factures,
+    aTraiterReglements: reglements,
+    aTraiterRelancesDevis: relancesDevis,
+    aTraiterCrChantiers: crChantiers,
     mesDemandes,
     enRetard: retards,
     mesRetards,
@@ -292,6 +298,9 @@ const CHEMIN_BOITE: Record<(typeof BOITES)[number], string> = {
   Intervention: '/interventions/demandes-recues',
   Chantier: '/chantiers/demandes-recues',
   Facture: '/factures/demandes-recues',
+  Règlement: '/factures/reglements-recus',
+  'Relance devis': '/devis/relances-recues',
+  'CR chantier': '/chantiers/comptes-rendus',
 }
 
 /** Prévient par email la personne à qui l'on vient d'affecter des demandes. Renvoie faux si le serveur n'envoie pas d'emails. */
