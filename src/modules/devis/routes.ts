@@ -1,5 +1,6 @@
 import express, { Router } from 'express'
 import { z } from 'zod'
+import { partielSansDefauts } from '../../lib/crud.ts'
 import { Prisma, StatutADCI, TypeSuiviDevis } from '../../generated/prisma/client.ts'
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { envoiParServeur, envoyerMail } from '../../lib/envoi-mail.ts'
@@ -11,7 +12,7 @@ import { ok } from '../../lib/response.ts'
 import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { AVEC_SUIVI, toDevisDto } from './dto.ts'
-import { devisSchema, toDevisCreate, toDevisData, type DevisInput } from './schema.ts'
+import { devisSchema, toDate, toDevisCreate, toDevisData, type DevisInput } from './schema.ts'
 import { avance, lireDevis } from './import.ts'
 import { CLIENT_A_COMPLETER, cle as cleImport, trouverPersonne } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
@@ -219,24 +220,26 @@ devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, re
   if (statut === StatutADCI.ENVOYE && !estValidateur(res.locals.user!.role))
     throw new ConflictError('Le devis doit être validé par la Direction avant d’être envoyé au client')
   const data = toDevisCreate(input)
-  if (statut === StatutADCI.ENVOYE) data.envoyeLe = aujourdhui()
+  if (statut === StatutADCI.ENVOYE) data.envoyeLe = toDate(input.envoyeLe) ?? aujourdhui()
   const d = await prisma.devis.create({ data, include: AVEC_SUIVI }).catch(mapError)
   ok(res, toDevisDto(d), { status: 201 })
 })
 
-devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: devisSchema.partial() }), async (_req, res) => {
+// PATCH partiel : seuls les champs envoyés changent (aucune valeur par défaut appliquée)
+devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSansDefauts(devisSchema) }), async (_req, res) => {
   const id = res.locals.params.id as string
   const actuel = await prisma.devis.findUnique({ where: { id }, select: { resultat: true, statutADCI: true, envoyeLe: true } })
   if (!actuel) throw new NotFoundError('Devis introuvable')
   const body = { ...(res.locals.body as Partial<DevisInput>) }
-  const statut = body.statutADCI === undefined ? {} : await transition(actuel, statutADCI.key(body.statutADCI), res.locals.user!)
+  const statut = body.statutADCI === undefined ? {} : await transition(actuel, statutADCI.key(body.statutADCI), res.locals.user!, { envoyeLe: toDate(body.envoyeLe) ?? undefined })
   delete body.statutADCI
   // Le nom du valideur est fixé par la validation dans l'application
   if ('validePar' in statut) delete body.validePar
   // Le formulaire renvoie la réponse du client sans la changer : on garde alors celle lue dans le mail (date, motif, lien)
+  // (une date de réponse envoyée explicitement est tout de même prise en compte)
   if (body.resultat !== undefined && resultatDevis.key(body.resultat) === actuel.resultat) {
     delete body.resultat
-    delete body.resultatLe
+    if (body.resultatLe === null) delete body.resultatLe
     delete body.motifRefus
   }
   const d = await prisma.devis.update({ where: { id }, data: { ...toDevisData(body), ...statut }, include: AVEC_SUIVI }).catch(mapError)

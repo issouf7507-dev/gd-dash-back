@@ -48,10 +48,15 @@ export function configDepuisEnv(): ConfigAgenda | null {
     agendaInterventions: env.GOOGLE_AGENDA_INTERVENTIONS,
     agendaChantiers: env.GOOGLE_AGENDA_CHANTIERS,
     appUrl: env.APP_URL,
-    ecriture: env.AGENDA_SYNC === 'google',
+    ecriture: env.AGENDA_SYNC === 'google' && ecritureAutorisee(env.APP_URL),
   }
+  if (env.AGENDA_SYNC === 'google' && !configEnv.ecriture)
+    logger.warn({ appUrl: env.APP_URL }, 'Agenda Google : version locale, écriture désactivée (lecture seule)')
   return configEnv
 }
+
+/** Garde-fou : une version locale (fiches en localhost) n'écrit jamais dans l'agenda de production */
+export const ecritureAutorisee = (appUrl: string) => !/^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(appUrl)
 
 // ─── Appels Google ───────────────────────────────────────────
 

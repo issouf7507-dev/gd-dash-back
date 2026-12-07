@@ -142,8 +142,8 @@ export async function rattacherEnAttente(
   const parCode = /^CHT/i.test(chantier.numero) ? [{ chantierCode: chantier.numero.toUpperCase() }] : []
   const ou = (ids: string[]) => [...parCode, ...(ids.length ? [{ id: { in: ids } }] : [])]
   if (parCode.length || factureIds.length) {
-    const { count } = await prisma.facture.updateMany({ where: { chantierId: null, OR: ou(factureIds) }, data: { chantierId: chantier.id } })
-    if (count) await prisma.facture.updateMany({ where: { chantierId: chantier.id, clientId: null }, data: { clientId: chantier.clientId } })
+    // Le client de la facture n'est pas remplacé : sans client saisi, elle affiche celui du chantier
+    await prisma.facture.updateMany({ where: { chantierId: null, OR: ou(factureIds) }, data: { chantierId: chantier.id } })
   }
   if (parCode.length || contratIds.length) await prisma.contrat.updateMany({ where: { chantierId: null, OR: ou(contratIds) }, data: { chantierId: chantier.id } })
 }

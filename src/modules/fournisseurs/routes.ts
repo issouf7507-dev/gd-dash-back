@@ -1,6 +1,7 @@
 // Fournisseurs (sous-traitants, négoces, loueurs…) : liste, saisie, import de la bibliothèque Excel.
 import express, { Router } from 'express'
 import { z } from 'zod'
+import { partielSansDefauts } from '../../lib/crud.ts'
 import type { Fournisseur } from '../../generated/prisma/client.ts'
 import { ConflictError, NotFoundError } from '../../lib/app-error.ts'
 import { lireBibliotheque, parPaquets, planifierImport, resumeImport } from '../../lib/import-referentiel.ts'
@@ -43,7 +44,7 @@ const createSchema = z.object({
   ville: texte(100),
   actif: z.boolean().optional(),
 })
-const updateSchema = createSchema.partial()
+const updateSchema = partielSansDefauts(createSchema)
 
 const conflict = (err: unknown) => {
   if (isUniqueViolation(err)) throw new ConflictError('Un fournisseur existe déjà avec ce code')

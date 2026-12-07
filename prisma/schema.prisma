@@ -477,6 +477,7 @@ model Intervention {
   contratCode       String?                @db.VarChar(50)
   commentaires      String                 @db.Text
   demandes          DemandeMail[]
+  factures          Facture[]
   /// Pièces jointes (photos, PDF, plans, documents)
   pieces            PieceIntervention[]
   heuresTechniciens HeureTechnicien[]
@@ -623,7 +624,10 @@ model Facture {
   /// Null : facture importée dont le chantier n'existe pas encore (voir chantierCode et infosImport)
   chantierId         String?
   chantier           Chantier?     @relation(fields: [chantierId], references: [id], onDelete: Restrict)
-  /// Client facturé, lu à l'import (sinon celui du chantier)
+  /// Facture d'une intervention (SAV…) : le chantier devient alors facultatif
+  interventionId     String?
+  intervention       Intervention? @relation(fields: [interventionId], references: [id], onDelete: SetNull)
+  /// Client facturé : saisi, ou lu à l'import (sinon celui de l'intervention ou du chantier)
   clientId           String?
   client             Client?       @relation(fields: [clientId], references: [id], onDelete: Restrict)
   /// Code chantier lu dans le fichier importé (CHT26-2979, SAV26…) : la facture est rattachée au chantier créé avec ce numéro
@@ -650,6 +654,7 @@ model Facture {
   demandes   DemandeMail[]
 
   @@index([chantierId])
+  @@index([interventionId])
   @@index([clientId])
   @@index([chantierCode])
   @@index([dateFacture])

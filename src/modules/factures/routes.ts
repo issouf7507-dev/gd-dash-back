@@ -25,6 +25,7 @@ const avecDetails = {
   reglements: { orderBy: [{ date: 'asc' }, { createdAt: 'asc' }] },
   relances: { orderBy: { date: 'asc' }, include: { envoyePar: true } },
   chantier: { select: { clientId: true } },
+  intervention: { select: { numero: true, clientId: true } },
 } satisfies Prisma.FactureInclude
 type FactureComplete = Prisma.FactureGetPayload<{ include: typeof avecDetails }>
 
@@ -32,10 +33,13 @@ export const toFactureDto = (f: FactureComplete) => ({
   id: f.id,
   numero: f.numero,
   chantierId: f.chantierId,
-  /** Client facturé : lu à l'import, sinon celui du chantier */
-  clientId: f.clientId ?? f.chantier?.clientId ?? null,
-  /** Facture importée sans chantier : de quoi le créer (code lu dans le fichier, désignation, site…) */
-  chantierACreer: f.chantierId ? null : { code: f.chantierCode, ...((f.infosImport as InfosImport | null) ?? {}) },
+  /** Facture d'une intervention (SAV…) */
+  interventionId: f.interventionId,
+  interventionNumero: f.intervention?.numero ?? null,
+  /** Client facturé : saisi ou lu à l'import, sinon celui de l'intervention ou du chantier */
+  clientId: f.clientId ?? f.intervention?.clientId ?? f.chantier?.clientId ?? null,
+  /** Facture importée sans chantier ni intervention : de quoi créer le chantier (code lu dans le fichier, désignation, site…) */
+  chantierACreer: f.chantierId || f.interventionId ? null : { code: f.chantierCode, ...((f.infosImport as InfosImport | null) ?? {}) },
   situation: f.situation,
   dateFacture: isoDate(f.dateFacture)!,
   montantTTC: Number(f.montantTTC),
@@ -72,15 +76,15 @@ const idParams = z.object({ id: z.string().min(1) })
 
 const schema = z.object({
   numero: z.string().trim().min(1, 'Le numéro est obligatoire').max(50),
-  chantierId: z.string().min(1, 'Le chantier est obligatoire'),
+  /** Chantier ou intervention : l'un des deux au moins */
+  chantierId: z.string().min(1).nullable().default(null),
+  interventionId: z.string().min(1).nullable().default(null),
+  /** Client facturé ; à défaut, celui de l'intervention ou du chantier */
+  clientId: z.string().min(1).nullable().default(null),
   situation: z.string().trim().min(1).max(100),
   dateFacture: z.iso.date(),
-  // Négatif pour un avoir
-  montantTTC: z
-    .number()
-    .min(-9_999_999_999)
-    .max(9_999_999_999)
-    .refine((n) => n !== 0, 'Le montant TTC ne peut pas être nul'),
+  // Négatif pour un avoir ; 0 pour une facture annulée par avoir
+  montantTTC: z.number().min(-9_999_999_999).max(9_999_999_999),
   delaiPaiementJours: z.number().int().min(0).max(365).default(15),
   statut: z.enum(STATUTS_FACTURE_SAISIS).default('À valider'),
   montantHT: z.number().min(-9_999_999_999).max(9_999_999_999).nullable().default(null),
@@ -94,6 +98,23 @@ const toData = ({ fichier: _f, fichierNom: _n, ...v }: Partial<Input>) =>
   defini({ ...v, dateFacture: toDate(v.dateFacture) ?? undefined, statut: v.statut && statutFacture.key(v.statut) }) satisfies Prisma.FactureUncheckedUpdateInput
 
 const mapError = erreurEcriture('Ce numéro de facture existe déjà', 'chantierId', 'Chantier introuvable')
+
+const RATTACHEMENT_OBLIGATOIRE = 'Indiquez le chantier ou l’intervention'
+
+/** Le chantier, l'intervention et le client cités existent (message sur le bon champ sinon) */
+async function verifierLiens(v: { chantierId?: string | null; interventionId?: string | null; clientId?: string | null }) {
+  const [chantier, intervention, client] = await Promise.all([
+    v.chantierId ? prisma.chantier.findUnique({ where: { id: v.chantierId }, select: { id: true } }) : true,
+    v.interventionId ? prisma.intervention.findUnique({ where: { id: v.interventionId }, select: { id: true } }) : true,
+    v.clientId ? prisma.client.findUnique({ where: { id: v.clientId }, select: { id: true } }) : true,
+  ])
+  const erreurs = {
+    ...(!chantier && { chantierId: ['Chantier introuvable'] }),
+    ...(!intervention && { interventionId: ['Intervention introuvable'] }),
+    ...(!client && { clientId: ['Client introuvable'] }),
+  }
+  if (Object.keys(erreurs).length) throw new ValidationError({ body: { fieldErrors: erreurs } })
+}
 
 facturesRouter.get('/', async (_req, res) => {
   const list = await prisma.facture.findMany({ orderBy: [{ dateFacture: 'desc' }, { numero: 'desc' }], include: avecDetails })
@@ -110,8 +131,46 @@ facturesRouter.post('/supprimer', canDelete, validate({ body: idsSchema }), asyn
   ok(res, { count })
 })
 
+/**
+ * Relie les factures aux interventions d'après le n° de facture noté sur l'intervention (reprise ADCI, champ texte
+ * `numeroFacture`, plusieurs numéros possibles). ?simulation=1 : rapport sans rien écrire.
+ * Une facture déjà reliée à une autre intervention n'est pas déplacée (signalée).
+ */
+facturesRouter.post('/relier-interventions', canDelete, async (req, res) => {
+  const simulation = req.query.simulation === '1'
+  const [interventions, factures] = await Promise.all([
+    prisma.intervention.findMany({ where: { numeroFacture: { not: null } }, select: { id: true, numero: true, numeroFacture: true } }),
+    prisma.facture.findMany({ select: { id: true, numero: true, interventionId: true } }),
+  ])
+  const parNumero = new Map(factures.map((f) => [f.numero.toUpperCase(), f]))
+  const numeroIntervention = new Map(interventions.map((i) => [i.id, i.numero]))
+  const aRelier = new Map<string, string>()
+  const rapport = { interventions: 0, aRelier: 0, dejaReliees: 0, introuvables: [] as string[], conflits: [] as string[] }
+  for (const i of interventions) {
+    const numeros = [...new Set((i.numeroFacture ?? '').toUpperCase().split(/[\s,;/+&]+|ET/).filter((n) => /\d/.test(n)))]
+    if (!numeros.length) continue
+    rapport.interventions++
+    for (const n of numeros) {
+      const f = parNumero.get(n)
+      if (!f) rapport.introuvables.push(`${i.numero} : ${n}`)
+      else if (f.interventionId === i.id) rapport.dejaReliees++
+      else if (f.interventionId || (aRelier.has(f.id) && aRelier.get(f.id) !== i.id))
+        rapport.conflits.push(`${n} : citée par ${i.numero}, déjà reliée à ${numeroIntervention.get(f.interventionId ?? aRelier.get(f.id)!) ?? 'une autre intervention'}`)
+      else aRelier.set(f.id, i.id)
+    }
+  }
+  rapport.aRelier = aRelier.size
+  if (!simulation)
+    await parPaquets([...aRelier], 100, (paquet) =>
+      prisma.$transaction(paquet.map(([factureId, interventionId]) => prisma.facture.update({ where: { id: factureId }, data: { interventionId } }))),
+    )
+  ok(res, { simulation, ...rapport })
+})
+
 facturesRouter.post('/', canWrite, validate({ body: schema }), async (_req, res) => {
   const v = res.locals.body as Input
+  if (!v.chantierId && !v.interventionId) throw new ValidationError({ body: { fieldErrors: { chantierId: [RATTACHEMENT_OBLIGATOIRE] } } })
+  await verifierLiens(v)
   const data = { ...toData(v), ...(await fichierDepose(v.fichier, v.fichierNom)) } as Prisma.FactureUncheckedCreateInput
   const f = await prisma.facture.create({ data, include: avecDetails }).catch(mapError)
   ok(res, toFactureDto(f), { status: 201 })
@@ -119,8 +178,15 @@ facturesRouter.post('/', canWrite, validate({ body: schema }), async (_req, res)
 
 facturesRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSansDefauts(schema) }), async (_req, res) => {
   const id = res.locals.params.id as string
-  await charger(id)
-  const f = await prisma.facture.update({ where: { id }, data: toData(res.locals.body as Partial<Input>), include: avecDetails }).catch(mapError)
+  const avant = await charger(id)
+  const v = res.locals.body as Partial<Input>
+  // On peut retirer le chantier ou l'intervention, pas les deux (une facture « chantier à créer » importée reste permise)
+  const chantierId = v.chantierId === undefined ? avant.chantierId : v.chantierId
+  const interventionId = v.interventionId === undefined ? avant.interventionId : v.interventionId
+  if ((v.chantierId === null || v.interventionId === null) && !chantierId && !interventionId)
+    throw new ValidationError({ body: { fieldErrors: { chantierId: [RATTACHEMENT_OBLIGATOIRE] } } })
+  await verifierLiens(v)
+  const f = await prisma.facture.update({ where: { id }, data: toData(v), include: avecDetails }).catch(mapError)
   ok(res, toFactureDto(f))
 })
 

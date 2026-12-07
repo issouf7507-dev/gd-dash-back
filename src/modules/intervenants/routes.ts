@@ -5,7 +5,7 @@ import path from 'node:path'
 import { z } from 'zod'
 import type { Intervenant, Prisma, Utilisateur } from '../../generated/prisma/client.ts'
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
-import { defini } from '../../lib/crud.ts'
+import { partielSansDefauts, defini } from '../../lib/crud.ts'
 import { isoDate, toDate } from '../../lib/dates.ts'
 import { natureHeure, Role, themeSuivi, typeIntervenant } from '../../lib/labels.ts'
 import { isUniqueViolation } from '../../lib/prisma-errors.ts'
@@ -280,7 +280,7 @@ intervenantsRouter.post('/:id/habilitations', canWrite, validate({ params: idPar
   ok(res, habilitationsDto([h])[0], { status: 201 })
 })
 
-intervenantsRouter.patch('/:id/habilitations/:habId', canWrite, validate({ params: habilitationParams, body: habilitationSchema.partial() }), async (_req, res) => {
+intervenantsRouter.patch('/:id/habilitations/:habId', canWrite, validate({ params: habilitationParams, body: partielSansDefauts(habilitationSchema) }), async (_req, res) => {
   const { id, habId } = res.locals.params as z.infer<typeof habilitationParams>
   const b = res.locals.body as Partial<z.infer<typeof habilitationSchema>>
   const { count } = await prisma.habilitationTechnicien.updateMany({
@@ -410,7 +410,7 @@ async function ligneModifiable(heureId: string) {
   return h
 }
 
-intervenantsRouter.patch('/heures/:heureId', canSuivre, validate({ params: heureParams, body: heureSchema.partial() }), async (_req, res) => {
+intervenantsRouter.patch('/heures/:heureId', canSuivre, validate({ params: heureParams, body: partielSansDefauts(heureSchema) }), async (_req, res) => {
   const heureId = res.locals.params.heureId as string
   const avant = await ligneModifiable(heureId)
   const b = res.locals.body as Partial<z.infer<typeof heureSchema>>
