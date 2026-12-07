@@ -115,11 +115,14 @@ export const statutDemande = mapping<StatutDemande, 'À traiter' | 'Devis créé
   IGNOREE: 'Ignorée',
   ERREUR: 'Erreur',
 })
-export const boiteDemande = mapping<BoiteDemande, 'Devis' | 'Intervention' | 'Chantier' | 'Facture'>({
+export const boiteDemande = mapping<BoiteDemande, 'Devis' | 'Intervention' | 'Chantier' | 'Facture' | 'Règlement' | 'Relance devis' | 'CR chantier'>({
   DEVIS: 'Devis',
   INTERVENTION: 'Intervention',
   CHANTIER: 'Chantier',
   FACTURE: 'Facture',
+  REGLEMENT: 'Règlement',
+  RELANCE_DEVIS: 'Relance devis',
+  CR_CHANTIER: 'CR chantier',
 })
 export const typeClient = mapping<TypeClient, TypeClientLabel>({
   SYNDIC: 'Syndic / Gestionnaire',
