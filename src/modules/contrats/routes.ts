@@ -1,7 +1,7 @@
 // Contrats d'entretien : saisis ou importés de l'ancien logiciel, rattachés à un chantier quand il existe.
 import express, { Router } from 'express'
 import { z } from 'zod'
-import type { Contrat, Prisma } from '../../generated/prisma/client.ts'
+import { Planification, type Contrat, type ContratPassage, type Prisma } from '../../generated/prisma/client.ts'
 import { NotFoundError } from '../../lib/app-error.ts'
 import { defini, erreurEcriture, partielSansDefauts } from '../../lib/crud.ts'
 import { isoDate, toDate } from '../../lib/dates.ts'
@@ -15,7 +15,14 @@ import { cle, trouverPersonne } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { lireContrats } from './import.ts'
 
-export const toContratDto = (c: Contrat) => ({
+type ContratComplet = Contrat & { passages: ContratPassage[] }
+const avecPassages = { passages: { orderBy: { ordre: 'asc' } } } satisfies Prisma.ContratInclude
+
+const plusRecente = (...d: (Date | null | undefined)[]) =>
+  d.filter((x): x is Date => !!x).reduce<Date | null>((a, b) => (!a || b > a ? b : a), null)
+
+/** `derniereIntervention` : date de la dernière intervention passée du contrat (non annulée) */
+export const toContratDto = (c: ContratComplet, derniereIntervention: Date | null = null) => ({
   id: c.id,
   numero: c.numero,
   etat: c.etat,
@@ -31,7 +38,35 @@ export const toContratDto = (c: Contrat) => ({
   commentaires: c.commentaires,
   creeParOrigine: c.creeParOrigine,
   creeLeOrigine: isoDate(c.creeLeOrigine),
+  nombrePassages: c.nombrePassages,
+  dureeMois: c.dureeMois,
+  dateDernierPassage: isoDate(c.dateDernierPassage),
+  /** Dernier passage connu : la date saisie, ou la dernière intervention passée du contrat si elle est plus récente */
+  dernierPassage: isoDate(plusRecente(c.dateDernierPassage, derniereIntervention)),
+  devisId: c.devisId,
+  passages: c.passages.map((p) => ({ datePrevue: isoDate(p.datePrevue), montantHT: p.montantHT == null ? null : Number(p.montantHT) })),
+  /** Montant du contrat : somme des prix des passages (null si aucun prix) */
+  montantHT: c.passages.some((p) => p.montantHT != null) ? Math.round(c.passages.reduce((s, p) => s + Number(p.montantHT ?? 0), 0) * 100) / 100 : null,
 })
+
+/** Dernière intervention passée (non annulée) de chaque contrat */
+async function dernieresInterventions(contratIds?: string[]) {
+  const lignes = await prisma.intervention.groupBy({
+    by: ['contratId'],
+    where: {
+      contratId: contratIds ? { in: contratIds } : { not: null },
+      datePassage: { lte: new Date() },
+      planification: { not: Planification.ANNULE },
+    },
+    _max: { datePassage: true },
+  })
+  return new Map(lignes.map((l) => [l.contratId, l._max.datePassage]))
+}
+
+async function dto(id: string) {
+  const c = await prisma.contrat.findUniqueOrThrow({ where: { id }, include: avecPassages })
+  return toContratDto(c, (await dernieresInterventions([id])).get(id) ?? null)
+}
 
 export const contratsRouter = Router()
 contratsRouter.use(requireAuth)
@@ -52,12 +87,28 @@ const schema = z.object({
   reference: texte(500).default(null),
   chantierId: z.string().min(1).nullable().default(null),
   commentaires: texte(10_000).default(null),
+  nombrePassages: z.number().int().min(0).max(366).nullable().default(null),
+  dureeMois: z.number().int().min(1).max(240).nullable().default(null),
+  dateDernierPassage: z.iso.date().nullable().default(null),
+  devisId: z.string().min(1).nullable().default(null),
+  /** Passages prévus, dans l'ordre : remplacent les précédents */
+  passages: z
+    .array(z.object({ datePrevue: z.iso.date().nullable(), montantHT: z.number().min(0).max(10_000_000).nullable() }))
+    .max(366)
+    .default([]),
 })
 type Input = z.infer<typeof schema>
 const modificationSchema = partielSansDefauts(schema)
 
-const toData = (v: Partial<Input>) => defini({ ...v, dateDemarrage: toDate(v.dateDemarrage) }) satisfies Prisma.ContratUncheckedUpdateInput
-const mapError = erreurEcriture('Ce numéro de contrat existe déjà', 'chantierId', 'Client, chantier ou chargé d’affaires introuvable')
+const toData = ({ passages: _passages, ...v }: Partial<Input>) =>
+  defini({ ...v, dateDemarrage: toDate(v.dateDemarrage), dateDernierPassage: toDate(v.dateDernierPassage) }) satisfies Prisma.ContratUncheckedUpdateInput
+
+/** Remplace les passages prévus du contrat */
+const ecrirePassages = (db: Prisma.TransactionClient, contratId: string, passages: Input['passages']) =>
+  db.contratPassage.deleteMany({ where: { contratId } }).then(() =>
+    db.contratPassage.createMany({ data: passages.map((p, i) => ({ contratId, ordre: i + 1, datePrevue: toDate(p.datePrevue), montantHT: p.montantHT })) }),
+  )
+const mapError = erreurEcriture('Ce numéro de contrat existe déjà', 'chantierId', 'Client, chantier, devis ou chargé d’affaires introuvable')
 
 async function charger(id: string) {
   const c = await prisma.contrat.findUnique({ where: { id } })
@@ -66,8 +117,8 @@ async function charger(id: string) {
 }
 
 contratsRouter.get('/', async (_req, res) => {
-  const liste = await prisma.contrat.findMany({ orderBy: { numero: 'desc' } })
-  ok(res, liste.map(toContratDto))
+  const [liste, dernieres] = await Promise.all([prisma.contrat.findMany({ orderBy: { numero: 'desc' }, include: avecPassages }), dernieresInterventions()])
+  ok(res, liste.map((c) => toContratDto(c, dernieres.get(c.id) ?? null)))
 })
 
 /** Interventions importées qui citent ces contrats (code contrat) et n'y sont pas encore rattachées */
@@ -76,16 +127,29 @@ async function rattacherInterventions(contrats: { id: string; numero: string }[]
 }
 
 contratsRouter.post('/', canWrite, validate({ body: schema }), async (_req, res) => {
-  const c = await prisma.contrat.create({ data: toData(res.locals.body as Input) as Prisma.ContratUncheckedCreateInput }).catch(mapError)
+  const v = res.locals.body as Input
+  const c = await prisma
+    .$transaction(async (db) => {
+      const c = await db.contrat.create({ data: toData(v) as Prisma.ContratUncheckedCreateInput })
+      await ecrirePassages(db, c.id, v.passages)
+      return c
+    })
+    .catch(mapError)
   await rattacherInterventions([c])
-  ok(res, toContratDto(c), { status: 201 })
+  ok(res, await dto(c.id), { status: 201 })
 })
 
 contratsRouter.patch('/:id', canWrite, validate({ params: idParams, body: modificationSchema }), async (_req, res) => {
   const id = res.locals.params.id as string
   await charger(id)
-  const c = await prisma.contrat.update({ where: { id }, data: toData(res.locals.body as Partial<Input>) }).catch(mapError)
-  ok(res, toContratDto(c))
+  const v = res.locals.body as Partial<Input>
+  await prisma
+    .$transaction(async (db) => {
+      await db.contrat.update({ where: { id }, data: toData(v) })
+      if (v.passages) await ecrirePassages(db, id, v.passages)
+    })
+    .catch(mapError)
+  ok(res, await dto(id))
 })
 
 const idsSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) })
