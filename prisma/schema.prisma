@@ -378,6 +378,8 @@ model Intervenant {
 
 model Devis {
   id               String            @id @default(cuid())
+  /// Contrats d'entretien issus de ce devis
+  contrats         Contrat[]
   numero           String            @unique @db.VarChar(50)
   dateReception    DateTime?         @db.Date
   planification    Planification     @default(A_PLANIFIER)
@@ -656,37 +658,63 @@ model Facture {
 
 /// Contrat d'entretien (ancien logiciel : CT-26…) : un site, un client, une date de démarrage, rattaché à un chantier
 model Contrat {
-  id               String         @id @default(cuid())
-  numero           String         @unique @db.VarChar(50)
+  id                 String           @id @default(cuid())
+  numero             String           @unique @db.VarChar(50)
   /// Accepté, Brouillon, Résilié… (repris tel quel de l'ancien logiciel)
-  etat             String         @default("Accepté") @db.VarChar(50)
+  etat               String           @default("Accepté") @db.VarChar(50)
   /// Site sous contrat (colonne Désignation de l'ancien logiciel)
-  adresse          String?        @db.VarChar(500)
-  dateDemarrage    DateTime?      @db.Date
-  clientId         String?
-  client           Client?        @relation(fields: [clientId], references: [id], onDelete: Restrict)
-  chargeAffairesId String?
-  chargeAffaires   Utilisateur?   @relation("ContratChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
+  adresse            String?          @db.VarChar(500)
+  dateDemarrage      DateTime?        @db.Date
+  clientId           String?
+  client             Client?          @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  chargeAffairesId   String?
+  chargeAffaires     Utilisateur?     @relation("ContratChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
   /// Entretien, Couverture…
-  metier           String?        @db.VarChar(100)
-  reference        String?        @db.VarChar(500)
+  metier             String?          @db.VarChar(100)
+  reference          String?          @db.VarChar(500)
   /// Null : chantier pas encore créé (voir chantierCode)
-  chantierId       String?
-  chantier         Chantier?      @relation(fields: [chantierId], references: [id], onDelete: Restrict)
+  chantierId         String?
+  chantier           Chantier?        @relation(fields: [chantierId], references: [id], onDelete: Restrict)
   /// Code chantier lu à l'import (CHT26-2729…) : le contrat est rattaché au chantier créé avec ce numéro
-  chantierCode     String?        @db.VarChar(50)
-  commentaires     String?        @db.Text
+  chantierCode       String?          @db.VarChar(50)
+  commentaires       String?          @db.Text
   /// Créateur et date de création dans l'ancien logiciel
-  creeParOrigine   String?        @db.VarChar(100)
-  creeLeOrigine    DateTime?      @db.Date
-  interventions    Intervention[]
-  createdAt        DateTime       @default(now())
-  updatedAt        DateTime       @updatedAt
+  creeParOrigine     String?          @db.VarChar(100)
+  creeLeOrigine      DateTime?        @db.Date
+  /// Nombre de passages compris dans le contrat
+  nombrePassages     Int?
+  /// Durée du contrat, en mois (fin = démarrage + durée)
+  dureeMois          Int?
+  /// Dernier passage saisi à la main (la fiche retient aussi la dernière intervention passée du contrat)
+  dateDernierPassage DateTime?        @db.Date
+  /// Devis à l'origine du contrat
+  devisId            String?
+  devis              Devis?           @relation(fields: [devisId], references: [id], onDelete: SetNull)
+  /// Passages prévus : date et prix de chacun (montant du contrat = leur somme)
+  passages           ContratPassage[]
+  interventions      Intervention[]
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
 
   @@index([clientId])
   @@index([chantierId])
   @@index([chantierCode])
+  @@index([devisId])
   @@map("contrats")
+}
+
+/// Passage prévu d'un contrat d'entretien : sa date et son prix
+model ContratPassage {
+  id         String    @id @default(cuid())
+  contratId  String
+  contrat    Contrat   @relation(fields: [contratId], references: [id], onDelete: Cascade)
+  /// 1, 2, 3… dans l'ordre des passages
+  ordre      Int
+  datePrevue DateTime? @db.Date
+  montantHT  Decimal?  @db.Decimal(12, 2)
+
+  @@index([contratId])
+  @@map("contrats_passages")
 }
 
 /// Facture d'achat (fournisseur, sous-traitant, location…) rattachée à un chantier et imputée à un poste du budget
