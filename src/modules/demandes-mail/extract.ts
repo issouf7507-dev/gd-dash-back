@@ -28,7 +28,7 @@ export interface ChampsDemande {
   urgent: boolean
 }
 
-export type Boite = 'Devis' | 'Intervention' | 'Chantier' | 'Facture'
+export type Boite = 'Devis' | 'Intervention' | 'Chantier' | 'Facture' | 'Règlement' | 'Relance devis' | 'CR chantier'
 
 export interface ExtractionDemande {
   estUneDemande: boolean
@@ -82,6 +82,10 @@ const GROS_CHANTIER =
 /** Paiement annoncé ou réclamé : sans ambiguïté, l'emporte sur tout le reste */
 const PAIEMENT =
   /avis de (?:paiement|virement|r[èe]glement|domiciliation)|virement (?:effectu[ée]|[ée]mis|bancaire|de \d)|remise de ch[èe]que|lettre[- ]ch[èe]que|\bimpay[ée]e?s?\b|relance (?:de paiement|facture|pour (?:la )?facture)|bon pour paiement|attestation de paiement|mise en paiement|paiement (?:de|du|des) (?:la |votre |vos |notre )?factures?|r[èe]glement (?:de|du|des) (?:la |votre |vos |notre )?factures?/i
+/** Compte rendu de chantier ou de réunion de chantier (lu dans l'objet et le dernier message) */
+const CR_CHANTIER = /compte[- ]rendu (?:de |du )?(?:chantier|r[ée]union)|\bCR (?:de |du )?(?:chantier|r[ée]union)|\bCR\s*n[°o]\s*\d/i
+/** Réponse à une relance de devis : « RE: Relance devis DGD26-0103 » */
+const estReponseRelanceDevis = (objet: string) => /\brelance\b/i.test(objet) && (/\bdevis\b/i.test(objet) || numerosDevisCites(objet).length > 0)
 /** Facture citée : moins fort qu'un paiement, un ordre de service parle souvent de « votre facture » */
 const FACTURE = /\bfacture\s*n[°o]|\bFGD\d{2}-\d+|situation (?:de travaux|n[°o])|\bavoir n[°o]|duplicata|relev[ée] de compte|(?:ci-joint|vous trouverez)[^.\n]{0,30}\bfacture/i
 
@@ -181,17 +185,21 @@ export function resultatDevisDans(objet: string, corps: string, expediteur: stri
 }
 
 /**
- * Boîte du mail (`texte` : l'objet sur la première ligne, puis le corps). Un paiement l'emporte ; puis une demande de devis
- * (lue dans l'objet et le dernier message, l'historique cité et les signatures parlant souvent de chantier ou de facture) ;
- * puis le vocabulaire de gros chantier ; un ordre de service commande des travaux ; une facture citée va en facturation.
+ * Boîte du mail (`texte` : l'objet sur la première ligne, puis le corps). Un paiement l'emporte (règlements clients) ;
+ * puis la réponse à une relance de devis ; puis une demande de devis (lue dans l'objet et le dernier message, l'historique
+ * cité et les signatures parlant souvent de chantier ou de facture) ; puis un compte rendu de chantier ; puis le vocabulaire
+ * de gros chantier ; un ordre de service commande des travaux ; une facture citée va en facturation.
  */
 export function boiteDe(texte: string, textePdf = ''): Boite {
   const [objet = '', ...reste] = texte.split('\n')
   const corps = reste.join('\n')
   const tout = [texte, textePdf].join('\n')
-  if (PAIEMENT.test([objet, sansHistorique(corps)].join('\n'))) return 'Facture'
+  const message = [objet, sansHistorique(corps)].join('\n')
+  if (PAIEMENT.test(message)) return 'Règlement'
+  if (estReponseRelanceDevis(objet)) return 'Relance devis'
   if (estDemandeDeDevis(objet, corps)) return 'Devis'
-  if (PAIEMENT.test(tout)) return 'Facture'
+  if (PAIEMENT.test(tout)) return 'Règlement'
+  if (CR_CHANTIER.test(message)) return 'CR chantier'
   if (GROS_CHANTIER.test(tout)) return 'Chantier'
   if (/ordre de service|bon d['’]intervention/i.test(tout)) return 'Intervention'
   if (FACTURE.test(tout)) return 'Facture'

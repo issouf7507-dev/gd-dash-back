@@ -1,6 +1,7 @@
 // Fournisseurs (sous-traitants, négoces, loueurs…) : liste, saisie, import de la bibliothèque Excel.
 import express, { Router } from 'express'
 import { z } from 'zod'
+import { partielSansDefauts } from '../../lib/crud.ts'
 import type { Fournisseur } from '../../generated/prisma/client.ts'
 import { ConflictError, NotFoundError } from '../../lib/app-error.ts'
 import { lireBibliotheque, parPaquets, planifierImport, resumeImport } from '../../lib/import-referentiel.ts'
@@ -10,6 +11,7 @@ import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
+import { emailOptionnel } from '../../lib/email.ts'
 
 export const toFournisseurDto = (f: Fournisseur) => ({
   id: f.id,
@@ -36,14 +38,14 @@ const createSchema = z.object({
   nom: z.string().trim().min(1).max(191),
   code: texte(30),
   famille: texte(60),
-  email: z.email().trim().toLowerCase().nullable().optional(),
+  email: emailOptionnel().optional(),
   telephone: texte(30),
   adresse: texte(191),
   codePostal: texte(10),
   ville: texte(100),
   actif: z.boolean().optional(),
 })
-const updateSchema = createSchema.partial()
+const updateSchema = partielSansDefauts(createSchema)
 
 const conflict = (err: unknown) => {
   if (isUniqueViolation(err)) throw new ConflictError('Un fournisseur existe déjà avec ce code')

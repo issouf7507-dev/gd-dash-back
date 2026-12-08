@@ -91,6 +91,9 @@ describe('middleware validate', () => {
     const res = await request(app).post('/items/a?page=0').send({})
     expect(res.status).toBe(400)
     expect(res.body.error.code).toBe('VALIDATION_ERROR')
-    expect(Object.keys(res.body.error.details).sort()).toEqual(['body', 'params', 'query'])
+    expect(Object.keys(res.body.error.details).sort()).toEqual(['body', 'champs', 'params', 'query'])
+    // Le message nomme le premier champ en cause ; `champs` donne un message par champ
+    expect(res.body.error.message).toMatch(/^id : /)
+    expect(Object.keys(res.body.error.details.champs)).toEqual(expect.arrayContaining(['id', 'page', 'nom']))
   })
 })

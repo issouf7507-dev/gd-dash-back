@@ -1,8 +1,8 @@
-import { CATEGORIES, PLANIFICATIONS, RELANCES_DEVIS, RESULTATS_DEVIS, STATUTS_ADCI, STATUTS_CONDUCTEUR } from '@gd/shared/types'
+import { CATEGORIES, ORIGINES_DEVIS, PLANIFICATIONS_DEVIS, RELANCES_DEVIS, RESULTATS_DEVIS, STATUTS_ADCI, STATUTS_CONDUCTEUR } from '@gd/shared/types'
 import { z } from 'zod'
 import type { Prisma } from '../../generated/prisma/client.ts'
 import { siteSchema } from '../../lib/site.ts'
-import { categorie, planification, relanceDevis, resultatDevis, statutADCI, statutConducteur } from '../../lib/labels.ts'
+import { categorie, origineDevis, planification, relanceDevis, resultatDevis, statutADCI, statutConducteur } from '../../lib/labels.ts'
 
 const date = z.iso.date().nullable()
 const texte = (max: number) => z.string().trim().max(max)
@@ -11,13 +11,16 @@ const texte = (max: number) => z.string().trim().max(max)
 export const devisSchema = z.object({
   numero: texte(50).min(1, 'Le numéro est obligatoire'),
   dateReception: date.default(null),
-  planification: z.enum(PLANIFICATIONS).default('À planifier'),
+  planification: z.enum(PLANIFICATIONS_DEVIS).default('À planifier'),
   categorie: z.enum(CATEGORIES),
   clientId: z.string().min(1, 'Le client est obligatoire'),
   adresse: texte(500).min(1, 'L’adresse est obligatoire'),
   ...siteSchema,
   descriptif: texte(10_000).default(''),
   conducteurId: z.string().min(1).nullable().default(null),
+  chargeAffairesId: z.string().min(1).nullable().default(null),
+  origine: z.enum(ORIGINES_DEVIS).nullable().default(null),
+  interventionOrigineId: z.string().min(1).nullable().default(null),
   datePassage: date.default(null),
   statutConducteur: z.enum(STATUTS_CONDUCTEUR).nullable().default(null),
   statutADCI: z.enum(STATUTS_ADCI).default('Non traité'),
@@ -27,11 +30,13 @@ export const devisSchema = z.object({
   montantHT: z.number().nonnegative().max(9_999_999_999).nullable().default(null),
   resultat: z.enum(RESULTATS_DEVIS).default('En attente'),
   resultatLe: date.default(null),
+  /** Date d'envoi au client ; à défaut, la date du jour au passage à « Envoyé » */
+  envoyeLe: date.optional(),
   motifRefus: texte(500).nullable().default(null),
 })
 export type DevisInput = z.infer<typeof devisSchema>
 
-const toDate = (d: string | null | undefined) => (d === undefined ? undefined : d === null ? null : new Date(`${d}T00:00:00Z`))
+export const toDate = (d: string | null | undefined) => (d === undefined ? undefined : d === null ? null : new Date(`${d}T00:00:00Z`))
 
 const aujourdhui = () => new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`)
 
@@ -57,7 +62,8 @@ function resultatData(v: Partial<DevisInput>, creation: boolean) {
 
 /** Libellés → valeurs Prisma (n'inclut que les champs présents, pour PATCH). */
 export function toDevisData(input: Partial<DevisInput>, creation = false) {
-  const { clientId, conducteurId, ...v } = input
+  const { clientId, conducteurId, chargeAffairesId, interventionOrigineId, ...v } = input
+  const lien = (id: string | null) => (id ? { connect: { id } } : creation ? undefined : { disconnect: true })
   return {
     ...(v.numero !== undefined && { numero: v.numero }),
     ...(v.dateReception !== undefined && { dateReception: toDate(v.dateReception) }),
@@ -70,7 +76,10 @@ export function toDevisData(input: Partial<DevisInput>, creation = false) {
     ...(v.latitude !== undefined && { latitude: v.latitude }),
     ...(v.longitude !== undefined && { longitude: v.longitude }),
     ...(v.descriptif !== undefined && { descriptif: v.descriptif }),
-    ...(conducteurId !== undefined && { conducteur: conducteurId ? { connect: { id: conducteurId } } : creation ? undefined : { disconnect: true } }),
+    ...(conducteurId !== undefined && { conducteur: lien(conducteurId) }),
+    ...(chargeAffairesId !== undefined && { chargeAffaires: lien(chargeAffairesId) }),
+    ...(interventionOrigineId !== undefined && { interventionOrigine: lien(interventionOrigineId) }),
+    ...(v.origine !== undefined && { origine: v.origine && origineDevis.key(v.origine) }),
     ...(v.datePassage !== undefined && { datePassage: toDate(v.datePassage) }),
     ...(v.statutConducteur !== undefined && { statutConducteur: v.statutConducteur && statutConducteur.key(v.statutConducteur) }),
     ...(v.statutADCI !== undefined && { statutADCI: statutADCI.key(v.statutADCI) }),
@@ -78,6 +87,7 @@ export function toDevisData(input: Partial<DevisInput>, creation = false) {
     ...(v.relance !== undefined && { relance: v.relance && relanceDevis.key(v.relance) }),
     ...(v.commentaires !== undefined && { commentaires: v.commentaires }),
     ...(v.montantHT !== undefined && { montantHT: v.montantHT }),
+    ...(v.envoyeLe !== undefined && { envoyeLe: toDate(v.envoyeLe) }),
     ...resultatData(v, creation),
   } satisfies Prisma.DevisUpdateInput
 }

@@ -1,7 +1,8 @@
 import { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
-import { BoiteDemande, StatutDemande, type CategorieDemande, type DemandeMail, type MailEnvoye, type Prisma, type Utilisateur } from '../../generated/prisma/client.ts'
+import { partielSansDefauts } from '../../lib/crud.ts'
+import { BoiteDemande, OrigineDevis, StatutDemande, type CategorieDemande, type DemandeMail, type MailEnvoye, type Prisma, type Utilisateur } from '../../generated/prisma/client.ts'
 import { ConflictError, ForbiddenError, NotFoundError } from '../../lib/app-error.ts'
 import { env } from '../../config/env.ts'
 import { boiteDemande, statutDemande } from '../../lib/labels.ts'
@@ -79,7 +80,7 @@ demandesDevisRouter.use(requireAuth, accesDemandes)
 const gestionSeulement = requirePage('demandes')
 
 const idParams = z.object({ id: z.string().min(1) })
-const BOITES = ['Devis', 'Intervention', 'Chantier', 'Facture'] as const
+const BOITES = ['Devis', 'Intervention', 'Chantier', 'Facture', 'Règlement', 'Relance devis', 'CR chantier'] as const
 
 /** Les mails pas encore rangés (reçus avant les demandes d'intervention) sont dans la boîte Devis. */
 const boiteDe = (d: Pick<DemandeMail, 'boite'>) => boiteDemande.label(d.boite ?? BoiteDemande.DEVIS)
@@ -151,11 +152,14 @@ async function trouver(id: string) {
 const aTraiter = async (userId: string) => {
   const compter = (boite: (typeof BOITES)[number]) => prisma.demandeMail.count({ where: { statut: StatutDemande.A_TRAITER, ...dansBoite(boite) } })
   const retard = enRetard()
-  const [devis, interventions, chantiers, factures, mesDemandes, retards, mesRetards] = await Promise.all([
+  const [devis, interventions, chantiers, factures, reglements, relancesDevis, crChantiers, mesDemandes, retards, mesRetards] = await Promise.all([
     compter('Devis'),
     compter('Intervention'),
     compter('Chantier'),
     compter('Facture'),
+    compter('Règlement'),
+    compter('Relance devis'),
+    compter('CR chantier'),
     prisma.demandeMail.count({ where: { statut: StatutDemande.A_TRAITER, affecteAId: userId } }),
     prisma.demandeMail.count({ where: retard }),
     prisma.demandeMail.count({ where: { AND: [retard, { affecteAId: userId }] } }),
@@ -165,6 +169,9 @@ const aTraiter = async (userId: string) => {
     aTraiterInterventions: interventions,
     aTraiterChantiers: chantiers,
     aTraiterFactures: factures,
+    aTraiterReglements: reglements,
+    aTraiterRelancesDevis: relancesDevis,
+    aTraiterCrChantiers: crChantiers,
     mesDemandes,
     enRetard: retards,
     mesRetards,
@@ -292,6 +299,9 @@ const CHEMIN_BOITE: Record<(typeof BOITES)[number], string> = {
   Intervention: '/interventions/demandes-recues',
   Chantier: '/chantiers/demandes-recues',
   Facture: '/factures/demandes-recues',
+  Règlement: '/factures/reglements-recus',
+  'Relance devis': '/devis/relances-recues',
+  'CR chantier': '/chantiers/comptes-rendus',
 }
 
 /** Prévient par email la personne à qui l'on vient d'affecter des demandes. Renvoie faux si le serveur n'envoie pas d'emails. */
@@ -341,7 +351,7 @@ demandesDevisRouter.post('/categories', validate({ body: categorieSchema }), asy
   ok(res, toCategorieDto(c), { status: 201 })
 })
 
-demandesDevisRouter.patch('/categories/:id', validate({ params: idParams, body: categorieSchema.partial() }), async (_req, res) => {
+demandesDevisRouter.patch('/categories/:id', validate({ params: idParams, body: partielSansDefauts(categorieSchema) }), async (_req, res) => {
   const id = res.locals.params.id as string
   if (!(await prisma.categorieDemande.findUnique({ where: { id }, select: { id: true } }))) throw new NotFoundError('Catégorie introuvable')
   const c = await prisma.categorieDemande.update({ where: { id }, data: res.locals.body }).catch(nomPris)
@@ -447,7 +457,7 @@ demandesDevisRouter.post('/dossiers', validate({ body: dossierSchema }), async (
 })
 
 /** Renomme et/ou déplace un dossier (parentId null : à la racine). */
-demandesDevisRouter.patch('/dossiers/:id', validate({ params: idParams, body: dossierSchema.partial() }), async (_req, res) => {
+demandesDevisRouter.patch('/dossiers/:id', validate({ params: idParams, body: partielSansDefauts(dossierSchema) }), async (_req, res) => {
   const actuel = await trouverDossier(res.locals.params.id as string)
   const body = res.locals.body as Partial<z.infer<typeof dossierSchema>>
   const nom = body.nom ?? actuel.nom
@@ -579,6 +589,19 @@ demandesDevisRouter.get('/envoyes/:id/pieces/:index', validate({ params: idParam
   res.sendFile(path.join(dossierPiecesEnvoi(), path.basename(p.fichier)))
 })
 
+/** Mails rattachés à une intervention ou à un chantier (fiche intervention / chantier) */
+const liesQuery = z.object({ intervention: z.string().min(1).optional(), chantier: z.string().min(1).optional() }).refine((q) => q.intervention || q.chantier)
+demandesDevisRouter.get('/lies', validate({ query: liesQuery }), async (_req, res) => {
+  const { intervention, chantier } = res.locals.query as z.infer<typeof liesQuery>
+  const mails = await prisma.demandeMail.findMany({
+    where: intervention ? { interventionId: intervention } : { chantierId: chantier },
+    orderBy: { recuLe: 'desc' },
+    take: 200,
+    select: { id: true, recuLe: true, expediteur: true, objet: true },
+  })
+  ok(res, mails.map((m) => ({ ...m, recuLe: m.recuLe.toISOString() })))
+})
+
 demandesDevisRouter.get('/:id', validate({ params: idParams }), async (_req, res) => {
   const d = await trouver(res.locals.params.id)
   const fil = await mailsDuFil(d.id, d.filId)
@@ -635,6 +658,8 @@ demandesDevisRouter.post('/:id/lier', validate({ params: idParams, body: z.objec
   const devis = await prisma.devis.findUnique({ where: { numero: res.locals.body.numero }, select: { id: true } })
   if (!devis) throw new NotFoundError(`Aucun devis n° ${res.locals.body.numero}`)
   await marquerTraitee(prisma, d.id, { statut: StatutDemande.DEVIS_CREE, devisId: devis.id, traiteParId: res.locals.user!.id, traiteLe: new Date() })
+  // Le devis répond à cette demande reçue par mail : son origine, si elle n'est pas encore connue
+  await prisma.devis.updateMany({ where: { id: devis.id, origine: null }, data: { origine: OrigineDevis.MAIL_CLIENT } })
   // Un mail d'accord ou de refus lié à son devis : la réponse du client y est reportée
   await appliquerResultatDevis(d.id)
   ok(res, toDemandeDto(await trouver(d.id)))
@@ -673,6 +698,20 @@ demandesDevisRouter.post(
     ok(res, toDemandeDto(await lierChantier(d.id, chantierId, observation, res.locals.user!.id)))
   },
 )
+
+/** Rattache la demande à une intervention existante, par son id ou son numéro (INT26-0645). */
+const lierInterventionSchema = z
+  .object({ interventionId: z.string().min(1).optional(), numero: z.string().trim().min(1).optional() })
+  .refine((v) => v.interventionId || v.numero, { message: 'Choisissez une intervention', path: ['interventionId'] })
+demandesDevisRouter.post('/:id/lier-intervention', validate({ params: idParams, body: lierInterventionSchema }), async (_req, res) => {
+  const d = await trouver(res.locals.params.id)
+  verifierNonTraitee(d)
+  const { interventionId, numero } = res.locals.body as z.infer<typeof lierInterventionSchema>
+  const i = await prisma.intervention.findUnique({ where: interventionId ? { id: interventionId } : { numero: numero! }, select: { id: true } })
+  if (!i) throw new NotFoundError(numero ? `Aucune intervention n° ${numero}` : 'Intervention introuvable')
+  await marquerTraitee(prisma, d.id, { statut: StatutDemande.INTERVENTION_CREEE, interventionId: i.id, traiteParId: res.locals.user!.id, traiteLe: new Date() })
+  ok(res, toDemandeDto(await trouver(d.id)))
+})
 
 /** Rattache le mail à une facture ; `reglement` (facultatif) enregistre le paiement annoncé par le mail. */
 const rattacherFactureSchema = z.object({

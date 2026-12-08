@@ -34,6 +34,8 @@ enum Planification {
   PLANIFIE    @map("Planifié")
   EN_ATTENTE  @map("En attente")
   ANNULE      @map("Annulé")
+  /// Devis traité (envoyé, répondu, clos) sans passage à prévoir : n'est plus « À planifier ». Jamais sur une intervention.
+  SANS_OBJET  @map("Sans objet")
 }
 
 enum StatutADCI {
@@ -116,6 +118,24 @@ enum TypeClient {
   ARCHITECTE  @map("Architecte")
   PARTICULIER @map("Particulier")
   ENTREPRISE  @map("Entreprise")
+  /// Bailleur social, mairie, administration
+  BAILLEUR    @map("Bailleur / Institution")
+}
+
+/// Relation commerciale avec le client
+enum StatutClient {
+  PROSPECT @map("Prospect")
+  CLIENT   @map("Client")
+  INACTIF  @map("Inactif")
+}
+
+/// Rôle d'un contact chez le client
+enum FonctionContact {
+  GESTIONNAIRE @map("Gestionnaire")
+  COMPTABILITE @map("Comptabilité")
+  ASSISTANTE   @map("Assistante")
+  DIRECTION    @map("Direction")
+  AUTRE        @map("Autre")
 }
 
 /// Gros chantier (marché, plusieurs semaines) ou petit chantier (quelques jours)
@@ -153,6 +173,14 @@ enum ThemeSuivi {
   AUTRE        @map("Autre")
 }
 
+/// D'où vient la demande de devis
+enum OrigineDevis {
+  MAIL_CLIENT        @map("Mail client")
+  TELEPHONE          @map("Téléphone")
+  VISITE_COMMERCIALE @map("Visite commerciale")
+  SUITE_INTERVENTION @map("Suite à intervention")
+}
+
 enum SourceDevis {
   SAISIE @map("Saisie")
   MAIL   @map("Mail")
@@ -170,10 +198,16 @@ enum StatutDemande {
 
 /// Boîte où apparaît une demande reçue : demandes de devis, d'intervention, mails de gros chantier ou de facturation
 enum BoiteDemande {
-  DEVIS        @map("Devis")
-  INTERVENTION @map("Intervention")
-  CHANTIER     @map("Chantier")
-  FACTURE      @map("Facture")
+  DEVIS         @map("Devis")
+  INTERVENTION  @map("Intervention")
+  CHANTIER      @map("Chantier")
+  FACTURE       @map("Facture")
+  /// Avis de paiement, virements annoncés par les clients
+  REGLEMENT     @map("Règlement")
+  /// Réponses des clients aux relances de devis
+  RELANCE_DEVIS @map("Relance devis")
+  /// Comptes rendus de chantier
+  CR_CHANTIER   @map("CR chantier")
 }
 
 enum StatutImport {
@@ -211,6 +245,8 @@ model Utilisateur {
   updatedAt       DateTime @updatedAt
 
   devisConduits           Devis[]                 @relation("DevisConducteur")
+  devisCharges            Devis[]                 @relation("DevisChargeAffaires")
+  clientsCharges          Client[]                @relation("ClientChargeAffaires")
   chantiersCharges        Chantier[]              @relation("ChantierChargeAffaires")
   contratsCharges         Contrat[]               @relation("ContratChargeAffaires")
   chantiersConduits       Chantier[]              @relation("ChantierConducteur")
@@ -261,29 +297,105 @@ model JetonAuth {
 // ─────────────────────────────────────────────────────────────
 
 model Client {
-  id         String     @id @default(cuid())
-  nom        String     @unique @db.VarChar(191)
-  type       TypeClient @default(SYNDIC)
-  email      String?    @db.VarChar(191)
-  telephone  String?    @db.VarChar(30)
+  id                  String       @id @default(cuid())
+  nom                 String       @unique @db.VarChar(191)
+  type                TypeClient   @default(SYNDIC)
+  email               String?      @db.VarChar(191)
+  telephone           String?      @db.VarChar(30)
   /// Code de la bibliothèque clients (ex. CLT00109), clé des imports Excel
-  code       String?    @unique @db.VarChar(30)
-  /// Famille d'origine (ex. « Organismes et syndicats »)
-  famille    String?    @db.VarChar(60)
-  adresse    String?    @db.VarChar(191)
-  codePostal String?    @db.VarChar(10)
-  ville      String?    @db.VarChar(100)
-  actif      Boolean    @default(true)
-  createdAt  DateTime   @default(now())
-  updatedAt  DateTime   @updatedAt
+  code                String?      @unique @db.VarChar(30)
+  /// Famille d'origine (ex. « Organismes et syndicats ») : gardée pour l'historique d'import, plus affichée (le type la remplace)
+  famille             String?      @db.VarChar(60)
+  adresse             String?      @db.VarChar(191)
+  codePostal          String?      @db.VarChar(10)
+  ville               String?      @db.VarChar(100)
+  /// Suit le statut : faux quand le client est « Inactif »
+  actif               Boolean      @default(true)
+  statut              StatutClient @default(CLIENT)
+  /// Groupe dont le client est une agence (ex. FONCIA AGENCE DAMREMONT → FONCIA)
+  groupeId            String?
+  groupe              Client?      @relation("GroupeClient", fields: [groupeId], references: [id], onDelete: SetNull)
+  membres             Client[]     @relation("GroupeClient")
+  siret               String?      @db.VarChar(20)
+  delaiPaiementJours  Int          @default(45)
+  emailFacturation    String?      @db.VarChar(191)
+  /// Domaine des adresses e-mail du client (ex. foncia.com) : reconnaît ses gestionnaires dans les mails reçus
+  domaineEmail        String?      @db.VarChar(100)
+  remisePct           Decimal?     @db.Decimal(5, 2)
+  chargeAffairesId    String?
+  chargeAffaires      Utilisateur? @relation("ClientChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
+  notesInternes       String?      @db.Text
+  // Conditions financières (point 10 de la feuille de route)
+  plafondEncours      Decimal?     @db.Decimal(12, 2)
+  acomptePct          Decimal?     @db.Decimal(5, 2)
+  acompteSeuilHT      Decimal?     @db.Decimal(12, 2)
+  retenueGarantiePct  Decimal?     @db.Decimal(5, 2)
+  commandeObligatoire Boolean      @default(false)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
 
   devis         Devis[]
   interventions Intervention[]
   chantiers     Chantier[]
   factures      Facture[]
   contrats      Contrat[]
+  agences       Agence[]
+  contacts      Contact[]
 
+  @@index([groupeId])
+  @@index([chargeAffairesId])
+  @@index([domaineEmail])
   @@map("clients")
+}
+
+/// Agence d'un client (un syndic a plusieurs agences ; un client « simple » n'en a aucune)
+model Agence {
+  id         String    @id @default(cuid())
+  clientId   String
+  client     Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  nom        String    @db.VarChar(191)
+  adresse    String?   @db.VarChar(191)
+  codePostal String?   @db.VarChar(10)
+  ville      String?   @db.VarChar(100)
+  telephone  String?   @db.VarChar(30)
+  contacts   Contact[]
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@unique([clientId, nom])
+  @@map("agences")
+}
+
+/// Personne chez le client (gestionnaire, comptable…), rattachée ou non à une agence
+model Contact {
+  id           String          @id @default(cuid())
+  clientId     String
+  client       Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  agenceId     String?
+  agence       Agence?         @relation(fields: [agenceId], references: [id], onDelete: SetNull)
+  nom          String          @db.VarChar(191)
+  fonction     FonctionContact @default(GESTIONNAIRE)
+  email        String?         @db.VarChar(191)
+  telDirect    String?         @db.VarChar(30)
+  telPortable  String?         @db.VarChar(30)
+  /// Interlocuteur principal de son agence (un seul par agence, ou par client sans agence)
+  principal    Boolean         @default(false)
+  /// Préférences (ex. « appeler avant 10 h », « devis en PDF »)
+  preferences  String?         @db.Text
+  actif        Boolean         @default(true)
+  /// Départ de l'agence : le contact reste pour l'historique, ses dossiers passent au remplaçant
+  aQuitteLe    DateTime?       @db.Date
+  remplacantId String?
+  remplacant   Contact?        @relation("RemplacantContact", fields: [remplacantId], references: [id], onDelete: SetNull)
+  remplace     Contact[]       @relation("RemplacantContact")
+  mails        DemandeMail[]
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@index([clientId])
+  @@index([agenceId])
+  @@index([email])
+  @@map("contacts")
 }
 
 /// Fournisseurs, sous-traitants, loueurs… (bibliothèque fournisseurs, importable depuis Excel)
@@ -377,52 +489,60 @@ model Intervenant {
 // ─────────────────────────────────────────────────────────────
 
 model Devis {
-  id               String            @id @default(cuid())
+  id                    String            @id @default(cuid())
   /// Contrats d'entretien issus de ce devis
-  contrats         Contrat[]
-  numero           String            @unique @db.VarChar(50)
-  dateReception    DateTime?         @db.Date
-  planification    Planification     @default(A_PLANIFIER)
-  categorie        Categorie
-  clientId         String
-  client           Client            @relation(fields: [clientId], references: [id])
-  adresse          String            @db.VarChar(500)
+  contrats              Contrat[]
+  numero                String            @unique @db.VarChar(50)
+  dateReception         DateTime?         @db.Date
+  planification         Planification     @default(A_PLANIFIER)
+  categorie             Categorie
+  clientId              String
+  client                Client            @relation(fields: [clientId], references: [id])
+  adresse               String            @db.VarChar(500)
   /// Site d'intervention : code postal, commune et position (Base Adresse Nationale)
-  codePostal       String?           @db.VarChar(10)
-  ville            String?           @db.VarChar(100)
-  latitude         Float?
-  longitude        Float?
-  descriptif       String            @db.Text
-  conducteurId     String?
-  conducteur       Utilisateur?      @relation("DevisConducteur", fields: [conducteurId], references: [id], onDelete: SetNull)
-  datePassage      DateTime?         @db.Date
-  statutConducteur StatutConducteur?
-  statutADCI       StatutADCI        @default(NON_TRAITE)
-  validePar        String?           @db.VarChar(100)
-  relance          RelanceDevis?
-  commentaires     String            @db.Text
+  codePostal            String?           @db.VarChar(10)
+  ville                 String?           @db.VarChar(100)
+  latitude              Float?
+  longitude             Float?
+  descriptif            String            @db.Text
+  conducteurId          String?
+  conducteur            Utilisateur?      @relation("DevisConducteur", fields: [conducteurId], references: [id], onDelete: SetNull)
+  /// Chargé d'affaires responsable du devis
+  chargeAffairesId      String?
+  chargeAffaires        Utilisateur?      @relation("DevisChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
+  /// Origine de la demande (null : devis antérieur à ce champ)
+  origine               OrigineDevis?
+  /// Intervention d'où vient la demande (origine « Suite à intervention ») : son chef d'équipe est repris sur la fiche
+  interventionOrigineId String?
+  interventionOrigine   Intervention?     @relation("DevisIssusIntervention", fields: [interventionOrigineId], references: [id], onDelete: SetNull)
+  datePassage           DateTime?         @db.Date
+  statutConducteur      StatutConducteur?
+  statutADCI            StatutADCI        @default(NON_TRAITE)
+  validePar             String?           @db.VarChar(100)
+  relance               RelanceDevis?
+  commentaires          String            @db.Text
   /// Montant HT lu sur le devis SolutionsBTP (import mail) ou saisi
-  montantHT        Decimal?          @db.Decimal(12, 2)
-  source           SourceDevis       @default(SAISIE)
+  montantHT             Decimal?          @db.Decimal(12, 2)
+  source                SourceDevis       @default(SAISIE)
   /// Réponse du client : saisie à la main, ou lue dans son mail (accord, devis signé, refus)
-  resultat         ResultatDevis     @default(EN_ATTENTE)
-  resultatLe       DateTime?         @db.Date
-  motifRefus       String?           @db.VarChar(500)
+  resultat              ResultatDevis     @default(EN_ATTENTE)
+  resultatLe            DateTime?         @db.Date
+  motifRefus            String?           @db.VarChar(500)
   /// Mail du client d'où la réponse a été lue (null : saisie à la main)
-  resultatMailId   String?
-  resultatMail     DemandeMail?      @relation("ResultatDevisMail", fields: [resultatMailId], references: [id], onDelete: SetNull)
+  resultatMailId        String?
+  resultatMail          DemandeMail?      @relation("ResultatDevisMail", fields: [resultatMailId], references: [id], onDelete: SetNull)
   /// Validation interne (Direction ou Admin) : qui et quand
-  valideParId      String?
-  valideParUser    Utilisateur?      @relation("DevisValidePar", fields: [valideParId], references: [id], onDelete: SetNull)
-  valideLe         DateTime?
+  valideParId           String?
+  valideParUser         Utilisateur?      @relation("DevisValidePar", fields: [valideParId], references: [id], onDelete: SetNull)
+  valideLe              DateTime?
   /// Date d'envoi au client : point de départ des relances
-  envoyeLe         DateTime?         @db.Date
+  envoyeLe              DateTime?         @db.Date
   /// Historique : demande de validation, validation, refus, envoi, relances
-  suivi            SuiviDevis[]
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
+  suivi                 SuiviDevis[]
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
 
-  interventions Intervention[]
+  interventions Intervention[] @relation("InterventionDuDevis")
   imports       ImportMail[]
   demandes      DemandeMail[]
 
@@ -431,6 +551,8 @@ model Devis {
   @@index([datePassage])
   @@index([clientId])
   @@index([conducteurId])
+  @@index([chargeAffairesId])
+  @@index([interventionOrigineId])
   @@map("devis")
 }
 
@@ -466,7 +588,9 @@ model Intervention {
   numeroFacture     String?                @db.VarChar(50)
   /// Lien réel vers le devis ; numeroDevis garde le numéro saisi s'il ne correspond à aucun devis connu
   devisId           String?
-  devis             Devis?                 @relation(fields: [devisId], references: [id], onDelete: SetNull)
+  devis             Devis?                 @relation("InterventionDuDevis", fields: [devisId], references: [id], onDelete: SetNull)
+  /// Devis demandés à la suite de cette intervention
+  devisIssus        Devis[]                @relation("DevisIssusIntervention")
   numeroDevis       String?                @db.VarChar(50)
   /// Numéro de devis venant d'ADCI (saisi à la main, absent de la plateforme)
   devisADCI         Boolean                @default(false)
@@ -477,6 +601,7 @@ model Intervention {
   contratCode       String?                @db.VarChar(50)
   commentaires      String                 @db.Text
   demandes          DemandeMail[]
+  factures          Facture[]
   /// Pièces jointes (photos, PDF, plans, documents)
   pieces            PieceIntervention[]
   heuresTechniciens HeureTechnicien[]
@@ -623,7 +748,10 @@ model Facture {
   /// Null : facture importée dont le chantier n'existe pas encore (voir chantierCode et infosImport)
   chantierId         String?
   chantier           Chantier?     @relation(fields: [chantierId], references: [id], onDelete: Restrict)
-  /// Client facturé, lu à l'import (sinon celui du chantier)
+  /// Facture d'une intervention (SAV…) : le chantier devient alors facultatif
+  interventionId     String?
+  intervention       Intervention? @relation(fields: [interventionId], references: [id], onDelete: SetNull)
+  /// Client facturé : saisi, ou lu à l'import (sinon celui de l'intervention ou du chantier)
   clientId           String?
   client             Client?       @relation(fields: [clientId], references: [id], onDelete: Restrict)
   /// Code chantier lu dans le fichier importé (CHT26-2979, SAV26…) : la facture est rattachée au chantier créé avec ce numéro
@@ -650,6 +778,7 @@ model Facture {
   demandes   DemandeMail[]
 
   @@index([chantierId])
+  @@index([interventionId])
   @@index([clientId])
   @@index([chantierCode])
   @@index([dateFacture])
@@ -878,6 +1007,9 @@ model DemandeMail {
   traiteLe       DateTime?
   /// Devis dont ce mail porte la réponse du client (accord, refus)
   resultatsDevis Devis[]           @relation("ResultatDevisMail")
+  /// Contact expéditeur (reconnu par son e-mail), donc son agence et son client
+  contactId      String?
+  contact        Contact?          @relation(fields: [contactId], references: [id], onDelete: SetNull)
   /// Personne chargée de traiter la demande (affectée depuis la liste ou le CRM)
   affecteAId     String?
   affecteA       Utilisateur?      @relation("DemandeAffecteeA", fields: [affecteAId], references: [id], onDelete: SetNull)
@@ -908,6 +1040,7 @@ model DemandeMail {
   @@index([chantierId])
   @@index([factureId])
   @@index([affecteAId])
+  @@index([contactId])
   @@map("demandes_mail")
 }
 

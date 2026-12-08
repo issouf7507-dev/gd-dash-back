@@ -3,6 +3,7 @@ import { ROLES, type Role as RoleLabel } from '@gd/shared/types'
 import { Prisma } from '../../generated/prisma/client.ts'
 import { Router } from 'express'
 import { z } from 'zod'
+import { partielSansDefauts } from '../../lib/crud.ts'
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../lib/app-error.ts'
 import { env } from '../../config/env.ts'
 import { envoyerMail } from '../../lib/envoi-mail.ts'
@@ -16,6 +17,7 @@ import { validate } from '../../middleware/validate.ts'
 import { openSession } from '../auth/session.ts'
 import { toUtilisateurDto } from './dto.ts'
 import { htmlInvitation, objetInvitation, texteInvitation } from './mail-invitation.ts'
+import { email } from '../../lib/email.ts'
 
 export const utilisateursRouter = Router()
 
@@ -36,7 +38,7 @@ const motDePasse = z.string().regex(PASSWORD_RULE, PASSWORD_RULE_MESSAGE)
 const createSchema = z.object({
   prenom: z.string().trim().min(1).max(100),
   nom: z.string().trim().max(100).default(''),
-  email: z.email().transform((e) => e.trim().toLowerCase()),
+  email: email(),
   role: z.enum(ROLES),
   actif: z.boolean().default(true),
   /** Mot de passe initial (en attendant l'invitation par email) */
@@ -51,7 +53,7 @@ function pagesAEnregistrer(pages: string[] | null | undefined, role: RoleLabel |
   if (pages === null || (role && memesPages(role, pages))) return Prisma.DbNull
   return [...new Set(pages)]
 }
-const updateSchema = createSchema.partial()
+const updateSchema = partielSansDefauts(createSchema)
 
 /** Mode d'envoi des emails d'accès */
 const modeAcces = () => env.INVITATIONS_ENVOI ?? env.ENVOI_MAIL

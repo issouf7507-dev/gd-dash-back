@@ -10,6 +10,7 @@ import { ConflictError } from '../../lib/app-error.ts'
 import { logger } from '../../lib/logger.ts'
 import { isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
+import { alignerPlanification } from '../devis/planification.ts'
 import { toDevisCreate, type DevisInput } from '../devis/schema.ts'
 import { boiteDemande } from '../../lib/labels.ts'
 import { toChantierData, type ChantierInput } from '../chantiers/routes.ts'
@@ -22,6 +23,7 @@ import { sourceGraph } from '../import-mail/sources/graph.ts'
 import type { Progression, SourceMails } from '../import-mail/sources/types.ts'
 import { boiteDe, DOSSIERS_AUTO, dossierAutoDe, estMailDeDemandeDevis, extraireDemande, numerosDevisCites, resultatDevisDans, rapprocherClientDemande, type ChampsDemande, type ReglementLu } from './extract.ts'
 import { emailDe, rattacherAuFil } from './fils.ts'
+import { contactDeExpediteur } from '../clients/contacts.ts'
 
 /** Contenu de la colonne `donnees` d'une demande. */
 export interface DonneesDemande {
@@ -101,7 +103,7 @@ export function devisPropose(d: DonneesDemande): Partial<DevisInput> {
 /** Champs de l'intervention pré-remplis à partir de la demande. Le n° d'intervention reste à saisir. */
 export function interventionProposee(d: DonneesDemande): Partial<InterventionInput> {
   const { numero: _numero, dateReception: _date, montantHT: _montant, ...commun } = devisPropose(d)
-  return { ...commun, numero: '', technicienId: null, datePassage: null }
+  return { ...commun, planification: 'À planifier', numero: '', technicienId: null, datePassage: null }
 }
 
 /** Statuts d'une demande déjà traitée : elle ne peut plus être traitée une seconde fois. */
@@ -199,7 +201,8 @@ export async function rattacherFacture(
 export async function creerDevisDepuisDemande(demandeId: string, input: DevisInput, userId: string) {
   return prisma.$transaction(async (tx) => {
     await marquerTraitee(tx, demandeId, { statut: StatutDemande.DEVIS_CREE, traiteParId: userId, traiteLe: new Date() })
-    const devis = await tx.devis.create({ data: { ...toDevisCreate(input), source: SourceDevis.MAIL } })
+    // La demande est arrivée par mail : origine « Mail client » sauf autre choix à l'écran
+    const devis = await tx.devis.create({ data: { ...toDevisCreate({ ...input, origine: input.origine ?? 'Mail client' }), source: SourceDevis.MAIL } })
     await tx.demandeMail.update({ where: { id: demandeId }, data: { devisId: devis.id } })
     return devis
   })
@@ -318,6 +321,8 @@ export async function traiterMail(brut: Buffer, ref: string): Promise<ResultatTr
         expediteur: (mail.expediteur.nom ? `${mail.expediteur.nom} <${mail.expediteur.email}>` : mail.expediteur.email).slice(0, 255),
         objet: mail.objet.slice(0, 500),
         corps: mail.corps.slice(0, 20_000),
+        // Gestionnaire connu : le mail est rattaché à son contact (donc à son agence et à son client)
+        contactId: await contactDeExpediteur(mail.expediteur.email),
         statut,
         // Les mails écartés restent ensemble dans la boîte Devis (boîte générale de contact@)
         boite: ecarte ? BoiteDemande.DEVIS : boiteDemande.key(boite),
@@ -596,6 +601,8 @@ export async function appliquerResultatDevis(id: string): Promise<string | null>
       resultatMailId: m.id,
     },
   })
+  // Le client a répondu : plus de passage à planifier
+  await alignerPlanification([devisId])
   return devis.numero
 }
 

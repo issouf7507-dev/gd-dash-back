@@ -11,6 +11,7 @@ import { ok } from '../../lib/response.ts'
 import { requireAuth } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { canWrite, charger, toFactureDto } from '../factures/routes.ts'
+import { email } from '../../lib/email.ts'
 
 export const relancesRouter = Router()
 relancesRouter.use(requireAuth)
@@ -20,7 +21,7 @@ const idParams = z.object({ id: z.string().min(1) })
 const relanceSchema = z.object({
   niveau: z.enum(NIVEAUX_RELANCE),
   destinataire: z.enum(['client', "chargé d'affaires"]),
-  email: z.email().trim().toLowerCase(),
+  email: email(),
   objet: z.string().trim().min(1).max(255),
   corps: z.string().trim().min(1).max(20_000),
 })
