@@ -7,6 +7,8 @@ import {
   type StatutADCI as StatutADCILabel,
   type StatutConducteur as StatutConducteurLabel,
   type TypeClient as TypeClientLabel,
+  type StatutClient as StatutClientLabel,
+  type FonctionContact as FonctionContactLabel,
   type Role as RoleLabel,
   type NiveauRelance as NiveauRelanceLabel,
   type Relance,
@@ -25,6 +27,8 @@ import {
   ResultatDevis,
   OrigineDevis,
   Role,
+  StatutClient,
+  FonctionContact,
   StatutADCI,
   StatutChantier,
   StatutConducteur,
@@ -138,6 +142,19 @@ export const typeClient = mapping<TypeClient, TypeClientLabel>({
   ARCHITECTE: 'Architecte',
   PARTICULIER: 'Particulier',
   ENTREPRISE: 'Entreprise',
+  BAILLEUR: 'Bailleur / Institution',
+})
+export const statutClient = mapping<StatutClient, StatutClientLabel>({
+  PROSPECT: 'Prospect',
+  CLIENT: 'Client',
+  INACTIF: 'Inactif',
+})
+export const fonctionContact = mapping<FonctionContact, FonctionContactLabel>({
+  GESTIONNAIRE: 'Gestionnaire',
+  COMPTABILITE: 'Comptabilité',
+  ASSISTANTE: 'Assistante',
+  DIRECTION: 'Direction',
+  AUTRE: 'Autre',
 })
 
 // ─── Intervenants, chantiers, factures ───────────────────────

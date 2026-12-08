@@ -118,6 +118,24 @@ enum TypeClient {
   ARCHITECTE  @map("Architecte")
   PARTICULIER @map("Particulier")
   ENTREPRISE  @map("Entreprise")
+  /// Bailleur social, mairie, administration
+  BAILLEUR    @map("Bailleur / Institution")
+}
+
+/// Relation commerciale avec le client
+enum StatutClient {
+  PROSPECT @map("Prospect")
+  CLIENT   @map("Client")
+  INACTIF  @map("Inactif")
+}
+
+/// Rôle d'un contact chez le client
+enum FonctionContact {
+  GESTIONNAIRE @map("Gestionnaire")
+  COMPTABILITE @map("Comptabilité")
+  ASSISTANTE   @map("Assistante")
+  DIRECTION    @map("Direction")
+  AUTRE        @map("Autre")
 }
 
 /// Gros chantier (marché, plusieurs semaines) ou petit chantier (quelques jours)
@@ -228,6 +246,7 @@ model Utilisateur {
 
   devisConduits           Devis[]                 @relation("DevisConducteur")
   devisCharges            Devis[]                 @relation("DevisChargeAffaires")
+  clientsCharges          Client[]                @relation("ClientChargeAffaires")
   chantiersCharges        Chantier[]              @relation("ChantierChargeAffaires")
   contratsCharges         Contrat[]               @relation("ContratChargeAffaires")
   chantiersConduits       Chantier[]              @relation("ChantierConducteur")
@@ -278,29 +297,105 @@ model JetonAuth {
 // ─────────────────────────────────────────────────────────────
 
 model Client {
-  id         String     @id @default(cuid())
-  nom        String     @unique @db.VarChar(191)
-  type       TypeClient @default(SYNDIC)
-  email      String?    @db.VarChar(191)
-  telephone  String?    @db.VarChar(30)
+  id                  String       @id @default(cuid())
+  nom                 String       @unique @db.VarChar(191)
+  type                TypeClient   @default(SYNDIC)
+  email               String?      @db.VarChar(191)
+  telephone           String?      @db.VarChar(30)
   /// Code de la bibliothèque clients (ex. CLT00109), clé des imports Excel
-  code       String?    @unique @db.VarChar(30)
-  /// Famille d'origine (ex. « Organismes et syndicats »)
-  famille    String?    @db.VarChar(60)
-  adresse    String?    @db.VarChar(191)
-  codePostal String?    @db.VarChar(10)
-  ville      String?    @db.VarChar(100)
-  actif      Boolean    @default(true)
-  createdAt  DateTime   @default(now())
-  updatedAt  DateTime   @updatedAt
+  code                String?      @unique @db.VarChar(30)
+  /// Famille d'origine (ex. « Organismes et syndicats ») : gardée pour l'historique d'import, plus affichée (le type la remplace)
+  famille             String?      @db.VarChar(60)
+  adresse             String?      @db.VarChar(191)
+  codePostal          String?      @db.VarChar(10)
+  ville               String?      @db.VarChar(100)
+  /// Suit le statut : faux quand le client est « Inactif »
+  actif               Boolean      @default(true)
+  statut              StatutClient @default(CLIENT)
+  /// Groupe dont le client est une agence (ex. FONCIA AGENCE DAMREMONT → FONCIA)
+  groupeId            String?
+  groupe              Client?      @relation("GroupeClient", fields: [groupeId], references: [id], onDelete: SetNull)
+  membres             Client[]     @relation("GroupeClient")
+  siret               String?      @db.VarChar(20)
+  delaiPaiementJours  Int          @default(45)
+  emailFacturation    String?      @db.VarChar(191)
+  /// Domaine des adresses e-mail du client (ex. foncia.com) : reconnaît ses gestionnaires dans les mails reçus
+  domaineEmail        String?      @db.VarChar(100)
+  remisePct           Decimal?     @db.Decimal(5, 2)
+  chargeAffairesId    String?
+  chargeAffaires      Utilisateur? @relation("ClientChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
+  notesInternes       String?      @db.Text
+  // Conditions financières (point 10 de la feuille de route)
+  plafondEncours      Decimal?     @db.Decimal(12, 2)
+  acomptePct          Decimal?     @db.Decimal(5, 2)
+  acompteSeuilHT      Decimal?     @db.Decimal(12, 2)
+  retenueGarantiePct  Decimal?     @db.Decimal(5, 2)
+  commandeObligatoire Boolean      @default(false)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
 
   devis         Devis[]
   interventions Intervention[]
   chantiers     Chantier[]
   factures      Facture[]
   contrats      Contrat[]
+  agences       Agence[]
+  contacts      Contact[]
 
+  @@index([groupeId])
+  @@index([chargeAffairesId])
+  @@index([domaineEmail])
   @@map("clients")
+}
+
+/// Agence d'un client (un syndic a plusieurs agences ; un client « simple » n'en a aucune)
+model Agence {
+  id         String    @id @default(cuid())
+  clientId   String
+  client     Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  nom        String    @db.VarChar(191)
+  adresse    String?   @db.VarChar(191)
+  codePostal String?   @db.VarChar(10)
+  ville      String?   @db.VarChar(100)
+  telephone  String?   @db.VarChar(30)
+  contacts   Contact[]
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@unique([clientId, nom])
+  @@map("agences")
+}
+
+/// Personne chez le client (gestionnaire, comptable…), rattachée ou non à une agence
+model Contact {
+  id           String          @id @default(cuid())
+  clientId     String
+  client       Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  agenceId     String?
+  agence       Agence?         @relation(fields: [agenceId], references: [id], onDelete: SetNull)
+  nom          String          @db.VarChar(191)
+  fonction     FonctionContact @default(GESTIONNAIRE)
+  email        String?         @db.VarChar(191)
+  telDirect    String?         @db.VarChar(30)
+  telPortable  String?         @db.VarChar(30)
+  /// Interlocuteur principal de son agence (un seul par agence, ou par client sans agence)
+  principal    Boolean         @default(false)
+  /// Préférences (ex. « appeler avant 10 h », « devis en PDF »)
+  preferences  String?         @db.Text
+  actif        Boolean         @default(true)
+  /// Départ de l'agence : le contact reste pour l'historique, ses dossiers passent au remplaçant
+  aQuitteLe    DateTime?       @db.Date
+  remplacantId String?
+  remplacant   Contact?        @relation("RemplacantContact", fields: [remplacantId], references: [id], onDelete: SetNull)
+  remplace     Contact[]       @relation("RemplacantContact")
+  mails        DemandeMail[]
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@index([clientId])
+  @@index([agenceId])
+  @@index([email])
+  @@map("contacts")
 }
 
 /// Fournisseurs, sous-traitants, loueurs… (bibliothèque fournisseurs, importable depuis Excel)
@@ -912,6 +1007,9 @@ model DemandeMail {
   traiteLe       DateTime?
   /// Devis dont ce mail porte la réponse du client (accord, refus)
   resultatsDevis Devis[]           @relation("ResultatDevisMail")
+  /// Contact expéditeur (reconnu par son e-mail), donc son agence et son client
+  contactId      String?
+  contact        Contact?          @relation(fields: [contactId], references: [id], onDelete: SetNull)
   /// Personne chargée de traiter la demande (affectée depuis la liste ou le CRM)
   affecteAId     String?
   affecteA       Utilisateur?      @relation("DemandeAffecteeA", fields: [affecteAId], references: [id], onDelete: SetNull)
@@ -942,6 +1040,7 @@ model DemandeMail {
   @@index([chantierId])
   @@index([factureId])
   @@index([affecteAId])
+  @@index([contactId])
   @@map("demandes_mail")
 }
 

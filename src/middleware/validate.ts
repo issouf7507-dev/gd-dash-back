@@ -27,6 +27,16 @@ const LIBELLES: Record<string, string> = {
   resultatLe: 'Date de réponse',
   objet: 'Objet',
   corps: 'Texte',
+  siret: 'SIRET',
+  domaineEmail: 'Domaine e-mail',
+  emailFacturation: 'E-mail de facturation',
+  delaiPaiementJours: 'Délai de paiement',
+  remisePct: 'Remise',
+  groupeId: 'Groupe',
+  agenceId: 'Agence',
+  telDirect: 'Téléphone direct',
+  telPortable: 'Portable',
+  remplacantId: 'Remplaçant',
 }
 
 /**

@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { authRouter } from './modules/auth/routes.ts'
 import { chantiersRouter, observationsRouter } from './modules/chantiers/routes.ts'
 import { clientsRouter } from './modules/clients/routes.ts'
+import { clientContactsRouter, clientsGroupesRouter, contactsRouter } from './modules/clients/contacts.ts'
 import { fournisseursRouter } from './modules/fournisseurs/routes.ts'
 import { gestionRouter } from './modules/gestion/routes.ts'
 import { demandesDevisRouter } from './modules/demandes-mail/routes.ts'
@@ -30,7 +31,8 @@ apiRouter.use(['/interventions', '/chantiers', '/demandes-devis', '/clients', '/
 apiRouter.use('/agenda', agendaRouter)
 apiRouter.use('/auth', authRouter)
 apiRouter.use('/utilisateurs', utilisateursRouter)
-apiRouter.use('/clients', clientsRouter)
+apiRouter.use('/clients', clientsGroupesRouter, clientContactsRouter, clientsRouter)
+apiRouter.use('/contacts', contactsRouter)
 apiRouter.use('/fournisseurs', fournisseursRouter)
 apiRouter.use('/gestion', gestionRouter)
 apiRouter.use('/devis', devisRouter)

@@ -23,6 +23,7 @@ import { sourceGraph } from '../import-mail/sources/graph.ts'
 import type { Progression, SourceMails } from '../import-mail/sources/types.ts'
 import { boiteDe, DOSSIERS_AUTO, dossierAutoDe, estMailDeDemandeDevis, extraireDemande, numerosDevisCites, resultatDevisDans, rapprocherClientDemande, type ChampsDemande, type ReglementLu } from './extract.ts'
 import { emailDe, rattacherAuFil } from './fils.ts'
+import { contactDeExpediteur } from '../clients/contacts.ts'
 
 /** Contenu de la colonne `donnees` d'une demande. */
 export interface DonneesDemande {
@@ -320,6 +321,8 @@ export async function traiterMail(brut: Buffer, ref: string): Promise<ResultatTr
         expediteur: (mail.expediteur.nom ? `${mail.expediteur.nom} <${mail.expediteur.email}>` : mail.expediteur.email).slice(0, 255),
         objet: mail.objet.slice(0, 500),
         corps: mail.corps.slice(0, 20_000),
+        // Gestionnaire connu : le mail est rattaché à son contact (donc à son agence et à son client)
+        contactId: await contactDeExpediteur(mail.expediteur.email),
         statut,
         // Les mails écartés restent ensemble dans la boîte Devis (boîte générale de contact@)
         boite: ecarte ? BoiteDemande.DEVIS : boiteDemande.key(boite),
