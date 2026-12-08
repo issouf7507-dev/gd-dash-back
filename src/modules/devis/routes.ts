@@ -1,7 +1,8 @@
 import express, { Router } from 'express'
+import { notifier } from '../notifications/routes.ts'
 import { z } from 'zod'
 import { partielSansDefauts } from '../../lib/crud.ts'
-import { Prisma, StatutADCI, TypeSuiviDevis } from '../../generated/prisma/client.ts'
+import { Planification, Prisma, ResultatDevis, StatutADCI, TypeSuiviDevis } from '../../generated/prisma/client.ts'
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { envoiParServeur, envoyerMail } from '../../lib/envoi-mail.ts'
 import { resultatDevis, Role, statutADCI } from '../../lib/labels.ts'
@@ -14,10 +15,12 @@ import { validate } from '../../middleware/validate.ts'
 import { AVEC_SUIVI, toDevisDto } from './dto.ts'
 import { devisSchema, toDate, toDevisCreate, toDevisData, type DevisInput } from './schema.ts'
 import { avance, lireDevis } from './import.ts'
+import { alignerPlanification, doitEtreSansObjet } from './planification.ts'
 import { CLIENT_A_COMPLETER, cle as cleImport, trouverPersonne } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { parPaquets } from '../../lib/import-referentiel.ts'
 import { categorie as categorieLabel } from '../../lib/labels.ts'
+import { email } from '../../lib/email.ts'
 
 export const devisRouter = Router()
 devisRouter.use(requireAuth)
@@ -78,7 +81,7 @@ function mapError(err: unknown): never {
   if (isUniqueViolation(err)) throw new ConflictError('Ce numéro de devis existe déjà')
   // Client ou conducteur inexistant (connect sur un id inconnu)
   if (err instanceof Prisma.PrismaClientKnownRequestError && (err.code === 'P2025' || err.code === 'P2003')) {
-    throw new ValidationError({ body: { fieldErrors: { clientId: ['Client ou conducteur introuvable'] } } })
+    throw new ValidationError({ body: { fieldErrors: { clientId: ['Client, responsable ou intervention introuvable'] } } }, 'Client, responsable ou intervention introuvable')
   }
   throw err
 }
@@ -172,6 +175,8 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
       prisma.devis.createMany({ data: paquet.map(({ ligne: _l, nomClient: n, ...d }) => ({ ...d, clientId: clientParCle.get(cleImport(n))!.id })), skipDuplicates: true }),
     )
     await parPaquets(misesAJour, 100, (paquet) => prisma.$transaction(paquet.map((m) => prisma.devis.update({ where: { id: m.id }, data: m.data }))))
+    // Devis créés ou avancés par l'import : plus « À planifier » s'ils sont déjà traités
+    await alignerPlanification()
     await parPaquets([...liens], 100, (paquet) => prisma.$transaction(paquet.map(([id, devisNumeros]) => prisma.chantier.update({ where: { id }, data: { devisNumeros } }))))
   }
 
@@ -219,16 +224,25 @@ devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, re
   if (statut === StatutADCI.VALIDE && !estValidateur(res.locals.user!.role)) throw new ForbiddenError('Seules la Direction et l’Admin peuvent valider un devis')
   if (statut === StatutADCI.ENVOYE && !estValidateur(res.locals.user!.role))
     throw new ConflictError('Le devis doit être validé par la Direction avant d’être envoyé au client')
-  const data = toDevisCreate(input)
+  // Devis demandé depuis une intervention : origine « Suite à intervention » si elle n'est pas donnée
+  const data = toDevisCreate(input.interventionOrigineId && !input.origine ? { ...input, origine: 'Suite à intervention' } : input)
   if (statut === StatutADCI.ENVOYE) data.envoyeLe = toDate(input.envoyeLe) ?? aujourdhui()
+  const etat = {
+    planification: data.planification ?? Planification.A_PLANIFIER,
+    datePassage: (data.datePassage as Date | null | undefined) ?? null,
+    statutADCI: data.statutADCI ?? StatutADCI.NON_TRAITE,
+    resultat: data.resultat ?? ResultatDevis.EN_ATTENTE,
+  }
+  if (doitEtreSansObjet(etat)) data.planification = Planification.SANS_OBJET
   const d = await prisma.devis.create({ data, include: AVEC_SUIVI }).catch(mapError)
+  await prevenirChargeAffaires(d, res.locals.user!)
   ok(res, toDevisDto(d), { status: 201 })
 })
 
 // PATCH partiel : seuls les champs envoyés changent (aucune valeur par défaut appliquée)
 devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSansDefauts(devisSchema) }), async (_req, res) => {
   const id = res.locals.params.id as string
-  const actuel = await prisma.devis.findUnique({ where: { id }, select: { resultat: true, statutADCI: true, envoyeLe: true } })
+  const actuel = await prisma.devis.findUnique({ where: { id }, select: { resultat: true, statutADCI: true, envoyeLe: true, chargeAffairesId: true } })
   if (!actuel) throw new NotFoundError('Devis introuvable')
   const body = { ...(res.locals.body as Partial<DevisInput>) }
   const statut = body.statutADCI === undefined ? {} : await transition(actuel, statutADCI.key(body.statutADCI), res.locals.user!, { envoyeLe: toDate(body.envoyeLe) ?? undefined })
@@ -242,9 +256,25 @@ devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSa
     if (body.resultatLe === null) delete body.resultatLe
     delete body.motifRefus
   }
-  const d = await prisma.devis.update({ where: { id }, data: { ...toDevisData(body), ...statut }, include: AVEC_SUIVI }).catch(mapError)
+  let d = await prisma.devis.update({ where: { id }, data: { ...toDevisData(body), ...statut }, include: AVEC_SUIVI }).catch(mapError)
+  if (doitEtreSansObjet(d)) d = await prisma.devis.update({ where: { id }, data: { planification: Planification.SANS_OBJET }, include: AVEC_SUIVI })
+  if (d.chargeAffairesId !== actuel.chargeAffairesId) await prevenirChargeAffaires(d, res.locals.user!)
   ok(res, toDevisDto(d))
 })
+
+/** Prévient le chargé d'affaires qu'un devis lui est confié (sauf s'il se l'est confié lui-même). */
+async function prevenirChargeAffaires(d: { id: string; numero: string; chargeAffairesId: string | null; interventionOrigineId: string | null }, par: { id: string; prenom: string; nom: string }) {
+  if (!d.chargeAffairesId || d.chargeAffairesId === par.id) return
+  const interv = d.interventionOrigineId ? await prisma.intervention.findUnique({ where: { id: d.interventionOrigineId }, select: { numero: true } }) : null
+  await notifier({
+    utilisateurId: d.chargeAffairesId,
+    type: 'devis-confie',
+    titre: `Devis ${d.numero} à suivre`,
+    texte: interv ? `Devis demandé à la suite de l’intervention ${interv.numero}` : 'Ce devis vous est confié',
+    lien: `/devis/${d.id}`,
+    par: `${par.prenom} ${par.nom}`.trim(),
+  })
+}
 
 // ─── Circuit de validation interne, envoi au client, relances ───
 
@@ -285,12 +315,13 @@ devisRouter.post('/:id/etape', canWrite, validate({ params: idParams, body: etap
     if (action === 'envoyer' && d.statutADCI === StatutADCI.ENVOYE) throw new ConflictError('Ce devis est déjà envoyé')
     data = await transition(d, ETAPES[action], user, { commentaire, envoyeLe: date ? new Date(`${date}T00:00:00Z`) : undefined })
   }
-  const maj = await prisma.devis.update({ where: { id }, data, include: AVEC_SUIVI })
+  let maj = await prisma.devis.update({ where: { id }, data, include: AVEC_SUIVI })
+  if (doitEtreSansObjet(maj)) maj = await prisma.devis.update({ where: { id }, data: { planification: Planification.SANS_OBJET }, include: AVEC_SUIVI })
   ok(res, toDevisDto(maj))
 })
 
 const relanceSchema = z.object({
-  email: z.email().trim().toLowerCase(),
+  email: email(),
   objet: z.string().trim().min(1).max(255),
   corps: z.string().trim().min(1).max(20_000),
 })

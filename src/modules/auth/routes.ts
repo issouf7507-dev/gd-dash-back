@@ -13,11 +13,12 @@ import { requireAuth } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { toUtilisateurDto } from '../utilisateurs/dto.ts'
 import { closeSession, openSession } from './session.ts'
+import { email } from '../../lib/email.ts'
 
 export const authRouter = Router()
 
 const loginSchema = z.object({
-  email: z.email().transform((e) => e.trim().toLowerCase()),
+  email: email(),
   password: z.string().min(1).max(128),
 })
 
@@ -73,7 +74,7 @@ authRouter.post('/premiere-connexion', requireAuth, validate({ body: premiereCon
 
 // ─── Mot de passe oublié, invitation ─────────────────────────
 
-const oubliSchema = z.object({ email: z.email().transform((e) => e.trim().toLowerCase()) })
+const oubliSchema = z.object({ email: email() })
 
 // La page de connexion n'affiche le lien « Mot de passe oublié ? » que si le serveur envoie les emails
 authRouter.get('/mot-de-passe-oublie', (_req, res) => {

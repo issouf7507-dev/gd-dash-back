@@ -2,7 +2,7 @@ import { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
 import { partielSansDefauts } from '../../lib/crud.ts'
-import { BoiteDemande, StatutDemande, type CategorieDemande, type DemandeMail, type MailEnvoye, type Prisma, type Utilisateur } from '../../generated/prisma/client.ts'
+import { BoiteDemande, OrigineDevis, StatutDemande, type CategorieDemande, type DemandeMail, type MailEnvoye, type Prisma, type Utilisateur } from '../../generated/prisma/client.ts'
 import { ConflictError, ForbiddenError, NotFoundError } from '../../lib/app-error.ts'
 import { env } from '../../config/env.ts'
 import { boiteDemande, statutDemande } from '../../lib/labels.ts'
@@ -658,6 +658,8 @@ demandesDevisRouter.post('/:id/lier', validate({ params: idParams, body: z.objec
   const devis = await prisma.devis.findUnique({ where: { numero: res.locals.body.numero }, select: { id: true } })
   if (!devis) throw new NotFoundError(`Aucun devis n° ${res.locals.body.numero}`)
   await marquerTraitee(prisma, d.id, { statut: StatutDemande.DEVIS_CREE, devisId: devis.id, traiteParId: res.locals.user!.id, traiteLe: new Date() })
+  // Le devis répond à cette demande reçue par mail : son origine, si elle n'est pas encore connue
+  await prisma.devis.updateMany({ where: { id: devis.id, origine: null }, data: { origine: OrigineDevis.MAIL_CLIENT } })
   // Un mail d'accord ou de refus lié à son devis : la réponse du client y est reportée
   await appliquerResultatDevis(d.id)
   ok(res, toDemandeDto(await trouver(d.id)))

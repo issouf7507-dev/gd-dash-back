@@ -3,9 +3,12 @@
 import {
   type Categorie as CategorieLabel,
   type Planification as PlanificationLabel,
+  type OrigineDevis as OrigineDevisLabel,
   type StatutADCI as StatutADCILabel,
   type StatutConducteur as StatutConducteurLabel,
   type TypeClient as TypeClientLabel,
+  type StatutClient as StatutClientLabel,
+  type FonctionContact as FonctionContactLabel,
   type Role as RoleLabel,
   type NiveauRelance as NiveauRelanceLabel,
   type Relance,
@@ -22,7 +25,10 @@ import {
   Planification,
   RelanceDevis,
   ResultatDevis,
+  OrigineDevis,
   Role,
+  StatutClient,
+  FonctionContact,
   StatutADCI,
   StatutChantier,
   StatutConducteur,
@@ -73,6 +79,7 @@ export const planification = mapping<Planification, PlanificationLabel>({
   PLANIFIE: 'Planifié',
   EN_ATTENTE: 'En attente',
   ANNULE: 'Annulé',
+  SANS_OBJET: 'Sans objet',
 })
 export const statutADCI = mapping<StatutADCI, StatutADCILabel>({
   NON_TRAITE: 'Non traité',
@@ -87,6 +94,12 @@ export const statutADCI = mapping<StatutADCI, StatutADCILabel>({
 })
 export const statutConducteur = mapping<StatutConducteur, StatutConducteurLabel>({ A_VERIFIER: 'À vérifier', VALIDE: 'Validé' })
 export const relanceDevis = mapping<RelanceDevis, 'OUI' | 'NON' | 'RAS'>({ OUI: 'OUI', NON: 'NON', RAS: 'RAS' })
+export const origineDevis = mapping<OrigineDevis, OrigineDevisLabel>({
+  MAIL_CLIENT: 'Mail client',
+  TELEPHONE: 'Téléphone',
+  VISITE_COMMERCIALE: 'Visite commerciale',
+  SUITE_INTERVENTION: 'Suite à intervention',
+})
 export const resultatDevis = mapping<ResultatDevis, 'En attente' | 'Accepté' | 'Refusé' | 'Sans suite'>({
   EN_ATTENTE: 'En attente',
   ACCEPTE: 'Accepté',
@@ -129,6 +142,19 @@ export const typeClient = mapping<TypeClient, TypeClientLabel>({
   ARCHITECTE: 'Architecte',
   PARTICULIER: 'Particulier',
   ENTREPRISE: 'Entreprise',
+  BAILLEUR: 'Bailleur / Institution',
+})
+export const statutClient = mapping<StatutClient, StatutClientLabel>({
+  PROSPECT: 'Prospect',
+  CLIENT: 'Client',
+  INACTIF: 'Inactif',
+})
+export const fonctionContact = mapping<FonctionContact, FonctionContactLabel>({
+  GESTIONNAIRE: 'Gestionnaire',
+  COMPTABILITE: 'Comptabilité',
+  ASSISTANTE: 'Assistante',
+  DIRECTION: 'Direction',
+  AUTRE: 'Autre',
 })
 
 // ─── Intervenants, chantiers, factures ───────────────────────
