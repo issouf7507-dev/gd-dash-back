@@ -3,7 +3,7 @@ import { env } from './config/env.ts'
 import { logger } from './lib/logger.ts'
 import { prisma } from './lib/prisma.ts'
 import { regrouperAnciens } from './modules/demandes-mail/fils.ts'
-import { classerAnciens, demarrerReleve as demarrerReleveDemandes, lireResultatsDevis, marquerDemandesDevis, rangerDossiersAuto } from './modules/demandes-mail/service.ts'
+import { classerAnciens, corrigerAdressesObjet, demarrerReleve as demarrerReleveDemandes, lireResultatsDevis, marquerDemandesDevis, rangerDossiersAuto } from './modules/demandes-mail/service.ts'
 import { demarrerReleve } from './modules/import-mail/service.ts'
 import { demarrerAlertesTechniciens } from './modules/intervenants/alertes.ts'
 import { demarrerSynchroAgenda } from './modules/agenda/sync.ts'
@@ -30,6 +30,9 @@ void classerAnciens()
   // Marque les demandes de devis (rubrique « Demandes de devis ») d'après les règles actuelles
   .then(() => marquerDemandesDevis())
   .catch((err) => logger.error({ err }, 'demandes mail : marquage des demandes de devis en échec'))
+  // Adresse lue dans l'objet du mail pour les mails à traiter reçus avant cette règle
+  .then(() => corrigerAdressesObjet())
+  .catch((err) => logger.error({ err }, 'demandes mail : correction des adresses en échec'))
   // Reporte sur les devis les accords et refus des clients lus dans les mails déjà reçus
   .then(() => lireResultatsDevis())
   .catch((err) => logger.error({ err }, 'demandes mail : lecture des réponses aux devis en échec'))
