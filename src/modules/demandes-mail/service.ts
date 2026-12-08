@@ -21,7 +21,7 @@ import type { Rapprochement } from '../import-mail/match-client.ts'
 import { sourceDossier } from '../import-mail/sources/dossier.ts'
 import { sourceGraph } from '../import-mail/sources/graph.ts'
 import type { Progression, SourceMails } from '../import-mail/sources/types.ts'
-import { boiteDe, DOSSIERS_AUTO, dossierAutoDe, estMailDeDemandeDevis, extraireDemande, numerosDevisCites, resultatDevisDans, rapprocherClientDemande, type ChampsDemande, type ReglementLu } from './extract.ts'
+import { adresseCorrigee, boiteDe, DOSSIERS_AUTO, dossierAutoDe, estMailDeDemandeDevis, extraireDemande, numerosDevisCites, resultatDevisDans, rapprocherClientDemande, type ChampsDemande, type ReglementLu } from './extract.ts'
 import { emailDe, rattacherAuFil } from './fils.ts'
 import { contactDeExpediteur } from '../clients/contacts.ts'
 
@@ -524,6 +524,21 @@ export async function marquerDemandesDevis() {
     }
   }
   if (modifies) logger.info({ modifies }, 'demandes mail : demandes de devis marquées')
+}
+
+/** Mails à traiter dont l'adresse est dans l'objet (« … - 104 rue de Colombes ») mais qui ont été lus avec celle de la signature. */
+export async function corrigerAdressesObjet() {
+  const mails = await prisma.demandeMail.findMany({ where: { statut: StatutDemande.A_TRAITER }, select: { id: true, objet: true, corps: true, donnees: true } })
+  let modifies = 0
+  for (const m of mails) {
+    const donnees = (m.donnees ?? {}) as Partial<DonneesDemande>
+    if (!donnees.champs) continue
+    const adresse = adresseCorrigee(m.objet, m.corps, donnees.champs.adresse ?? null)
+    if (!adresse) continue
+    await prisma.demandeMail.update({ where: { id: m.id }, data: { donnees: { ...donnees, champs: { ...donnees.champs, adresse } } as unknown as Prisma.InputJsonValue } })
+    modifies++
+  }
+  if (modifies) logger.info({ modifies }, 'demandes mail : adresses lues dans l’objet')
 }
 
 // ─── Réponse du client au devis (accord, refus) ─────────────────

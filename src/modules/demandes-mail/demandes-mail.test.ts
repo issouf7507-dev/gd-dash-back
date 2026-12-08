@@ -13,7 +13,7 @@ import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { eml } from '../import-mail/exemples.ts'
 import { sourceDossier } from '../import-mail/sources/dossier.ts'
-import { boiteDe, dossierAutoDe, estDemandeDeDevis, estMailDeDemandeDevis, resultatDevisDans, extraireDemande, extraireReglement, rapprocherClientDemande, ressembleACv, sansHistorique } from './extract.ts'
+import { adresseCorrigee, boiteDe, dossierAutoDe, estDemandeDeDevis, estMailDeDemandeDevis, resultatDevisDans, extraireDemande, extraireReglement, rapprocherClientDemande, ressembleACv, sansHistorique } from './extract.ts'
 import { joursOuvres, limiteRetard } from './delais.ts'
 import { objetNormalise, regrouperAnciens } from './fils.ts'
 import { appliquerResultatDevis, classerAnciens, dossierStockage, rangerDossiersAuto, relever } from './service.ts'
@@ -136,6 +136,33 @@ const mailLu = (m: Partial<Parameters<typeof extraireDemande>[0]>) => ({
 })
 
 describe('extraction', () => {
+  it('adresse dans l’objet sans code postal : prise avant la signature du syndic', () => {
+    const corps = [
+      'Bonjour,',
+      'Sauf erreur de ma part, nous sommes toujours dans l’attente de votre rapport d’intervention.',
+      'Mme Norchene KARBOUL',
+      'Gestionnaire de Copropriété',
+      'Foncia SEINE OUEST',
+      '9/11 Rue du Débarcadère 92700 - Colombes',
+      '01 40 65 96 17',
+    ].join('\n')
+    const objet = 'Relance – Rapport de recherche de fuite – Mme Cejchan - 104 rue de Colombes'
+    expect(extraireDemande(mailLu({ objet, corps })).champs.adresse).toBe('104 rue de Colombes')
+    // Même rue complète dans le texte : la version avec code postal
+    const complet = extraireDemande(mailLu({ objet, corps: `${corps}\nLieu : 104 rue de Colombes 92600 Asnières-sur-Seine` }))
+    expect(complet.champs.adresse).toBe('104 rue de Colombes 92600 Asnières-sur-Seine')
+    // Rien dans l'objet : comme avant, l'adresse du texte
+    expect(extraireDemande(mailLu({ objet: 'Fuite', corps: 'Fuite au 12 avenue Foch 75016 Paris' })).champs.adresse).toBe('12 avenue Foch 75016 Paris')
+  })
+
+  it('mail déjà reçu : adresse de l’objet reprise, sauf adresse étiquetée ou déjà la bonne', () => {
+    const objet = 'Relance – Rapport de recherche de fuite – Mme Cejchan - 104 rue de Colombes'
+    expect(adresseCorrigee(objet, 'Foncia SEINE OUEST\n9/11 Rue du Débarcadère 92700 - Colombes', '11 Rue du Débarcadère 92700 - Colombes')).toBe('104 rue de Colombes')
+    expect(adresseCorrigee(objet, '', '104 rue de Colombes 92600 Asnières')).toBeNull()
+    expect(adresseCorrigee(objet, 'Adresse : 3 rue Lamarck 75018 Paris', '3 rue Lamarck 75018 Paris')).toBeNull()
+    expect(adresseCorrigee('Fuite toiture', '', null)).toBeNull()
+  })
+
   it('lit un ordre de service transféré', () => {
     const { estUneDemande, champs } = extraireDemande(
       mailLu({ objet: 'Fw: Ordre de service N° OSMIL100000001 – INFILTRATIONS', corps: ORDRE_DE_SERVICE, expediteur: { nom: 'Paul MARTIN', email: 'pmartin@gdcouverture.fr' } }),

@@ -61,6 +61,32 @@ const TELEPHONE = /(?:\+33\s?|\b0)[1-9](?:[\s.-]?\d{2}){4}\b/
 const VOIE = String.raw`(?:rue|avenue|av\.?|bd|boulevard|all[ée]e|place|impasse|chemin|quai|cours|square|villa|cit[ée]|passage|route|r[ée]sidence|sentier|faubourg|esplanade|promenade|parvis|rond[- ]point|voie)`
 /** « 203 rue du Faubourg Saint-Denis 75010 PARIS » */
 const ADRESSE = new RegExp(String.raw`\b\d{1,4}\s*(?:bis|ter)?,?\s+${VOIE}\b[^\n]*?\b\d{5}\s+[A-Za-zÀ-ÿ' -]*[A-Za-zÀ-ÿ]`, 'i')
+/** Adresse sans code postal, dans l'objet du mail : « Relance – Mme Cejchan - 104 rue de Colombes » (s'arrête à « - », « , », « ( ») */
+const ADRESSE_SANS_CP = new RegExp(String.raw`\b\d{1,4}\s*(?:bis|ter)?,?\s+${VOIE}\b[^\n,;()]*?(?=\s+[-–—|/]\s|\s*[,;(]|\s*$)`, 'i')
+/** Début d'adresse comparable (« 104 rue de colombes ») : même rue dans l'objet et dans le texte */
+const debutAdresse = (a: string) =>
+  a
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+
+/**
+ * Adresse des travaux : celle de l'objet passe avant celles du texte (souvent la signature du syndic).
+ * Si le texte donne la même rue avec son code postal, c'est cette version complète qui est prise.
+ */
+function adresseDesTravaux(objet: string, ls: string[]): string | null {
+  const duTexte = ls.map((l) => l.match(ADRESSE)?.[0]).filter((a): a is string => !!a && !ADRESSE_GD.test(a))
+  const objetComplet = objet.match(ADRESSE)?.[0]
+  if (objetComplet && !ADRESSE_GD.test(objetComplet)) return objetComplet
+  const objetCourt = objet.match(ADRESSE_SANS_CP)?.[0]?.trim()
+  if (objetCourt && !ADRESSE_GD.test(objetCourt)) {
+    const rue = debutAdresse(objetCourt)
+    return duTexte.find((a) => debutAdresse(a).startsWith(rue)) ?? objetCourt
+  }
+  return duTexte[0] ?? null
+}
 
 const REFERENCES: RegExp[] = [
   /ordre de service\s*(?:n[°o]\.?|num[ée]ro)?\s*:?\s*([A-Z0-9][A-Z0-9./-]{3,})/i,
@@ -412,6 +438,20 @@ export function extraireReglement(texte: string, dateMail: Date): ReglementLu {
   return { numeroFacture, montant: montant && montant > 0 ? montant : null, mode, date }
 }
 
+/**
+ * Mail déjà reçu, lu avant que l'adresse de l'objet soit prise en compte : la nouvelle adresse,
+ * ou null s'il n'y a rien à changer (pas d'adresse dans l'objet, adresse étiquetée dans le texte, ou déjà la bonne rue).
+ */
+export function adresseCorrigee(objet: string, corps: string, actuelle: string | null): string | null {
+  const objetAdresse = objet.match(ADRESSE)?.[0] ?? objet.match(ADRESSE_SANS_CP)?.[0]?.trim()
+  if (!objetAdresse || ADRESSE_GD.test(objetAdresse)) return null
+  const ls = lignes(corps)
+  if (adresseEtiquetee(ls)) return null
+  if (actuelle && debutAdresse(actuelle).startsWith(debutAdresse(objetAdresse.replace(/\s*\b\d{5}\b.*$/, '')))) return null
+  const nouvelle = adresseDesTravaux(objet, ls)
+  return nouvelle && nouvelle !== actuelle ? nouvelle : null
+}
+
 export function extraireDemande(mail: MailLu): ExtractionDemande {
   const corps = lignes(mail.corps)
   const pdf = lignes(mail.textePdf)
@@ -431,7 +471,7 @@ export function extraireDemande(mail: MailLu): ExtractionDemande {
 
   const gestionnaire = apres(ls, /gestionnaire|dossier suivi par|suivi par|votre interlocut(?:eur|rice)/) ?? tout.match(/repr[ée]sent[ée](?:\(e\))?\s+par\s+([^,.\n]+)/i)?.[1]?.trim() ?? null
 
-  const adresse = adresseEtiquetee(ls) ?? [mail.objet, ...ls].map((l) => l.match(ADRESSE)?.[0]).find((a) => a && !ADRESSE_GD.test(a)) ?? null
+  const adresse = adresseEtiquetee(ls) ?? adresseDesTravaux(mail.objet, ls)
 
   const acces = ls
     .filter((l) => /digicode|code d['’]acc[eè]s|code (?:porte|portail|entr[ée]e)|interphone|gardien|badge|cl[ée]s?\s+(?:chez|aupr[eè]s|[àa] r[ée]cup)/i.test(l))
