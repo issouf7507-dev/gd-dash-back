@@ -177,4 +177,20 @@ describe('/api/contrats', () => {
     expect((await adci.get('/api/contrats').expect(200)).body.data.find((x: { id: string }) => x.id === c.id).devisId).toBeNull()
     await prisma.intervention.deleteMany({ where: { contratId: c.id } })
   })
+
+  it('rattaché à un chantier : le contrat reprend son adresse (sauf adresse saisie)', async () => {
+    const base = { devisNumeros: [], clientId: ids.ifnor, categorie: Categorie.COUVERTURE, equipes: '' }
+    const a = await prisma.chantier.create({ data: { ...base, numero: 'CHT26-8801', adresse: '73 boulevard de Clichy', codePostal: '75009', ville: 'PARIS' } })
+    const b = await prisma.chantier.create({ data: { ...base, numero: 'CHT26-8802', adresse: '16 rue Daval', codePostal: '75011', ville: 'PARIS' } })
+    const c = (await adci.post('/api/contrats').send({ numero: 'CT-268801', chantierId: a.id }).expect(201)).body.data
+    expect(c.adresse).toBe('73 boulevard de Clichy, 75009 PARIS')
+    // Rattaché à un autre chantier : son adresse
+    const m = (await adci.patch(`/api/contrats/${c.id}`).send({ chantierId: b.id }).expect(200)).body.data
+    expect(m.adresse).toBe('16 rue Daval, 75011 PARIS')
+    // Adresse saisie : gardée
+    const s = (await adci.post('/api/contrats').send({ numero: 'CT-268802', chantierId: a.id, adresse: 'Bât. B, 73 bd de Clichy' }).expect(201)).body.data
+    expect(s.adresse).toBe('Bât. B, 73 bd de Clichy')
+    await prisma.contrat.deleteMany({ where: { id: { in: [c.id, s.id] } } })
+    await prisma.chantier.deleteMany({ where: { id: { in: [a.id, b.id] } } })
+  })
 })
