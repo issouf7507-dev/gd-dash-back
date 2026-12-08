@@ -103,6 +103,17 @@ const modificationSchema = partielSansDefauts(schema)
 const toData = ({ passages: _passages, ...v }: Partial<Input>) =>
   defini({ ...v, dateDemarrage: toDate(v.dateDemarrage), dateDernierPassage: toDate(v.dateDernierPassage) }) satisfies Prisma.ContratUncheckedUpdateInput
 
+/** Adresse complète d'un chantier (« 16 rue Daval, 75011 PARIS »), reprise par le contrat qui lui est rattaché */
+const adresseChantier = (c: { adresse: string; codePostal: string | null; ville: string | null }) => {
+  const suite = [c.codePostal, c.ville].filter(Boolean).join(' ')
+  return (!suite || (c.codePostal && c.adresse.includes(c.codePostal)) ? c.adresse : `${c.adresse}, ${suite}`).slice(0, 500) || null
+}
+async function adresseDuChantier(chantierId: string | null | undefined) {
+  if (!chantierId) return undefined
+  const c = await prisma.chantier.findUnique({ where: { id: chantierId }, select: { adresse: true, codePostal: true, ville: true } })
+  return c ? adresseChantier(c) : undefined
+}
+
 /** Remplace les passages prévus du contrat */
 const ecrirePassages = (db: Prisma.TransactionClient, contratId: string, passages: Input['passages']) =>
   db.contratPassage.deleteMany({ where: { contratId } }).then(() =>
@@ -128,6 +139,8 @@ async function rattacherInterventions(contrats: { id: string; numero: string }[]
 
 contratsRouter.post('/', canWrite, validate({ body: schema }), async (_req, res) => {
   const v = res.locals.body as Input
+  // Rattaché à un chantier : l'adresse du chantier, sauf adresse saisie
+  if (v.chantierId && !v.adresse) v.adresse = (await adresseDuChantier(v.chantierId)) ?? null
   const c = await prisma
     .$transaction(async (db) => {
       const c = await db.contrat.create({ data: toData(v) as Prisma.ContratUncheckedCreateInput })
@@ -141,8 +154,10 @@ contratsRouter.post('/', canWrite, validate({ body: schema }), async (_req, res)
 
 contratsRouter.patch('/:id', canWrite, validate({ params: idParams, body: modificationSchema }), async (_req, res) => {
   const id = res.locals.params.id as string
-  await charger(id)
+  const actuel = await charger(id)
   const v = res.locals.body as Partial<Input>
+  // Rattaché à un autre chantier sans adresse envoyée : l'adresse du chantier
+  if (v.chantierId && v.chantierId !== actuel.chantierId && v.adresse === undefined) v.adresse = (await adresseDuChantier(v.chantierId)) ?? actuel.adresse
   await prisma
     .$transaction(async (db) => {
       await db.contrat.update({ where: { id }, data: toData(v) })
@@ -169,12 +184,13 @@ contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
   const { lignes, erreurs } = lireContrats(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
   const [existants, chantiers, clients, personnes] = await Promise.all([
     prisma.contrat.findMany(),
-    prisma.chantier.findMany({ select: { id: true, numero: true } }),
+    prisma.chantier.findMany({ select: { id: true, numero: true, adresse: true, codePostal: true, ville: true } }),
     prisma.client.findMany({ select: { id: true, nom: true } }),
     prisma.utilisateur.findMany({ select: { id: true, prenom: true, nom: true } }),
   ])
   const parNumero = new Map(existants.map((c) => [c.numero.toUpperCase(), c]))
   const chantierParCode = new Map(chantiers.map((c) => [c.numero.toUpperCase(), c.id]))
+  const adresseParChantier = new Map(chantiers.map((c) => [c.id, adresseChantier(c)]))
   const clientParCle = new Map(clients.map((c) => [cle(c.nom), c.id]))
 
   const nouveauxClients = new Map<string, string>()
@@ -205,7 +221,11 @@ contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
     if (plan.chargeAffairesId && plan.chargeAffairesId !== ex.chargeAffairesId) data.chargeAffairesId = plan.chargeAffairesId
     if (l.metier && l.metier !== ex.metier) data.metier = l.metier
     if (l.reference && l.reference !== ex.reference) data.reference = l.reference
-    if (!ex.chantierId && plan.chantierId) data.chantierId = plan.chantierId
+    if (!ex.chantierId && plan.chantierId) {
+      data.chantierId = plan.chantierId
+      // Rattaché au chantier par l'import : son adresse si le contrat n'en a pas
+      if (!ex.adresse && !l.adresse) data.adresse = adresseParChantier.get(plan.chantierId) ?? null
+    }
     if (!ex.chantierId && l.chantierCode && l.chantierCode !== ex.chantierCode) data.chantierCode = l.chantierCode
     const client = !ex.clientId && l.client ? l.client : null
     if (Object.keys(data).length || client) misesAJour.push({ id: ex.id, plan, data, client })
@@ -224,7 +244,7 @@ contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
         data: paquet.map(({ ligne: l, chargeAffairesId, chantierId }) => ({
           numero: l.numero,
           etat: l.etat,
-          adresse: l.adresse,
+          adresse: l.adresse ?? (chantierId && adresseParChantier.get(chantierId)) ?? null,
           dateDemarrage: l.dateDemarrage,
           clientId: clientId(l.client),
           chargeAffairesId,
