@@ -72,6 +72,8 @@ export const chantiersRouter = Router()
 chantiersRouter.use(requireAuth)
 
 const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES)
+// Import du fichier de l'ancien logiciel : l'ADCI importe aussi devis, interventions et factures
+const canImport = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES, Role.ADCI)
 // Le journal est aussi tenu par les conducteurs de travaux
 const canWriteJournal = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES, Role.CONDUCTEUR)
 const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
@@ -203,7 +205,7 @@ chantiersRouter.get('/', async (_req, res) => {
  * Import de la bibliothèque chantiers de l'ancien logiciel (.xlsx, fichier brut dans le corps).
  * ?simulation=1 : renvoie ce qui serait fait, sans rien écrire.
  */
-chantiersRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+chantiersRouter.post('/import', canImport, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
   const simulation = req.query.simulation === '1'
   const { lignes, erreurs } = lireChantiers(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
   const [existants, clients, personnes] = await Promise.all([
