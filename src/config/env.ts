@@ -88,6 +88,8 @@ const schema = z.object({
   GOOGLE_AGENDA_INTERVENTIONS: z.string().default(''),
   /** ID de l'agenda des chantiers ; vide : chantiers non synchronisés (mettre le même ID pour un agenda commun) */
   GOOGLE_AGENDA_CHANTIERS: z.string().default(''),
+  /** ID de l'agenda des visites de devis planifiées ; vide : celui des interventions */
+  GOOGLE_AGENDA_DEVIS: z.string().default(''),
   /** Intervalle (minutes) de la synchronisation de rattrapage ; chaque enregistrement la déclenche aussi tout de suite */
   AGENDA_INTERVALLE_MIN: z.coerce.number().int().min(1).max(1440).default(10),
 })

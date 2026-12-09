@@ -40,6 +40,8 @@ enum Planification {
 
 enum StatutADCI {
   NON_TRAITE            @map("Non traité")
+  /// Pris en charge, en cours de préparation
+  EN_COURS              @map("En cours")
   EN_ATTENTE_VALIDATION @map("En attente validation")
   VALIDE                @map("Validé")
   ENVOYE                @map("Envoyé")
@@ -1315,7 +1317,7 @@ model HeureTechnicien {
 /// et à retirer de l'agenda ce qui a été supprimé (ou n'a plus de date).
 model EvenementAgenda {
   id        String    @id @default(cuid())
-  /// intervention · chantier
+  /// intervention · chantier · devis
   source    String    @db.VarChar(20)
   sourceId  String    @db.VarChar(191)
   agendaId  String    @db.VarChar(255)
