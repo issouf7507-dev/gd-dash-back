@@ -1,5 +1,5 @@
-// Contenu des événements Google Agenda : une intervention (jour de passage) ou un chantier (sa plage), en journée entière ;
-// une visite de devis à l'heure de sa plage horaire (journée entière sans heure).
+// Contenu des événements Google Agenda : visite de devis, intervention ou chantier d'un jour à l'heure de sa plage horaire
+// (journée entière sans heure) ; chantier de plusieurs jours en journées entières, ses horaires dans la description.
 // Jamais de montant ni de budget : un agenda se partage facilement et Google en garde une copie.
 import { createHash } from 'node:crypto'
 
@@ -40,6 +40,24 @@ const adresse = (x: { adresse: string; codePostal: string | null; ville: string 
 
 const lignes = (l: (string | null | false | undefined)[]) => l.filter(Boolean).join('\n')
 
+const TZ = 'Europe/Paris'
+/** « 09:30 » + 90 min → « 11:00 » (borné à 23:59) */
+const decaler = (hhmm: string, minutes: number) => {
+  const [h, m] = hhmm.split(':').map(Number)
+  const t = Math.min(23 * 60 + 59, Math.max(0, h * 60 + m + minutes))
+  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`
+}
+
+/** Début et fin d'un passage d'un jour : à l'heure de la plage (1 h par défaut s'il manque une borne), sinon journée entière */
+function moments(jourDate: Date, heureDebut: string | null, heureFin: string | null) {
+  const jour = iso(jourDate)
+  const debut = heureDebut ?? (heureFin ? decaler(heureFin, -60) : null)
+  const fin = heureFin ?? (heureDebut ? decaler(heureDebut, 60) : null)
+  if (debut && fin)
+    return { start: { dateTime: `${jour}T${debut}:00`, timeZone: TZ }, end: { dateTime: `${jour}T${fin}:00`, timeZone: TZ }, plage: `${debut} – ${fin}` as string | null }
+  return { start: { date: jour }, end: { date: lendemain(jourDate) }, plage: null as string | null }
+}
+
 export interface InterventionAgenda {
   id: string
   numero: string
@@ -47,6 +65,9 @@ export interface InterventionAgenda {
   planification: string
   validation: string
   datePassage: Date
+  /** Plage horaire (HH:MM), facultative */
+  heureDebut: string | null
+  heureFin: string | null
   adresse: string
   codePostal: string | null
   ville: string | null
@@ -61,6 +82,7 @@ export interface InterventionAgenda {
 export function evenementIntervention(i: InterventionAgenda, appUrl: string): EvenementGoogle {
   const lien = `${appUrl}/interventions/${i.id}`
   const etat = i.validation === 'Validée' ? '' : ` (${i.validation.toLowerCase()})`
+  const quand = moments(i.datePassage, i.heureDebut, i.heureFin)
   return {
     id: idEvenement('intervention', i.id),
     summary: `${i.numero} · ${i.client} · ${i.categorie}${etat}`,
@@ -72,14 +94,15 @@ export function evenementIntervention(i: InterventionAgenda, appUrl: string): Ev
       `Catégorie : ${i.categorie}`,
       `Technicien : ${i.technicien ?? 'non assigné'}`,
       i.equipe.length > 0 && `Équipe : ${i.equipe.join(', ')}`,
+      quand.plage && `Plage horaire : ${quand.plage}`,
       i.numeroDevis && `Devis : ${i.numeroDevis}`,
       `Planification : ${i.planification} · validation : ${i.validation}`,
       i.commentaires.trim() && `Commentaires : ${i.commentaires.trim()}`,
       '',
       `Fiche : ${lien}`,
     ]),
-    start: { date: iso(i.datePassage) },
-    end: { date: lendemain(i.datePassage) },
+    start: quand.start,
+    end: quand.end,
     status: 'confirmed',
     transparency: 'transparent',
     colorId: '6',
@@ -98,6 +121,9 @@ export interface ChantierAgenda {
   validation: string
   dateDebut: Date
   dateFin: Date | null
+  /** Horaires de travail (HH:MM), facultatifs */
+  heureDebut: string | null
+  heureFin: string | null
   adresse: string
   codePostal: string | null
   ville: string | null
@@ -111,6 +137,10 @@ export function evenementChantier(c: ChantierAgenda, appUrl: string): EvenementG
   const lien = `${appUrl}/chantiers/${c.id}`
   const fin = c.dateFin && c.dateFin > c.dateDebut ? c.dateFin : c.dateDebut
   const etat = c.validation === 'Validée' ? '' : ` (${c.validation.toLowerCase()})`
+  // Un seul jour : à l'heure ; plusieurs jours : journées entières (un événement à l'heure couvrirait aussi les nuits)
+  const unJour = iso(fin) === iso(c.dateDebut)
+  const quand = unJour ? moments(c.dateDebut, c.heureDebut, c.heureFin) : null
+  const horaires = c.heureDebut && c.heureFin ? `${c.heureDebut} – ${c.heureFin}` : c.heureDebut ? `dès ${c.heureDebut}` : c.heureFin ? `jusqu’à ${c.heureFin}` : null
   return {
     id: idEvenement('chantier', c.id),
     summary: `${c.numero} · ${c.client}${c.designation ? ` · ${c.designation}` : ''}${etat}`.slice(0, 250),
@@ -121,14 +151,15 @@ export function evenementChantier(c: ChantierAgenda, appUrl: string): EvenementG
       `${c.type} · ${c.categorie} · ${c.statut}`,
       `Client : ${c.client}`,
       `Chef d’équipe : ${c.chef ?? 'non désigné'}`,
+      horaires && `Horaires : ${horaires}`,
       c.equipe.length > 0 && `Équipe : ${c.equipe.join(', ')}`,
       c.devisNumeros.length > 0 && `Devis : ${c.devisNumeros.join(', ')}`,
       `Validation : ${c.validation}`,
       '',
       `Fiche : ${lien}`,
     ]),
-    start: { date: iso(c.dateDebut) },
-    end: { date: lendemain(fin) },
+    start: quand?.start ?? { date: iso(c.dateDebut) },
+    end: quand?.end ?? { date: lendemain(fin) },
     status: 'confirmed',
     transparency: 'transparent',
     colorId: c.type === 'Petit chantier' ? '7' : '10',
@@ -155,21 +186,10 @@ export interface DevisAgenda {
   chargeAffaires: string | null
 }
 
-const TZ = 'Europe/Paris'
-/** « 09:30 » + 90 min → « 11:00 » (borné à 23:59) */
-const decaler = (hhmm: string, minutes: number) => {
-  const [h, m] = hhmm.split(':').map(Number)
-  const t = Math.min(23 * 60 + 59, Math.max(0, h * 60 + m + minutes))
-  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`
-}
-
 /** Visite de devis : à l'heure de la plage (1 h par défaut s'il manque une borne), sinon journée entière */
 export function evenementDevis(d: DevisAgenda, appUrl: string): EvenementGoogle {
   const lien = `${appUrl}/devis/${d.id}`
-  const jour = iso(d.datePassage)
-  const debut = d.heureDebut ?? (d.heureFin ? decaler(d.heureFin, -60) : null)
-  const fin = d.heureFin ?? (d.heureDebut ? decaler(d.heureDebut, 60) : null)
-  const plage = debut && fin ? { start: { dateTime: `${jour}T${debut}:00`, timeZone: TZ }, end: { dateTime: `${jour}T${fin}:00`, timeZone: TZ } } : null
+  const quand = moments(d.datePassage, d.heureDebut, d.heureFin)
   return {
     id: idEvenement('devis', d.id),
     summary: `Visite devis ${d.numero} · ${d.client} · ${d.categorie}`.slice(0, 250),
@@ -181,13 +201,13 @@ export function evenementDevis(d: DevisAgenda, appUrl: string): EvenementGoogle 
       `Catégorie : ${d.categorie}`,
       `Conducteur : ${d.conducteur ?? 'non assigné'}`,
       `Chargé d’affaires : ${d.chargeAffaires ?? 'non assigné'}`,
-      plage ? `Plage horaire : ${debut} – ${fin}` : 'Plage horaire : non précisée',
+      `Plage horaire : ${quand.plage ?? 'non précisée'}`,
       `Planification : ${d.planification}`,
       '',
       `Fiche : ${lien}`,
     ]),
-    start: plage?.start ?? { date: jour },
-    end: plage?.end ?? { date: lendemain(d.datePassage) },
+    start: quand.start,
+    end: quand.end,
     status: 'confirmed',
     transparency: 'transparent',
     colorId: '9',

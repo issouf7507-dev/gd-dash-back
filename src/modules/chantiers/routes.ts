@@ -17,6 +17,7 @@ import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { dossierPhotos, ecrirePhoto, effacerPhotos, PHOTOS_MAX_PAR_OBSERVATION, TAILLE_MAX_PHOTO, typeImage } from './photos.ts'
 import { siteDto, siteSchema } from '../../lib/site.ts'
+import { heure, verifierPlage } from '../devis/schema.ts'
 import { parPaquets } from '../../lib/import-referentiel.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { avecEquipe, changeValidation, demanderValidation, devisValide, informerDecision, VALIDEURS, validationCreation, valideChantier, verifierValideur, type ChantierAvecEquipe } from './validation.ts'
@@ -40,6 +41,8 @@ export const toChantierDto = (c: ChantierAvecEquipe) => ({
   conducteurId: c.conducteurId,
   dateDebut: isoDate(c.dateDebut),
   dateFin: isoDate(c.dateFin),
+  heureDebut: c.heureDebut,
+  heureFin: c.heureFin,
   montantMarcheHT: montant(c.montantMarcheHT),
   budgetSousTraitance: montant(c.budgetSousTraitance),
   deboursePrevu: montant(c.deboursePrevu),
@@ -106,6 +109,9 @@ export const chantierSchema = z.object({
   conducteurId: z.string().min(1).nullable().default(null),
   dateDebut: date.default(null),
   dateFin: date.default(null),
+  /** Horaires de travail, facultatifs (les mêmes chaque jour) */
+  heureDebut: heure.default(null),
+  heureFin: heure.default(null),
   montantMarcheHT: euros.default(null),
   budgetSousTraitance: euros.default(null),
   deboursePrevu: euros.default(null),
@@ -168,6 +174,8 @@ export const toChantierData = (v: Partial<Input>, creation = false) => {
     statut: v.statut && statutChantier.key(v.statut),
     dateDebut: toDate(v.dateDebut),
     dateFin: toDate(v.dateFin),
+    // Sans date de début, pas d'horaires
+    ...(v.dateDebut === null && { heureDebut: null, heureFin: null }),
     equipe: equipe && (creation ? { connect: equipe } : { set: equipe }),
   }) satisfies Prisma.ChantierUncheckedUpdateInput
 }
@@ -340,6 +348,7 @@ chantiersRouter.post('/supprimer', canDelete, validate({ body: idsSchema }), asy
 chantiersRouter.post('/', canWrite, validate({ body: creationSchema }), async (_req, res) => {
   const user = res.locals.user!
   const { devisId, factureIds, contratIds, ...v } = res.locals.body as Input & { devisId: string | null; factureIds: string[]; contratIds: string[] }
+  verifierPlage(v)
   if (devisId) {
     const numero = await devisValide(devisId)
     if (!v.devisNumeros.includes(numero)) v.devisNumeros = [numero, ...v.devisNumeros]
@@ -363,6 +372,7 @@ chantiersRouter.patch('/:id', canWrite, validate({ params: idParams, body: modif
   const debut = v.dateDebut !== undefined ? v.dateDebut : isoDate(avant.dateDebut)
   const fin = v.dateFin !== undefined ? v.dateFin : isoDate(avant.dateFin)
   if (debut && fin && fin < debut) throw new ValidationError({ body: { fieldErrors: { dateFin: ['La date de fin précède la date de début'] } } })
+  verifierPlage({ heureDebut: v.heureDebut === undefined ? avant.heureDebut : v.heureDebut, heureFin: v.heureFin === undefined ? avant.heureFin : v.heureFin })
   await verifierValideur(v.valideurDemandeId)
   lierAuBudget(v, avant.budget)
   // Équipe, heures, budget ou plage changés par quelqu'un d'autre que la Direction ou l'Admin : à valider de nouveau

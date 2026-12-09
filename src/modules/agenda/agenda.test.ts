@@ -3,7 +3,7 @@ import { createVerify, generateKeyPairSync } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { lireCompteService, jetonGoogle } from '../../lib/google.ts'
 import { prisma } from '../../lib/prisma.ts'
-import { evenementIntervention, idEvenement } from './evenements.ts'
+import { evenementChantier, evenementIntervention, idEvenement } from './evenements.ts'
 import { synchroniser, type ConfigAgenda } from './sync.ts'
 
 if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests doivent tourner sur la base gd_test')
@@ -105,6 +105,8 @@ describe('contenu des événements', () => {
         planification: 'Planifié',
         validation: 'À valider',
         datePassage: new Date('2026-12-31T00:00:00Z'),
+        heureDebut: null,
+        heureFin: null,
         adresse: '12 rue de la Paix',
         codePostal: '75002',
         ville: 'Paris',
@@ -125,6 +127,61 @@ describe('contenu des événements', () => {
     })
     expect(e.description).toContain('Technicien : Hamady')
     expect(e.description).toContain('https://gd.exemple.fr/interventions/x1')
+  })
+
+  const base = {
+    id: 'x2',
+    numero: 'INT26-0043',
+    categorie: 'Couverture',
+    planification: 'Planifié',
+    validation: 'Validée',
+    datePassage: new Date('2026-12-15T00:00:00Z'),
+    heureDebut: '09:30' as string | null,
+    heureFin: '11:00' as string | null,
+    adresse: '59 bd Pereire',
+    codePostal: '75017',
+    ville: 'Paris',
+    descriptif: '',
+    commentaires: '',
+    numeroDevis: null,
+    client: 'ATRIUM',
+    technicien: null,
+    equipe: [],
+  }
+
+  it('intervention avec plage horaire : à l’heure (heure de Paris), 1 h par défaut s’il manque la fin', () => {
+    const e = evenementIntervention(base, 'https://gd.exemple.fr')
+    expect(e.start).toEqual({ dateTime: '2026-12-15T09:30:00', timeZone: 'Europe/Paris' })
+    expect(e.end).toEqual({ dateTime: '2026-12-15T11:00:00', timeZone: 'Europe/Paris' })
+    expect(e.description).toContain('Plage horaire : 09:30 – 11:00')
+    expect(evenementIntervention({ ...base, heureFin: null }, 'https://gd.exemple.fr').end).toEqual({ dateTime: '2026-12-15T10:30:00', timeZone: 'Europe/Paris' })
+  })
+
+  it('chantier : à l’heure sur un jour, en journées entières sur plusieurs jours (horaires dans la description)', () => {
+    const chantier = {
+      id: 'c1',
+      numero: 'CHT26-2929',
+      type: 'Petit chantier',
+      designation: null,
+      categorie: 'Couverture',
+      statut: 'À venir',
+      validation: 'Validée',
+      dateDebut: new Date('2026-12-15T00:00:00Z'),
+      dateFin: null as Date | null,
+      heureDebut: '08:00',
+      heureFin: '17:30',
+      adresse: '16 bd de Magenta',
+      codePostal: '75010',
+      ville: 'Paris',
+      devisNumeros: [],
+      client: 'ATRIUM',
+      chef: null,
+      equipe: [],
+    }
+    expect(evenementChantier(chantier, 'https://gd.exemple.fr').start).toEqual({ dateTime: '2026-12-15T08:00:00', timeZone: 'Europe/Paris' })
+    const long = evenementChantier({ ...chantier, dateFin: new Date('2026-12-18T00:00:00Z') }, 'https://gd.exemple.fr')
+    expect(long).toMatchObject({ start: { date: '2026-12-15' }, end: { date: '2026-12-19' } })
+    expect(long.description).toContain('Horaires : 08:00 – 17:30')
   })
 })
 

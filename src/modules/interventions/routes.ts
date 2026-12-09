@@ -20,6 +20,7 @@ import { parPaquets } from '../../lib/import-referentiel.ts'
 import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { StatutADCI } from '../../generated/prisma/client.ts'
+import { heure, verifierPlage } from '../devis/schema.ts'
 import { corpsPiece, dossierPieces, ecrirePiece, effacerPieces, lireNom, PIECES_MAX_PAR_INTERVENTION, TYPES_AFFICHABLES } from './pieces.ts'
 
 /** L'équipe (autres techniciens) et les pièces jointes sont chargées avec l'intervention */
@@ -42,6 +43,8 @@ export const toInterventionDto = (i: AvecEquipe) => ({
   heuresPrevues: nombre(i.heuresPrevues),
   budgetAlloue: nombre(i.budgetAlloue),
   datePassage: isoDate(i.datePassage),
+  heureDebut: i.heureDebut,
+  heureFin: i.heureFin,
   statutADCI: statutADCI.label(i.statutADCI),
   validePar: i.validePar,
   numeroFacture: i.numeroFacture,
@@ -84,6 +87,9 @@ export const interventionSchema = z.object({
   heuresPrevues: z.number().nonnegative().max(999_999).nullable().default(null),
   budgetAlloue: z.number().nonnegative().max(9_999_999_999).nullable().default(null),
   datePassage: date.default(null),
+  /** Plage horaire du passage, facultative */
+  heureDebut: heure.default(null),
+  heureFin: heure.default(null),
   statutADCI: z.enum(STATUTS_ADCI).default('Non traité'),
   validePar: texte(100).nullable().default(null),
   numeroFacture: texte(50).nullable().default(null),
@@ -128,6 +134,8 @@ export async function toInterventionData(v: Partial<Input>, creation = false) {
     categorie: v.categorie && categorie.key(v.categorie),
     statutADCI: v.statutADCI && statutADCI.key(v.statutADCI),
     datePassage: toDate(v.datePassage),
+    // Sans date de passage, pas de plage horaire
+    ...(v.datePassage === null && { heureDebut: null, heureFin: null }),
     devisId,
     devisADCI,
     equipe: equipe && (creation ? { connect: equipe } : { set: equipe }),
@@ -174,6 +182,7 @@ interventionsRouter.post('/supprimer', canDelete, validate({ body: idsSchema }),
 
 interventionsRouter.post('/', canWrite, validate({ body: interventionSchema }), async (_req, res) => {
   const user = res.locals.user!
+  verifierPlage(res.locals.body as Input)
   const data = { ...(await toInterventionData(res.locals.body as Input, true)), ...validationCreation(user) } as Prisma.InterventionUncheckedCreateInput
   const i = await prisma.intervention.create({ data, include: avecEquipe }).catch(mapInterventionError)
   if (i.validation === ValidationIntervention.A_VALIDER) await demanderValidation(i, user, false)
@@ -199,6 +208,7 @@ interventionsRouter.patch('/:id', canWrite, validate({ params: idParams, body: m
   const v = res.locals.body as Partial<Input>
   const avant = await prisma.intervention.findUnique({ where: { id }, include: avecEquipe })
   if (!avant) throw new NotFoundError('Intervention introuvable')
+  verifierPlage({ heureDebut: v.heureDebut === undefined ? avant.heureDebut : v.heureDebut, heureFin: v.heureFin === undefined ? avant.heureFin : v.heureFin })
   // Équipe, heures ou budget changés par quelqu'un d'autre que la Direction ou l'Admin : à valider de nouveau
   const aRevalider = !valideIntervention(user.role) && avant.validation !== ValidationIntervention.A_VALIDER && changeValidation(avant, v)
   const data = {

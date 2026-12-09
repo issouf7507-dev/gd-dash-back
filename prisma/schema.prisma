@@ -590,6 +590,9 @@ model Intervention {
   valideur          Utilisateur?           @relation("InterventionsValidees", fields: [valideParId], references: [id], onDelete: SetNull)
   valideLe          DateTime?
   datePassage       DateTime?              @db.Date
+  /// Plage horaire du passage (HH:MM), facultative
+  heureDebut        String?                @db.VarChar(5)
+  heureFin          String?                @db.VarChar(5)
   statutADCI        StatutADCI             @default(NON_TRAITE)
   validePar         String?                @db.VarChar(100)
   numeroFacture     String?                @db.VarChar(50)
@@ -688,6 +691,9 @@ model Chantier {
   validationDemandePar   Utilisateur?           @relation("ValidationsChantierDemandees", fields: [validationDemandeParId], references: [id], onDelete: SetNull)
   dateDebut              DateTime?              @db.Date
   dateFin                DateTime?              @db.Date
+  /// Horaires de travail sur le chantier (HH:MM), facultatifs : les mêmes chaque jour
+  heureDebut             String?                @db.VarChar(5)
+  heureFin               String?                @db.VarChar(5)
   montantMarcheHT        Decimal?               @db.Decimal(12, 2)
   budgetSousTraitance    Decimal?               @db.Decimal(12, 2)
   deboursePrevu          Decimal?               @db.Decimal(12, 2)
