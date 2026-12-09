@@ -136,7 +136,8 @@ describe('import des chantiers', () => {
     expect(c).toMatchObject({ categorie: Categorie.RAVALEMENT_PEINTURE, statut: StatutChantier.A_VENIR, conducteurId: null, montantMarcheHT: null })
     expect(c.client.nom).toBe('À COMPLÉTER')
 
-    const liste = (await charge.get('/api/chantiers').expect(200)).body.data
+    // Lu par le conducteur (tous les chantiers) : un chargé d'affaires ne voit que les siens
+    const liste = (await conducteur.get('/api/chantiers').expect(200)).body.data
     expect(liste.find((x: { numero: string }) => x.numero === 'CHT26-2995')).toMatchObject({ designation: a.designation, conducteurId: ids.hamady, categorie: 'Plomberie' })
   })
 

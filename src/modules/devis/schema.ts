@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { Prisma } from '../../generated/prisma/client.ts'
 import { siteSchema } from '../../lib/site.ts'
 import { ValidationError } from '../../lib/app-error.ts'
+import { email } from '../../lib/email.ts'
 import { categorie, origineDevis, planification, relanceDevis, resultatDevis, statutADCI, statutConducteur } from '../../lib/labels.ts'
 
 const date = z.iso.date().nullable()
@@ -39,8 +40,12 @@ export const devisSchema = z.object({
   /** Date d'envoi au client ; à défaut, la date du jour au passage à « Envoyé » */
   envoyeLe: date.optional(),
   motifRefus: texte(500).nullable().default(null),
-  /** Suivi : personnes à notifier à l'enregistrement (non stocké sur le devis) */
+  /** Suivi : utilisateurs à notifier à l'enregistrement (non stocké sur le devis) */
   notifier: z.array(z.string().min(1)).max(50).optional(),
+  /** Suivi : techniciens / sous-traitants à prévenir par mail (adresse de leur fiche) */
+  notifierIntervenants: z.array(z.string().min(1)).max(50).optional(),
+  /** Suivi : autres adresses e-mail à prévenir */
+  notifierEmails: z.array(email()).max(20).optional(),
   /** Message joint à la notification */
   messageNotification: texte(1000).nullable().optional(),
 })

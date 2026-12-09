@@ -1,3 +1,4 @@
+import { dansPerimetre } from '../../lib/perimetre.ts'
 import { CATEGORIES, STATUTS_CHANTIER, TYPES_CHANTIER } from '@gd/shared/types'
 import { POSTES_SAISIS, prevuDepuisBudget, syntheseBudget, type BudgetChantier } from '@gd/shared/budget'
 import express, { Router } from 'express'
@@ -197,7 +198,7 @@ async function supprimer(ids: string[]) {
 }
 
 chantiersRouter.get('/', async (_req, res) => {
-  const list = await prisma.chantier.findMany({ orderBy: { numero: 'desc' }, include: avecEquipe })
+  const list = await prisma.chantier.findMany({ where: dansPerimetre(res.locals.user, 'chantiers'), orderBy: { numero: 'desc' }, include: avecEquipe })
   ok(res, list.map(toChantierDto))
 })
 
@@ -424,7 +425,8 @@ export const observationsRouter = Router()
 observationsRouter.use(requireAuth)
 
 observationsRouter.get('/', async (_req, res) => {
-  const list = await prisma.observation.findMany({ orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], include: avecAuteurEtPhotos })
+  const chantiers = dansPerimetre(res.locals.user, 'chantiers')
+  const list = await prisma.observation.findMany({ where: Object.keys(chantiers).length ? { chantier: chantiers } : {}, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], include: avecAuteurEtPhotos })
   ok(res, list.map(toObservationDto))
 })
 

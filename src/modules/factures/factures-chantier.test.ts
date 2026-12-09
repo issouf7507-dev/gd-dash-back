@@ -66,14 +66,14 @@ beforeAll(async () => {
   await prisma.fournisseur.deleteMany()
   await prisma.utilisateur.deleteMany()
   const passwordHash = await hashPassword(PASSWORD)
-  await prisma.utilisateur.create({ data: { prenom: 'Charge', nom: 'TEST', email: 'charge@test.local', role: Role.CHARGE_AFFAIRES, passwordHash } })
+  const chargeId = (await prisma.utilisateur.create({ data: { prenom: 'Charge', nom: 'TEST', email: 'charge@test.local', role: Role.CHARGE_AFFAIRES, passwordHash } })).id
   await prisma.utilisateur.create({ data: { prenom: 'Cond', nom: 'TEST', email: 'cond@test.local', role: Role.CONDUCTEUR, passwordHash } })
   charge = request.agent(app)
   await charge.post('/api/auth/login').send({ email: 'charge@test.local', password: PASSWORD }).expect(200)
   conducteur = request.agent(app)
   await conducteur.post('/api/auth/login').send({ email: 'cond@test.local', password: PASSWORD }).expect(200)
   const client = await prisma.client.create({ data: { nom: 'Syndic test' } })
-  ids.chantier = (await prisma.chantier.create({ data: { numero: 'CHT-F1', devisNumeros: [], adresse: '1 rue', clientId: client.id, categorie: 'COUVERTURE', equipes: '' } })).id
+  ids.chantier = (await prisma.chantier.create({ data: { numero: 'CHT-F1', devisNumeros: [], adresse: '1 rue', clientId: client.id, categorie: 'COUVERTURE', equipes: '', chargeAffairesId: chargeId } })).id
   ids.pointP = (await prisma.fournisseur.create({ data: { nom: 'POINT P', famille: 'NEGOCE MATERIAUX' } })).id
 })
 
