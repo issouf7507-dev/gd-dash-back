@@ -1,8 +1,12 @@
-// Contenu des événements Google Agenda : une intervention (jour de passage) ou un chantier (sa plage), en journée entière.
+// Contenu des événements Google Agenda : une intervention (jour de passage) ou un chantier (sa plage), en journée entière ;
+// une visite de devis à l'heure de sa plage horaire (journée entière sans heure).
 // Jamais de montant ni de budget : un agenda se partage facilement et Google en garde une copie.
 import { createHash } from 'node:crypto'
 
-export type SourceAgenda = 'intervention' | 'chantier'
+export type SourceAgenda = 'intervention' | 'chantier' | 'devis'
+
+/** Début ou fin : journée entière (date) ou heure précise (heure de Paris) */
+export type MomentGoogle = { date: string } | { dateTime: string; timeZone: string }
 
 /** Événement tel qu'envoyé à l'API Google Agenda (ressource Events) */
 export interface EvenementGoogle {
@@ -10,8 +14,8 @@ export interface EvenementGoogle {
   summary: string
   location: string
   description: string
-  start: { date: string }
-  end: { date: string }
+  start: MomentGoogle
+  end: MomentGoogle
   status: 'confirmed'
   /** N'occupe pas l'agenda (« disponible ») : ce sont des repères, pas des réunions */
   transparency: 'transparent'
@@ -24,7 +28,8 @@ export interface EvenementGoogle {
  * Identifiant Google stable, dérivé de l'id GD : Google n'accepte que les caractères a–v et 0–9 (base32hex),
  * on prend donc l'hexadécimal de l'id, préfixé par la source. Le même enregistrement donne toujours le même événement.
  */
-export const idEvenement = (source: SourceAgenda, id: string) => `${source === 'intervention' ? 'gdi' : 'gdc'}${Buffer.from(id, 'utf8').toString('hex')}`
+const PREFIXES: Record<SourceAgenda, string> = { intervention: 'gdi', chantier: 'gdc', devis: 'gdd' }
+export const idEvenement = (source: SourceAgenda, id: string) => `${PREFIXES[source]}${Buffer.from(id, 'utf8').toString('hex')}`
 
 const iso = (d: Date) => d.toISOString().slice(0, 10)
 /** Fin d'un événement « journée entière » : le lendemain (la date de fin est exclue chez Google) */
@@ -129,6 +134,65 @@ export function evenementChantier(c: ChantierAgenda, appUrl: string): EvenementG
     colorId: c.type === 'Petit chantier' ? '7' : '10',
     source: { title: `GD Gest · ${c.numero}`, url: lien },
     extendedProperties: { private: { gd: 'chantier', gdId: c.id } },
+  }
+}
+
+export interface DevisAgenda {
+  id: string
+  numero: string
+  categorie: string
+  planification: string
+  datePassage: Date
+  /** Plage horaire (HH:MM), facultative */
+  heureDebut: string | null
+  heureFin: string | null
+  adresse: string
+  codePostal: string | null
+  ville: string | null
+  descriptif: string
+  client: string
+  conducteur: string | null
+  chargeAffaires: string | null
+}
+
+const TZ = 'Europe/Paris'
+/** « 09:30 » + 90 min → « 11:00 » (borné à 23:59) */
+const decaler = (hhmm: string, minutes: number) => {
+  const [h, m] = hhmm.split(':').map(Number)
+  const t = Math.min(23 * 60 + 59, Math.max(0, h * 60 + m + minutes))
+  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`
+}
+
+/** Visite de devis : à l'heure de la plage (1 h par défaut s'il manque une borne), sinon journée entière */
+export function evenementDevis(d: DevisAgenda, appUrl: string): EvenementGoogle {
+  const lien = `${appUrl}/devis/${d.id}`
+  const jour = iso(d.datePassage)
+  const debut = d.heureDebut ?? (d.heureFin ? decaler(d.heureFin, -60) : null)
+  const fin = d.heureFin ?? (d.heureDebut ? decaler(d.heureDebut, 60) : null)
+  const plage = debut && fin ? { start: { dateTime: `${jour}T${debut}:00`, timeZone: TZ }, end: { dateTime: `${jour}T${fin}:00`, timeZone: TZ } } : null
+  return {
+    id: idEvenement('devis', d.id),
+    summary: `Visite devis ${d.numero} · ${d.client} · ${d.categorie}`.slice(0, 250),
+    location: adresse(d),
+    description: lignes([
+      d.descriptif.trim(),
+      '',
+      `Client : ${d.client}`,
+      `Catégorie : ${d.categorie}`,
+      `Conducteur : ${d.conducteur ?? 'non assigné'}`,
+      `Chargé d’affaires : ${d.chargeAffaires ?? 'non assigné'}`,
+      plage ? `Plage horaire : ${debut} – ${fin}` : 'Plage horaire : non précisée',
+      `Planification : ${d.planification}`,
+      '',
+      `Fiche : ${lien}`,
+    ]),
+    start: plage?.start ?? { date: jour },
+    end: plage?.end ?? { date: lendemain(d.datePassage) },
+    status: 'confirmed',
+    transparency: 'transparent',
+    colorId: '9',
+    source: { title: `GD Gest · ${d.numero}`, url: lien },
+    extendedProperties: { private: { gd: 'devis', gdId: d.id } },
   }
 }
 

@@ -1,4 +1,4 @@
-// Synchronisation avec Google Agenda par comparaison : ce qui doit être dans l'agenda (interventions datées, chantiers
+// Synchronisation avec Google Agenda par comparaison : ce qui doit être dans l'agenda (interventions datées, visites de devis planifiées, chantiers
 // avec une plage, hors annulés et hors historique de plus de HORIZON_JOURS) face à ce qui y a déjà été envoyé (table evenements_agenda).
 // - nouveau ou modifié : écrit chez Google (identifiant stable, donc jamais de doublon) ;
 // - supprimé, annulé ou sans date : retiré de l'agenda ;
@@ -11,7 +11,7 @@ import { erreurGoogle, jetonGoogle, lireCompteService } from '../../lib/google.t
 import { categorie, planification, statutChantier, typeChantier, validationIntervention } from '../../lib/labels.ts'
 import { logger } from '../../lib/logger.ts'
 import { prisma } from '../../lib/prisma.ts'
-import { empreinte, evenementChantier, evenementIntervention, type EvenementGoogle, type SourceAgenda } from './evenements.ts'
+import { empreinte, evenementChantier, evenementDevis, evenementIntervention, type EvenementGoogle, type SourceAgenda } from './evenements.ts'
 
 const API = 'https://www.googleapis.com/calendar/v3'
 const SCOPE = 'https://www.googleapis.com/auth/calendar.events'
@@ -23,6 +23,8 @@ export interface ConfigAgenda {
   agendaInterventions: string
   /** Vide : chantiers non synchronisés */
   agendaChantiers: string
+  /** Visites de devis planifiées ; vide : dans l'agenda des interventions */
+  agendaDevis?: string
   appUrl: string
   /** false (AGENDA_SYNC=lecture) : on lit les rendez-vous Google, rien n'est écrit dans l'agenda */
   ecriture?: boolean
@@ -47,6 +49,7 @@ export function configDepuisEnv(): ConfigAgenda | null {
     compte: compte.client_email,
     agendaInterventions: env.GOOGLE_AGENDA_INTERVENTIONS,
     agendaChantiers: env.GOOGLE_AGENDA_CHANTIERS,
+    agendaDevis: env.GOOGLE_AGENDA_DEVIS,
     appUrl: env.APP_URL,
     ecriture: env.AGENDA_SYNC === 'google' && ecritureAutorisee(env.APP_URL),
   }
@@ -124,6 +127,35 @@ async function attendus(cfg: ConfigAgenda): Promise<Attendu[]> {
       cfg.appUrl,
     ),
   }))
+
+  // Visites de devis planifiées (date de passage), hors annulées
+  const devis = await prisma.devis.findMany({
+    where: { datePassage: { gte: depuis }, planification: { not: Planification.ANNULE }, statutADCI: { not: StatutADCI.ANNULE } },
+    include: {
+      client: { select: { nom: true } },
+      conducteur: { select: { prenom: true, nom: true } },
+      chargeAffaires: { select: { prenom: true, nom: true } },
+    },
+  })
+  const nom = (u: { prenom: string; nom: string } | null) => (u ? `${u.prenom} ${u.nom}`.trim() : null)
+  for (const d of devis)
+    liste.push({
+      source: 'devis',
+      sourceId: d.id,
+      agendaId: cfg.agendaDevis || cfg.agendaInterventions,
+      evenement: evenementDevis(
+        {
+          ...d,
+          datePassage: d.datePassage!,
+          categorie: categorie.label(d.categorie),
+          planification: planification.label(d.planification),
+          client: d.client.nom,
+          conducteur: nom(d.conducteur),
+          chargeAffaires: nom(d.chargeAffaires),
+        },
+        cfg.appUrl,
+      ),
+    })
   if (!cfg.agendaChantiers) return liste
 
   const chantiers = await prisma.chantier.findMany({
