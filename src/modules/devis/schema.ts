@@ -2,10 +2,13 @@ import { CATEGORIES, ORIGINES_DEVIS, PLANIFICATIONS_DEVIS, RELANCES_DEVIS, RESUL
 import { z } from 'zod'
 import type { Prisma } from '../../generated/prisma/client.ts'
 import { siteSchema } from '../../lib/site.ts'
+import { ValidationError } from '../../lib/app-error.ts'
 import { categorie, origineDevis, planification, relanceDevis, resultatDevis, statutADCI, statutConducteur } from '../../lib/labels.ts'
 
 const date = z.iso.date().nullable()
 const texte = (max: number) => z.string().trim().max(max)
+/** Heure « HH:MM » ; vide : aucune */
+const heure = z.preprocess((v) => (v === '' ? null : v), z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Heure invalide (HH:MM)').nullable())
 
 /** Champs d'un devis tels que le front les envoie (libellés). */
 export const devisSchema = z.object({
@@ -22,6 +25,9 @@ export const devisSchema = z.object({
   origine: z.enum(ORIGINES_DEVIS).nullable().default(null),
   interventionOrigineId: z.string().min(1).nullable().default(null),
   datePassage: date.default(null),
+  /** Plage horaire du passage, facultative */
+  heureDebut: heure.default(null),
+  heureFin: heure.default(null),
   statutConducteur: z.enum(STATUTS_CONDUCTEUR).nullable().default(null),
   statutADCI: z.enum(STATUTS_ADCI).default('Non traité'),
   validePar: texte(100).nullable().default(null),
@@ -33,8 +39,17 @@ export const devisSchema = z.object({
   /** Date d'envoi au client ; à défaut, la date du jour au passage à « Envoyé » */
   envoyeLe: date.optional(),
   motifRefus: texte(500).nullable().default(null),
+  /** Suivi : personnes à notifier à l'enregistrement (non stocké sur le devis) */
+  notifier: z.array(z.string().min(1)).max(50).optional(),
+  /** Message joint à la notification */
+  messageNotification: texte(1000).nullable().optional(),
 })
 export type DevisInput = z.infer<typeof devisSchema>
+
+/** Plage horaire cohérente : l'heure de fin après celle de début */
+export function verifierPlage(v: { heureDebut?: string | null; heureFin?: string | null }) {
+  if (v.heureDebut && v.heureFin && v.heureFin <= v.heureDebut) throw new ValidationError(null, 'L’heure de fin doit être après l’heure de début')
+}
 
 export const toDate = (d: string | null | undefined) => (d === undefined ? undefined : d === null ? null : new Date(`${d}T00:00:00Z`))
 
@@ -81,6 +96,10 @@ export function toDevisData(input: Partial<DevisInput>, creation = false) {
     ...(interventionOrigineId !== undefined && { interventionOrigine: lien(interventionOrigineId) }),
     ...(v.origine !== undefined && { origine: v.origine && origineDevis.key(v.origine) }),
     ...(v.datePassage !== undefined && { datePassage: toDate(v.datePassage) }),
+    // Sans date de passage, pas de plage horaire
+    ...(v.heureDebut !== undefined && { heureDebut: v.datePassage === null ? null : v.heureDebut }),
+    ...(v.heureFin !== undefined && { heureFin: v.datePassage === null ? null : v.heureFin }),
+    ...(v.datePassage === null && v.heureDebut === undefined && { heureDebut: null, heureFin: null }),
     ...(v.statutConducteur !== undefined && { statutConducteur: v.statutConducteur && statutConducteur.key(v.statutConducteur) }),
     ...(v.statutADCI !== undefined && { statutADCI: statutADCI.key(v.statutADCI) }),
     ...(v.validePar !== undefined && { validePar: v.validePar }),

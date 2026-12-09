@@ -37,7 +37,8 @@ const jetonLimiter = limiter()
 
 authRouter.post('/login', loginLimiter, validate({ body: loginSchema }), async (_req, res) => {
   const { email, password } = res.locals.body as z.infer<typeof loginSchema>
-  const user = await prisma.utilisateur.findUnique({ where: { email } })
+  // Connexion avec l'e-mail principal ou le second e-mail
+  const user = await prisma.utilisateur.findFirst({ where: { OR: [{ email }, { emailSecondaire: email }] } })
   const valid = await verifyPassword(user?.passwordHash, password)
   // Même message quel que soit le cas (email inconnu, mauvais mot de passe, compte désactivé)
   if (!user || !valid || !user.actif) throw new UnauthenticatedError('Email ou mot de passe incorrect')
@@ -87,11 +88,12 @@ authRouter.post('/mot-de-passe-oublie', jetonLimiter, validate({ body: oubliSche
     throw new AppError("La réinitialisation par email n'est pas disponible : demandez à un administrateur", 503, 'SERVICE_UNAVAILABLE')
   }
   const { email } = res.locals.body as z.infer<typeof oubliSchema>
-  const user = await prisma.utilisateur.findUnique({ where: { email } })
+  const user = await prisma.utilisateur.findFirst({ where: { OR: [{ email }, { emailSecondaire: email }] } })
   if (user?.actif) {
     const jeton = await creerJeton(user.id, 'REINITIALISATION')
     await envoyerMail({
-      a: user.email,
+      // Envoyé à l'adresse saisie (principale ou secondaire)
+      a: email,
       objet: 'GD — réinitialisation de votre mot de passe',
       corps: `Bonjour ${user.prenom},\n\nPour choisir un nouveau mot de passe, ouvrez ce lien (valable 1 heure) :\n${lienMotDePasse(jeton)}\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez ce message : votre mot de passe actuel reste valable.\n\nGD`,
     }).catch((err: unknown) => logger.error({ err, utilisateurId: user.id }, 'mot de passe oublié : envoi de l’email impossible'))

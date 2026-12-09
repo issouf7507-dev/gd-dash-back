@@ -231,6 +231,8 @@ model Utilisateur {
   prenom          String   @db.VarChar(100)
   nom             String   @db.VarChar(100)
   email           String   @unique @db.VarChar(191)
+  /// Second e-mail facultatif (ex. Gmail) : permet aussi de se connecter
+  emailSecondaire String?  @unique @db.VarChar(191)
   /// Null tant que l'utilisateur n'a pas défini son mot de passe (invitation)
   passwordHash    String?  @db.VarChar(255)
   role            Role
@@ -516,6 +518,9 @@ model Devis {
   interventionOrigineId String?
   interventionOrigine   Intervention?     @relation("DevisIssusIntervention", fields: [interventionOrigineId], references: [id], onDelete: SetNull)
   datePassage           DateTime?         @db.Date
+  /// Plage horaire du passage (HH:MM), facultative
+  heureDebut            String?           @db.VarChar(5)
+  heureFin              String?           @db.VarChar(5)
   statutConducteur      StatutConducteur?
   statutADCI            StatutADCI        @default(NON_TRAITE)
   validePar             String?           @db.VarChar(100)
