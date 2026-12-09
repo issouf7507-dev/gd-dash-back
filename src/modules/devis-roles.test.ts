@@ -105,6 +105,22 @@ describe('Devis : chargé d’affaires et origine', () => {
     expect(sans.body.data).toMatchObject({ datePassage: null, heureDebut: null, heureFin: null })
   })
 
+  it('Suivi : les personnes choisies sont prévenues, l’auteur compris s’il se choisit', async () => {
+    await prisma.notification.deleteMany()
+    const moi = await prisma.utilisateur.findUniqueOrThrow({ where: { email: 'ada@test.local' } })
+    const d = (await nouveau('DR26-0013', { notifier: [moi.id, ids.ca], messageNotification: 'À regarder' }).expect(201)).body.data
+    const n = await prisma.notification.findMany({ where: { type: 'devis-suivi' }, orderBy: { utilisateurId: 'asc' } })
+    expect(n.map((x) => x.utilisateurId).sort()).toEqual([moi.id, ids.ca].sort())
+    expect(n[0]).toMatchObject({ titre: 'Nouveau devis DR26-0013', texte: 'À regarder', lien: `/devis/${d.id}` })
+    await admin.patch(`/api/devis/${d.id}`).send({ notifier: [ids.ct] }).expect(200)
+    // Technicien et adresse libre : mail seulement (pas de compte), acceptés ; adresse invalide refusée
+    const tech = await prisma.intervenant.create({ data: { nom: 'TECH SUIVI', email: 'tech@suivi.test', specialites: [] } })
+    await admin.patch(`/api/devis/${d.id}`).send({ notifierIntervenants: [tech.id], notifierEmails: ['Client@Exemple.test'] }).expect(200)
+    await admin.patch(`/api/devis/${d.id}`).send({ notifierEmails: ['pas-un-mail'] }).expect(400)
+    await prisma.intervenant.delete({ where: { id: tech.id } })
+    expect(await prisma.notification.findFirst({ where: { utilisateurId: ids.ct, type: 'devis-suivi' } })).toMatchObject({ titre: 'Devis DR26-0013 mis à jour' })
+  })
+
   it('origine inconnue ou responsable inexistant : refusé', async () => {
     await nouveau('DR26-0004', { origine: 'Pigeon voyageur' }).expect(400)
     const r = await nouveau('DR26-0005', { chargeAffairesId: 'inexistant' }).expect(400)

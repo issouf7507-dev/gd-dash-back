@@ -1,4 +1,5 @@
 // Contrats d'entretien : saisis ou importés de l'ancien logiciel, rattachés à un chantier quand il existe.
+import { dansPerimetre } from '../../lib/perimetre.ts'
 import express, { Router } from 'express'
 import { z } from 'zod'
 import { Planification, type Contrat, type ContratPassage, type Prisma } from '../../generated/prisma/client.ts'
@@ -128,7 +129,7 @@ async function charger(id: string) {
 }
 
 contratsRouter.get('/', async (_req, res) => {
-  const [liste, dernieres] = await Promise.all([prisma.contrat.findMany({ orderBy: { numero: 'desc' }, include: avecPassages }), dernieresInterventions()])
+  const [liste, dernieres] = await Promise.all([prisma.contrat.findMany({ where: dansPerimetre(res.locals.user, 'contrats'), orderBy: { numero: 'desc' }, include: avecPassages }), dernieresInterventions()])
   ok(res, liste.map((c) => toContratDto(c, dernieres.get(c.id) ?? null)))
 })
 

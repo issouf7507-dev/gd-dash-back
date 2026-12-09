@@ -1,3 +1,4 @@
+import { dansPerimetre } from '../../lib/perimetre.ts'
 import { CATEGORIES, PLANIFICATIONS, STATUTS_ADCI } from '@gd/shared/types'
 import express, { Router } from 'express'
 import path from 'node:path'
@@ -158,7 +159,7 @@ export async function demanderValidation(i: { id: string; numero: string }, par:
 export const mapInterventionError = erreurEcriture('Ce numéro d’intervention existe déjà', 'clientId', 'Client ou technicien introuvable')
 
 interventionsRouter.get('/', async (_req, res) => {
-  const list = await prisma.intervention.findMany({ orderBy: [{ datePassage: 'desc' }, { numero: 'desc' }], include: avecEquipe })
+  const list = await prisma.intervention.findMany({ where: dansPerimetre(res.locals.user, 'interventions'), orderBy: [{ datePassage: 'desc' }, { numero: 'desc' }], include: avecEquipe })
   ok(res, list.map(toInterventionDto))
 })
 
