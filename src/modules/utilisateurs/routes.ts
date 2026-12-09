@@ -4,7 +4,7 @@ import { Prisma } from '../../generated/prisma/client.ts'
 import { Router } from 'express'
 import { z } from 'zod'
 import { partielSansDefauts } from '../../lib/crud.ts'
-import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../lib/app-error.ts'
+import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { env } from '../../config/env.ts'
 import { envoyerMail } from '../../lib/envoi-mail.ts'
 import { Role, roleKey, roleLabel } from '../../lib/labels.ts'
@@ -17,7 +17,7 @@ import { validate } from '../../middleware/validate.ts'
 import { openSession } from '../auth/session.ts'
 import { toUtilisateurDto } from './dto.ts'
 import { htmlInvitation, objetInvitation, texteInvitation } from './mail-invitation.ts'
-import { email } from '../../lib/email.ts'
+import { email, emailOptionnel } from '../../lib/email.ts'
 
 export const utilisateursRouter = Router()
 
@@ -26,6 +26,7 @@ utilisateursRouter.use(requireAuth)
 /** Annuaire des collaborateurs, ouvert à tout utilisateur connecté (choix d'un conducteur, d'un chargé d'affaires…). */
 utilisateursRouter.get('/annuaire', async (_req, res) => {
   const users = await prisma.utilisateur.findMany({ orderBy: [{ prenom: 'asc' }, { nom: 'asc' }] })
+  // Le second e-mail (souvent personnel) n'est pas montré dans l'annuaire : réservé à la gestion des utilisateurs
   ok(res, users.map(({ id, prenom, nom, email, role, actif }) => ({ id, prenom, nom, email, role: roleLabel(role), actif })))
 })
 
@@ -39,6 +40,8 @@ const createSchema = z.object({
   prenom: z.string().trim().min(1).max(100),
   nom: z.string().trim().max(100).default(''),
   email: email(),
+  /** Second e-mail facultatif (ex. Gmail) */
+  emailSecondaire: emailOptionnel().default(null),
   role: z.enum(ROLES),
   actif: z.boolean().default(true),
   /** Mot de passe initial (en attendant l'invitation par email) */
@@ -54,6 +57,21 @@ function pagesAEnregistrer(pages: string[] | null | undefined, role: RoleLabel |
   return [...new Set(pages)]
 }
 const updateSchema = partielSansDefauts(createSchema)
+
+/**
+ * Un e-mail ne sert qu'à un seul compte, qu'il y soit principal ou secondaire
+ * (l'index unique de chaque colonne ne voit pas l'autre colonne).
+ */
+async function verifierEmails(id: string | null, emails: (string | null | undefined)[]) {
+  const liste = emails.filter((e): e is string => !!e)
+  if (new Set(liste).size < liste.length) throw new ValidationError(null, 'Les deux adresses e-mail doivent être différentes')
+  if (!liste.length) return
+  const pris = await prisma.utilisateur.findFirst({
+    where: { OR: [{ email: { in: liste } }, { emailSecondaire: { in: liste } }], ...(id && { NOT: { id } }) },
+    select: { id: true },
+  })
+  if (pris) throw new ConflictError('Un utilisateur existe déjà avec cet email')
+}
 
 /** Mode d'envoi des emails d'accès */
 const modeAcces = () => env.INVITATIONS_ENVOI ?? env.ENVOI_MAIL
@@ -93,6 +111,7 @@ utilisateursRouter.get('/:id', validate({ params: idParams }), async (_req, res)
 
 utilisateursRouter.post('/', validate({ body: createSchema }), async (_req, res) => {
   const { motDePasse: mdp, role, pages, ...data } = res.locals.body as z.infer<typeof createSchema>
+  await verifierEmails(null, [data.email, data.emailSecondaire])
   try {
     const user = await prisma.utilisateur.create({
       data: { ...data, role: roleKey(role), pages: pagesAEnregistrer(pages, role), passwordHash: mdp ? await hashPassword(mdp) : null, choixMotDePasse: !!mdp },
@@ -124,7 +143,11 @@ utilisateursRouter.patch('/:id', validate({ params: idParams, body: updateSchema
   if (id === me.id && (data.actif === false || (role && roleKey(role) !== Role.ADMIN))) {
     throw new ForbiddenError('Vous ne pouvez pas désactiver votre propre compte ni retirer votre rôle Admin')
   }
-  if (!(await prisma.utilisateur.findUnique({ where: { id }, select: { id: true } }))) throw new NotFoundError('Utilisateur introuvable')
+  const avant = await prisma.utilisateur.findUnique({ where: { id }, select: { email: true, emailSecondaire: true } })
+  if (!avant) throw new NotFoundError('Utilisateur introuvable')
+  if (data.email !== undefined || data.emailSecondaire !== undefined) {
+    await verifierEmails(id, [data.email ?? avant.email, data.emailSecondaire === undefined ? avant.emailSecondaire : data.emailSecondaire])
+  }
 
   try {
     const user = await prisma.utilisateur.update({

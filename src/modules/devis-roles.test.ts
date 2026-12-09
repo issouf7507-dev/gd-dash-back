@@ -32,6 +32,7 @@ beforeAll(async () => {
   const hash = await hashPassword(PASSWORD)
   await prisma.utilisateur.create({ data: { prenom: 'Ada', nom: 'ADMIN', email: 'ada@test.local', role: Role.ADMIN, passwordHash: hash } })
   ids.ca = (await prisma.utilisateur.create({ data: { prenom: 'Kassa', nom: 'GANDEGA', email: 'kg@test.local', role: Role.CHARGE_AFFAIRES, passwordHash: hash } })).id
+  ids.ct = (await prisma.utilisateur.create({ data: { prenom: 'Coco', nom: 'CONDUC', email: 'ct@test.local', role: Role.CONDUCTEUR, passwordHash: hash } })).id
   admin = request.agent(app)
   await admin.post('/api/auth/login').send({ email: 'ada@test.local', password: PASSWORD }).expect(200)
   ids.client = (await prisma.client.create({ data: { nom: 'CENTURY 21', type: TypeClient.SYNDIC } })).id
@@ -74,11 +75,34 @@ describe('Devis : chargé d’affaires et origine', () => {
     const d = (await nouveau('DR26-0007', { interventionOrigineId: ids.intervention, chargeAffairesId: ids.ca }).expect(201)).body.data
     const n = await prisma.notification.findMany({ where: { utilisateurId: ids.ca } })
     expect(n).toHaveLength(1)
-    expect(n[0]).toMatchObject({ type: 'devis-confie', titre: 'Devis DR26-0007 à suivre', lien: `/devis/${d.id}` })
+    expect(n[0]).toMatchObject({ type: 'devis-confie', titre: 'Devis DR26-0007 : vous êtes chargé d’affaires', lien: `/devis/${d.id}` })
     expect(n[0]!.texte).toContain('INT26-R01')
     // Un PATCH qui ne change pas le chargé d'affaires ne renvoie rien
     await admin.patch(`/api/devis/${d.id}`).send({ commentaires: 'vu' }).expect(200)
     expect(await prisma.notification.count({ where: { utilisateurId: ids.ca } })).toBe(1)
+  })
+
+  it('le conducteur de travaux est prévenu à sa désignation (création et modification), une seule fois', async () => {
+    await prisma.notification.deleteMany()
+    const d = (await nouveau('DR26-0008', { conducteurId: ids.ct }).expect(201)).body.data
+    expect(await prisma.notification.findMany({ where: { utilisateurId: ids.ct } })).toMatchObject([{ titre: 'Devis DR26-0008 : vous êtes conducteur de travaux' }])
+    await admin.patch(`/api/devis/${d.id}`).send({ conducteurId: ids.ct, commentaires: 'x' }).expect(200)
+    expect(await prisma.notification.count({ where: { utilisateurId: ids.ct } })).toBe(1)
+    // Désigné chargé d'affaires après coup sur un autre devis : prévenu en modification
+    const autre = (await nouveau('DR26-0009').expect(201)).body.data
+    await admin.patch(`/api/devis/${autre.id}`).send({ conducteurId: ids.ct, chargeAffairesId: ids.ca }).expect(200)
+    expect(await prisma.notification.count({ where: { utilisateurId: ids.ct } })).toBe(2)
+    expect(await prisma.notification.count({ where: { utilisateurId: ids.ca } })).toBe(1)
+  })
+
+  it('plage horaire du passage : enregistrée, contrôlée, et retirée avec la date', async () => {
+    const d = (await nouveau('DR26-0010', { datePassage: '2026-12-14', heureDebut: '08:00', heureFin: '10:30' }).expect(201)).body.data
+    expect(d).toMatchObject({ datePassage: '2026-12-14', heureDebut: '08:00', heureFin: '10:30' })
+    await nouveau('DR26-0011', { datePassage: '2026-12-14', heureDebut: '10:00', heureFin: '09:00' }).expect(400)
+    await nouveau('DR26-0012', { datePassage: '2026-12-14', heureDebut: '25:00' }).expect(400)
+    await admin.patch(`/api/devis/${d.id}`).send({ heureFin: '07:00' }).expect(400)
+    const sans = await admin.patch(`/api/devis/${d.id}`).send({ datePassage: null }).expect(200)
+    expect(sans.body.data).toMatchObject({ datePassage: null, heureDebut: null, heureFin: null })
   })
 
   it('origine inconnue ou responsable inexistant : refusé', async () => {

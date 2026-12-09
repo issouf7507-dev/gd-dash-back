@@ -8,6 +8,7 @@ export function toUtilisateurDto(u: Utilisateur) {
     prenom: u.prenom,
     nom: u.nom,
     email: u.email,
+    emailSecondaire: u.emailSecondaire,
     role: roleLabel(u.role),
     actif: u.actif,
     aMotDePasse: u.passwordHash !== null,
