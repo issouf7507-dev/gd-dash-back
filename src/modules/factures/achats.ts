@@ -1,5 +1,6 @@
 // Factures d'achat des chantiers (fournisseurs, sous-traitants, locations, intérim…) : saisies ou importées
 // (lecture par POST /factures/lire), imputées à un poste du budget. Mêmes droits que les factures de vente.
+import { dansPerimetre } from '../../lib/perimetre.ts'
 import { POSTES_ACHAT } from '@gd/shared/budget'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -80,7 +81,10 @@ async function doublon(v: { chantierId: string; fournisseurNom: string; numero: 
 /** Toutes les factures d'achat, ou celles d'un chantier */
 facturesAchatRouter.get('/', validate({ query: z.object({ chantierId: z.string().min(1).optional() }) }), async (_req, res) => {
   const { chantierId } = res.locals.query as { chantierId?: string }
-  const liste = await prisma.factureAchat.findMany({ where: chantierId ? { chantierId } : {}, orderBy: [{ dateFacture: 'desc' }, { createdAt: 'desc' }] })
+  const chantiers = dansPerimetre(res.locals.user, 'chantiers')
+  const liste = await prisma.factureAchat.findMany({
+    where: { ...(chantierId && { chantierId }), ...(Object.keys(chantiers).length && { chantier: chantiers }) },
+    orderBy: [{ dateFacture: 'desc' }, { createdAt: 'desc' }] })
   ok(res, liste.map(toFactureAchatDto))
 })
 

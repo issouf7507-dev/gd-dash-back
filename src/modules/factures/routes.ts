@@ -1,3 +1,4 @@
+import { dansPerimetre } from '../../lib/perimetre.ts'
 import { STATUTS_FACTURE_SAISIS } from '@gd/shared/types'
 import express, { Router } from 'express'
 import path from 'node:path'
@@ -117,7 +118,7 @@ async function verifierLiens(v: { chantierId?: string | null; interventionId?: s
 }
 
 facturesRouter.get('/', async (_req, res) => {
-  const list = await prisma.facture.findMany({ orderBy: [{ dateFacture: 'desc' }, { numero: 'desc' }], include: avecDetails })
+  const list = await prisma.facture.findMany({ where: dansPerimetre(res.locals.user, 'factures'), orderBy: [{ dateFacture: 'desc' }, { numero: 'desc' }], include: avecDetails })
   ok(res, list.map(toFactureDto))
 })
 

@@ -1,11 +1,19 @@
-// Email au chargé d'affaires ou au conducteur de travaux à qui l'on confie un devis : de quoi il s'agit et un lien pour l'ouvrir.
+// Emails sur un devis : au chargé d'affaires ou au conducteur de travaux à qui on le confie, ou aux personnes choisies
+// dans le panneau « Suivi ». De quoi il s'agit et un lien pour l'ouvrir.
 // Même style que les autres emails de l'appli (tableaux, styles en ligne). Les textes passent par `echapper`.
 
 export interface DonneesDevisConfie {
+  /** Vide : « Bonjour, » (destinataire hors application) */
   prenom: string
   par: string
-  /** « chargé d'affaires », « conducteur de travaux » ou les deux */
-  roles: string[]
+  /** Objet du mail */
+  objet: string
+  /** Gros titre (« Un devis vous est confié ») */
+  titre: string
+  /** Phrase d'accroche, après « Bonjour X, » (« Ada vous a désigné chargé d'affaires sur ce devis. ») */
+  phrase: string
+  /** Message de l'auteur (panneau Suivi) */
+  message?: string | null
   numero: string
   client: string | null
   adresse: string
@@ -13,7 +21,8 @@ export interface DonneesDevisConfie {
   descriptif: string
   /** « lundi 14 décembre 2026, 08:00 – 10:00 », ou null si le passage n'est pas planifié */
   passage: string | null
-  lien: string
+  /** Null : pas de bouton (destinataire sans compte dans l'application) */
+  lien: string | null
 }
 
 const echapper = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
@@ -22,15 +31,14 @@ const extrait = (s: string) => {
   const t = s.replace(/\s+/g, ' ').trim()
   return t.length > 300 ? `${t.slice(0, 300)}…` : t
 }
-const enRole = (roles: string[]) => roles.join(' et ')
-
-export const objetDevisConfie = (d: DonneesDevisConfie) => `Devis ${d.numero} : vous êtes ${enRole(d.roles)}`
+export const objetDevisConfie = (d: DonneesDevisConfie) => d.objet
 
 export function texteDevisConfie(d: DonneesDevisConfie) {
   return [
-    `Bonjour ${d.prenom},`,
+    d.prenom ? `Bonjour ${d.prenom},` : 'Bonjour,',
     '',
-    `${d.par} vous a désigné ${enRole(d.roles)} sur le devis ${d.numero}.`,
+    d.phrase,
+    ...(d.message?.trim() ? ['', `Message de ${d.par} :`, d.message.trim()] : []),
     '',
     `Client : ${d.client ?? '—'}`,
     `Adresse : ${d.adresse || '—'}`,
@@ -38,8 +46,7 @@ export function texteDevisConfie(d: DonneesDevisConfie) {
     `Passage : ${d.passage ?? 'à planifier'}`,
     ...(d.descriptif.trim() ? ['', extrait(d.descriptif)] : []),
     '',
-    `Ouvrir le devis : ${d.lien}`,
-    '',
+    ...(d.lien ? [`Ouvrir le devis : ${d.lien}`, ''] : []),
     'G.D. Couverture',
   ].join('\n')
 }
@@ -57,7 +64,7 @@ export function htmlDevisConfie(d: DonneesDevisConfie) {
 <title>${echapper(objetDevisConfie(d))}</title>
 </head>
 <body style="margin:0;padding:0;background:#f1f3f5;${POLICE}">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0">${echapper(`${d.par} vous a désigné ${enRole(d.roles)} sur le devis ${d.numero}.`)}</div>
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${echapper(d.phrase)}</div>
 
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f1f3f5">
 <tr><td align="center" style="padding:32px 16px">
@@ -73,11 +80,16 @@ export function htmlDevisConfie(d: DonneesDevisConfie) {
           <span style="display:inline-block;padding:6px 12px;border-radius:999px;background:rgba(255,255,255,0.12);color:#ffffff;font-size:12px;font-weight:600">${echapper(d.numero)}</span>
         </td>
       </tr></table>
-      <div style="margin-top:26px;color:#ffffff;font-size:26px;line-height:32px;font-weight:600;letter-spacing:-0.5px;${POLICE}">Un devis vous est confié</div>
-      <div style="margin-top:8px;color:rgba(255,255,255,0.65);font-size:14px;line-height:21px;${POLICE}">Bonjour ${echapper(d.prenom)}, ${echapper(d.par)} vous a désigné ${echapper(enRole(d.roles))} sur ce devis.</div>
+      <div style="margin-top:26px;color:#ffffff;font-size:26px;line-height:32px;font-weight:600;letter-spacing:-0.5px;${POLICE}">${echapper(d.titre)}</div>
+      <div style="margin-top:8px;color:rgba(255,255,255,0.65);font-size:14px;line-height:21px;${POLICE}">Bonjour${d.prenom ? ` ${echapper(d.prenom)}` : ''}, ${echapper(d.phrase)}</div>
     </td></tr>
 
     <tr><td style="background:#f8fafc;padding:24px 32px 8px">
+      ${
+        d.message?.trim()
+          ? `<div style="margin:0 0 14px;padding:14px 16px;border-left:3px solid #1c51a1;background:#ffffff;border-radius:8px;color:#0f172a;font-size:14px;line-height:21px;white-space:pre-line;${POLICE}"><div style="color:#64748b;font-size:12px;margin-bottom:4px">Message de ${echapper(d.par)}</div>${echapper(d.message.trim())}</div>`
+          : ''
+      }
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border:1px solid #e2e8f0;border-radius:14px;border-collapse:separate;background:#ffffff">
         <tr><td style="padding:16px 18px">
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
@@ -90,11 +102,15 @@ export function htmlDevisConfie(d: DonneesDevisConfie) {
         </td></tr>
       </table>
 
-      <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0 26px">
+      ${
+        d.lien
+          ? `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0 26px">
         <tr><td style="border-radius:12px;background:#000000">
           <a href="${echapper(d.lien)}" style="display:inline-block;padding:14px 26px;color:#ffffff;font-size:14px;font-weight:600;text-decoration:none;border-radius:12px;${POLICE}">Ouvrir le devis &nbsp;→</a>
         </td></tr>
-      </table>
+      </table>`
+          : '<div style="height:18px"></div>'
+      }
     </td></tr>
 
     <tr><td style="background:#ffffff;border-top:1px solid #eef1f4;border-radius:0 0 20px 20px;padding:18px 32px;color:#94a3b8;font-size:12px;line-height:18px;${POLICE}">

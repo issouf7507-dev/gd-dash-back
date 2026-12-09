@@ -1,5 +1,5 @@
+import { dansPerimetre } from '../../lib/perimetre.ts'
 import express, { Router } from 'express'
-import { notifier } from '../notifications/routes.ts'
 import { z } from 'zod'
 import { partielSansDefauts } from '../../lib/crud.ts'
 import { Planification, Prisma, ResultatDevis, StatutADCI, TypeSuiviDevis } from '../../generated/prisma/client.ts'
@@ -14,7 +14,7 @@ import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { AVEC_SUIVI, toDevisDto } from './dto.ts'
 import { devisSchema, toDate, toDevisCreate, toDevisData, verifierPlage, type DevisInput } from './schema.ts'
-import { prevenirAffectesDevis } from './affectation.ts'
+import { prevenirAffectesDevis, prevenirSuiviDevis } from './affectation.ts'
 import { avance, lireDevis } from './import.ts'
 import { alignerPlanification, doitEtreSansObjet } from './planification.ts'
 import { CLIENT_A_COMPLETER, cle as cleImport, trouverPersonne } from '../chantiers/import.ts'
@@ -89,7 +89,7 @@ function mapError(err: unknown): never {
 
 // Liste complète : les filtres, le tri et la pagination restent côté écran pour l'instant (volume faible)
 devisRouter.get('/', async (_req, res) => {
-  const devis = await prisma.devis.findMany({ orderBy: [{ dateReception: 'desc' }, { numero: 'desc' }], include: AVEC_SUIVI })
+  const devis = await prisma.devis.findMany({ where: dansPerimetre(res.locals.user, 'devis'), orderBy: [{ dateReception: 'desc' }, { numero: 'desc' }], include: AVEC_SUIVI })
   ok(res, devis.map(toDevisDto))
 })
 
@@ -215,7 +215,9 @@ devisRouter.post('/supprimer', canDelete, validate({ body: idsSchema }), async (
 })
 
 devisRouter.get('/:id', validate({ params: idParams }), async (_req, res) => {
-  ok(res, toDevisDto(await charger(res.locals.params.id as string)))
+  const id = res.locals.params.id as string
+  if (!(await prisma.devis.count({ where: { id, ...dansPerimetre(res.locals.user, 'devis') } }))) throw new NotFoundError('Devis introuvable')
+  ok(res, toDevisDto(await charger(id)))
 })
 
 devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, res) => {
@@ -238,7 +240,7 @@ devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, re
   if (doitEtreSansObjet(etat)) data.planification = Planification.SANS_OBJET
   const d = await prisma.devis.create({ data, include: AVEC_SUIVI }).catch(mapError)
   await prevenirAffectesDevis(d, res.locals.user!)
-  await notifierPersonnes(d, res.locals.user!, input.notifier, input.messageNotification, true)
+  await prevenirSuiviDevis(d, res.locals.user!, { utilisateurs: input.notifier, intervenants: input.notifierIntervenants, emails: input.notifierEmails }, input.messageNotification, true)
   ok(res, toDevisDto(d), { status: 201 })
 })
 
@@ -263,34 +265,9 @@ devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSa
   let d = await prisma.devis.update({ where: { id }, data: { ...toDevisData(body), ...statut }, include: AVEC_SUIVI }).catch(mapError)
   if (doitEtreSansObjet(d)) d = await prisma.devis.update({ where: { id }, data: { planification: Planification.SANS_OBJET }, include: AVEC_SUIVI })
   await prevenirAffectesDevis(d, res.locals.user!, actuel)
-  await notifierPersonnes(d, res.locals.user!, body.notifier, body.messageNotification, false)
+  await prevenirSuiviDevis(d, res.locals.user!, { utilisateurs: body.notifier, intervenants: body.notifierIntervenants, emails: body.notifierEmails }, body.messageNotification, false)
   ok(res, toDevisDto(d))
 })
-
-/** Suivi : notifie les personnes choisies dans le formulaire (sauf l'auteur lui-même). */
-async function notifierPersonnes(
-  d: { id: string; numero: string },
-  par: { id: string; prenom: string; nom: string },
-  ids: string[] | undefined,
-  message: string | null | undefined,
-  creation: boolean,
-) {
-  const destinataires = [...new Set(ids ?? [])].filter((id) => id !== par.id)
-  if (!destinataires.length) return
-  // Seulement des utilisateurs existants et actifs
-  const existants = await prisma.utilisateur.findMany({ where: { id: { in: destinataires }, actif: true }, select: { id: true } })
-  const auteur = `${par.prenom} ${par.nom}`.trim()
-  for (const { id } of existants) {
-    await notifier({
-      utilisateurId: id,
-      type: 'devis-suivi',
-      titre: creation ? `Nouveau devis ${d.numero}` : `Devis ${d.numero} mis à jour`,
-      texte: message?.trim() || (creation ? `${auteur} a créé ce devis` : `${auteur} a modifié ce devis`),
-      lien: `/devis/${d.id}`,
-      par: auteur,
-    })
-  }
-}
 
 // ─── Circuit de validation interne, envoi au client, relances ───
 
