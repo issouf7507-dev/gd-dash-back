@@ -9,7 +9,7 @@ import { categorie, origineDevis, planification, relanceDevis, resultatDevis, st
 const date = z.iso.date().nullable()
 const texte = (max: number) => z.string().trim().max(max)
 /** Heure « HH:MM » ; vide : aucune */
-const heure = z.preprocess((v) => (v === '' ? null : v), z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Heure invalide (HH:MM)').nullable())
+export const heure = z.preprocess((v) => (v === '' ? null : v), z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Heure invalide (HH:MM)').nullable())
 
 /** Champs d'un devis tels que le front les envoie (libellés). */
 export const devisSchema = z.object({

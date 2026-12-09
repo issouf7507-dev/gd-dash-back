@@ -92,6 +92,18 @@ describe('équipe, heures, budget et validation', () => {
   })
 })
 
+describe('plage horaire', () => {
+  it('enregistrée avec la date de passage ; fin avant début refusée ; retirée avec la date', async () => {
+    const i = (await direction.post('/api/interventions').send({ ...base(), datePassage: '2026-12-15', heureDebut: '09:30', heureFin: '11:00' }).expect(201)).body.data
+    expect(i).toMatchObject({ datePassage: '2026-12-15', heureDebut: '09:30', heureFin: '11:00' })
+    await direction.patch(`/api/interventions/${i.id}`).send({ heureFin: '09:00' }).expect(400)
+    await direction.post('/api/interventions').send({ ...base(), heureDebut: '25:00' }).expect(400)
+    // PATCH partiel : la plage reste quand on change autre chose
+    expect((await direction.patch(`/api/interventions/${i.id}`).send({ commentaires: 'RAS' }).expect(200)).body.data).toMatchObject({ heureDebut: '09:30', heureFin: '11:00' })
+    expect((await direction.patch(`/api/interventions/${i.id}`).send({ datePassage: null }).expect(200)).body.data).toMatchObject({ heureDebut: null, heureFin: null })
+  })
+})
+
 describe('pièces jointes', () => {
   const envoyer = (agent: ReturnType<typeof request.agent>, id: string, nom: string, contenu: Buffer) =>
     agent.post(`/api/interventions/${id}/pieces`).set('Content-Type', 'application/octet-stream').set('X-Nom-Fichier', encodeURIComponent(nom)).send(contenu)

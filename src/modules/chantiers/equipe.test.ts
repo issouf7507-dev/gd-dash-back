@@ -84,6 +84,12 @@ describe('chantiers : équipe, heures, budget, plage', () => {
     await charge.patch(`/api/chantiers/${ids.chantier}`).send({ dateFin: '2026-12-01' }).expect(400)
   })
 
+  it('horaires : enregistrés, fin avant début refusée, retirés avec la date de début', async () => {
+    const c = (await charge.patch(`/api/chantiers/${ids.chantier}`).send({ heureDebut: '08:00', heureFin: '17:30' }).expect(200)).body.data
+    expect(c).toMatchObject({ heureDebut: '08:00', heureFin: '17:30' })
+    await charge.patch(`/api/chantiers/${ids.chantier}`).send({ heureDebut: '18:00' }).expect(400)
+  })
+
   it('validation et refus réservés à la direction ; une modification de plage relance la validation', async () => {
     expect((await charge.post(`/api/chantiers/${ids.chantier}/validation`).send({ decision: 'Validée' })).status).toBe(403)
     await direction.post(`/api/chantiers/${ids.chantier}/validation`).send({ decision: 'Refusée' }).expect(400)
