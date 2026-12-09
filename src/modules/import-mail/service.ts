@@ -224,6 +224,8 @@ export const defautsDevis: DevisInput = {
   origine: null,
   interventionOrigineId: null,
   datePassage: null,
+  heureDebut: null,
+  heureFin: null,
   statutConducteur: null,
   statutADCI: 'Non traité',
   validePar: null,

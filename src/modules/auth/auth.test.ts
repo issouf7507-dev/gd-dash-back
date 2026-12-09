@@ -61,6 +61,17 @@ describe('POST /api/auth/login', () => {
     expect(res.headers['set-cookie']).toBeUndefined()
   })
 
+  it('connecte aussi avec le second e-mail (ex. Gmail)', async () => {
+    await prisma.utilisateur.update({ where: { id: ids.conducteur }, data: { emailSecondaire: 'coco.perso@gmail.test' } })
+    try {
+      const { res } = await loginAs('Coco.Perso@gmail.test')
+      expect(res.status).toBe(200)
+      expect(res.body.data).toMatchObject({ email: 'conducteur@test.local', emailSecondaire: 'coco.perso@gmail.test' })
+    } finally {
+      await prisma.utilisateur.update({ where: { id: ids.conducteur }, data: { emailSecondaire: null } })
+    }
+  })
+
   it('valide le format', async () => {
     const res = await request(app).post('/api/auth/login').send({ email: 'pas-un-email' })
     expect(res.status).toBe(400)
@@ -135,6 +146,23 @@ describe('/api/utilisateurs (Admin uniquement)', () => {
     expect(dup.status).toBe(409)
     const faible = await agent.post('/api/utilisateurs').send({ prenom: 'X', email: 'x@test.local', role: 'ADCI', motDePasse: 'court' })
     expect(faible.status).toBe(400)
+  })
+
+  it('second e-mail : enregistré, et refusé s’il est déjà l’e-mail d’un autre compte ou identique au premier', async () => {
+    const { agent } = await loginAs('admin@test.local')
+    const ok2 = await agent.post('/api/utilisateurs').send({ prenom: 'Deux', email: 'deux@test.local', emailSecondaire: 'Deux.Perso@Gmail.test', role: 'ADCI' })
+    expect(ok2.status).toBe(201)
+    expect(ok2.body.data.emailSecondaire).toBe('deux.perso@gmail.test')
+    const pris = await agent.post('/api/utilisateurs').send({ prenom: 'X', email: 'x2@test.local', emailSecondaire: 'admin@test.local', role: 'ADCI' })
+    expect(pris.status).toBe(409)
+    const croise = await agent.patch(`/api/utilisateurs/${ids.conducteur}`).send({ emailSecondaire: 'deux@test.local' })
+    expect(croise.status).toBe(409)
+    const identique = await agent.patch(`/api/utilisateurs/${ok2.body.data.id}`).send({ emailSecondaire: 'deux@test.local' })
+    expect(identique.status).toBe(400)
+    const vide = await agent.patch(`/api/utilisateurs/${ok2.body.data.id}`).send({ emailSecondaire: '' })
+    expect(vide.status).toBe(200)
+    expect(vide.body.data.emailSecondaire).toBeNull()
+    await prisma.utilisateur.delete({ where: { id: ok2.body.data.id } })
   })
 
   it('modifie le rôle d’un utilisateur', async () => {

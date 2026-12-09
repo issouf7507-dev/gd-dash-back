@@ -14,7 +14,8 @@ import { aLaPage, requireAuth, requirePage } from '../../middleware/auth.ts'
 import type { NextFunction, Request, Response } from 'express'
 import { validate } from '../../middleware/validate.ts'
 import { toDevisDto } from '../devis/dto.ts'
-import { devisSchema, type DevisInput } from '../devis/schema.ts'
+import { devisSchema, verifierPlage, type DevisInput } from '../devis/schema.ts'
+import { prevenirAffectesDevis } from '../devis/affectation.ts'
 import { chantierSchema, mapChantierError, toChantierDto, type ChantierInput } from '../chantiers/routes.ts'
 import { interventionSchema, mapInterventionError, toInterventionDto, type InterventionInput } from '../interventions/routes.ts'
 import { envoiParServeur, expediteur, envoyerMail, repondreMail, type PieceJointe } from '../../lib/envoi-mail.ts'
@@ -642,7 +643,9 @@ demandesDevisRouter.post('/:id/creer-devis', validate({ params: idParams, body: 
   const d = await trouver(res.locals.params.id)
   verifierNonTraitee(d)
   try {
+    verifierPlage(res.locals.body as DevisInput)
     const devis = await creerDevisDepuisDemande(d.id, res.locals.body as DevisInput, res.locals.user!.id)
+    await prevenirAffectesDevis(devis, res.locals.user!)
     ok(res, toDevisDto(devis), { status: 201 })
   } catch (err) {
     if (isUniqueViolation(err)) throw new ConflictError('Ce numéro de devis existe déjà')

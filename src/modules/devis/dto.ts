@@ -40,6 +40,8 @@ export function toDevisDto(d: Devis & { suivi?: Suivi[] }) {
     origine: d.origine ? origineDevis.label(d.origine) : null,
     interventionOrigineId: d.interventionOrigineId,
     datePassage: isoDate(d.datePassage),
+    heureDebut: d.heureDebut,
+    heureFin: d.heureFin,
     statutConducteur: d.statutConducteur ? statutConducteur.label(d.statutConducteur) : null,
     statutADCI: statutADCI.label(d.statutADCI),
     validePar: d.validePar,
