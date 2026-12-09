@@ -83,6 +83,7 @@ export const planification = mapping<Planification, PlanificationLabel>({
 })
 export const statutADCI = mapping<StatutADCI, StatutADCILabel>({
   NON_TRAITE: 'Non traité',
+  EN_COURS: 'En cours',
   EN_ATTENTE_VALIDATION: 'En attente validation',
   VALIDE: 'Validé',
   ENVOYE: 'Envoyé',

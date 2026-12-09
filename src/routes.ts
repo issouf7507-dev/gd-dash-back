@@ -26,9 +26,9 @@ import { numerosRouter } from './modules/numeros/routes.ts'
 export const apiRouter = Router()
 
 apiRouter.use('/health', healthRouter)
-// Google Agenda : toute écriture réussie sur ce qui y figure (interventions, chantiers, et leurs clients ou techniciens)
+// Google Agenda : toute écriture réussie sur ce qui y figure (interventions, chantiers, visites de devis, et leurs clients ou techniciens)
 // déclenche la synchronisation
-apiRouter.use(['/interventions', '/chantiers', '/demandes-devis', '/clients', '/intervenants'], synchroApresEcriture)
+apiRouter.use(['/interventions', '/chantiers', '/devis', '/demandes-devis', '/imports-devis', '/clients', '/intervenants'], synchroApresEcriture)
 apiRouter.use('/agenda', agendaRouter)
 apiRouter.use('/auth', authRouter)
 apiRouter.use('/utilisateurs', utilisateursRouter)

@@ -206,6 +206,35 @@ describe('synchronisation', () => {
     await synchroniser(cfg('chantiers@group.calendar.google.com'))
   })
 
+  it('visites de devis planifiées : à l’heure de la plage, journée entière sans heure, retirées une fois annulées', async () => {
+    const g = fauxGoogle()
+    const devis = (numero: string, extra: object) =>
+      prisma.devis.create({ data: { numero, categorie: 'COUVERTURE', clientId: client, adresse: '5 rue', descriptif: 'Visite toiture', commentaires: '', ...extra } })
+    const avecHeure = await devis('DGD-1', { datePassage: new Date('2026-12-14T00:00:00Z'), heureDebut: '08:30', heureFin: '10:00' })
+    const debutSeul = await devis('DGD-2', { datePassage: new Date('2026-12-15T00:00:00Z'), heureDebut: '14:00' })
+    const sansHeure = await devis('DGD-3', { datePassage: new Date('2026-12-16T00:00:00Z') })
+    await devis('DGD-NON-PLANIFIE', {})
+    await synchroniser(cfg())
+    const paris = (h: string) => ({ dateTime: h, timeZone: 'Europe/Paris' })
+    expect(g.agenda.get(idEvenement('devis', avecHeure.id))).toMatchObject({
+      summary: 'Visite devis DGD-1 · ATRIUM · Couverture',
+      start: paris('2026-12-14T08:30:00'),
+      end: paris('2026-12-14T10:00:00'),
+    })
+    expect(g.agenda.get(idEvenement('devis', debutSeul.id))).toMatchObject({ start: paris('2026-12-15T14:00:00'), end: paris('2026-12-15T15:00:00') })
+    expect(g.agenda.get(idEvenement('devis', sansHeure.id))).toMatchObject({ start: { date: '2026-12-16' }, end: { date: '2026-12-17' } })
+    expect(await prisma.evenementAgenda.count({ where: { source: 'devis' } })).toBe(3)
+
+    // Agenda à part pour les devis, s'il est configuré ; annulé : retiré
+    await synchroniser({ ...cfg(), agendaDevis: 'devis@group.calendar.google.com' })
+    expect(g.appels.some((x) => x.includes(encodeURIComponent('devis@group.calendar.google.com')))).toBe(true)
+    await prisma.devis.update({ where: { id: avecHeure.id }, data: { statutADCI: 'ANNULE' } })
+    expect(await synchroniser({ ...cfg(), agendaDevis: 'devis@group.calendar.google.com' })).toMatchObject({ retires: 1 })
+    await prisma.devis.deleteMany()
+    await synchroniser(cfg())
+    expect(await prisma.evenementAgenda.count({ where: { source: 'devis' } })).toBe(0)
+  })
+
   it('échec chez Google : noté, puis réessayé au tour suivant', async () => {
     fauxGoogle({ echec: true })
     const d = await intervention('INT-D', '2026-12-15')

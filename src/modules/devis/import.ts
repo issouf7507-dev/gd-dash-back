@@ -179,6 +179,8 @@ export function lireDevis(fichier: Buffer): { lignes: LigneDevis[]; erreurs: Err
 /** Ordre des étapes internes : un réimport ne fait jamais reculer un devis déjà avancé dans l'application */
 const ORDRE: Record<StatutADCI, number> = {
   NON_TRAITE: 0,
+  // Pris en charge dans l'application : un réimport « Non traité » ne le fait pas reculer
+  EN_COURS: 0,
   A_VENIR: 0,
   EN_ATTENTE_VALIDATION: 1,
   VALIDE: 2,
