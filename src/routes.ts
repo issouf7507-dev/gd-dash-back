@@ -21,6 +21,7 @@ import { interventionsRouter } from './modules/interventions/routes.ts'
 import { utilisateursRouter } from './modules/utilisateurs/routes.ts'
 import { agendaRouter, synchroApresEcriture } from './modules/agenda/routes.ts'
 import { numerosRouter } from './modules/numeros/routes.ts'
+import { repriseRouter } from './modules/reprise/routes.ts'
 
 /** Toutes les routes de l'API, montées sous /api */
 export const apiRouter = Router()
@@ -53,3 +54,4 @@ apiRouter.use('/reglements', reglementsRouter)
 apiRouter.use('/tickets', ticketsRouter)
 apiRouter.use('/notifications', notificationsRouter)
 apiRouter.use('/numeros', numerosRouter)
+apiRouter.use('/reprise', repriseRouter)

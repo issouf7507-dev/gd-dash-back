@@ -18,7 +18,7 @@ import { corpsPiece, lireNom } from '../interventions/pieces.ts'
 import { deposerFichier, dossierFactures, effacerSiInutilises, fichierDepose } from './fichiers.ts'
 import { formatDe, lireFacture } from './lecture.ts'
 import { lireFacturesVente, type InfosImport } from './import.ts'
-import { parPaquets } from '../../lib/import-referentiel.ts'
+import { parPaquets, nouveauxSeulement } from '../../lib/import-referentiel.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 
 /** Une facture est toujours renvoyée avec ses règlements et ses relances (du plus ancien au plus récent). */
@@ -210,6 +210,7 @@ facturesRouter.delete('/:id', canDelete, validate({ params: idParams }), async (
  */
 facturesRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
   const simulation = req.query.simulation === '1'
+  const nouveaux = nouveauxSeulement(req)
   const { lignes, erreurs } = lireFacturesVente(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
   const [existantes, chantiers, clients] = await Promise.all([
     prisma.facture.findMany({ select: { id: true, numero: true, chantierId: true, clientId: true, reglements: { select: { montant: true } } } }),
@@ -248,7 +249,7 @@ facturesRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
     const dejaRegle = existante.reglements.reduce((s, r) => s + Number(r.montant), 0)
     const manque = Math.round((l.regle - dejaRegle) * 100) / 100
     if (manque !== 0 && Math.abs(l.regle) > Math.abs(dejaRegle)) data.reglements = { create: reglement(manque, dateReglement(l)) }
-    if (Object.keys(data).length) misesAJour.push({ id: existante.id, data })
+    if (Object.keys(data).length && !nouveaux) misesAJour.push({ id: existante.id, data })
     else inchanges++
   }
 

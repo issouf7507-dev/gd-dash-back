@@ -2,12 +2,22 @@ name: Deploy API
 
 on:
   push:
-    branches: [main]
-  workflow_dispatch: # bouton "Run workflow" pour redéployer à la main
+    branches: [main, staging]
+  workflow_dispatch: # bouton "Run workflow" pour redéployer à la main (depuis main ou staging)
 
+# Une file par environnement : un déploiement de staging n'attend pas celui de la prod
 concurrency:
-  group: deploy-api
+  group: deploy-api-${{ github.ref_name }}
   cancel-in-progress: false # ne jamais couper un déploiement en cours
+
+# Branche staging → staging (staging.api-gestion.holding-gkf.com), main → production (même VPS, dossier, processus PM2 et port distincts)
+env:
+  # Relatif au dossier personnel de SSH_USER sur le VPS
+  APP_DIR: ${{ github.ref_name == 'staging' && 'apps/gd-gest-staging' || 'apps/gd-gest' }}
+  PM2_APP: ${{ github.ref_name == 'staging' && 'gd-gest-api-staging' || 'gd-gest-api' }}
+  API_PORT: ${{ github.ref_name == 'staging' && '4510' || '4500' }}
+  # @gd/shared pris sur la même branche du dépôt du front (vide : sa branche par défaut, celle de la prod)
+  SHARED_REF: ${{ github.ref_name == 'staging' && 'staging' || '' }}
 
 # Le code partagé (@gd/shared) vit dans le dépôt du front (cloné avec la clé FRONT_REPO_SSH_KEY) : on clone les deux côte à côte,
 # comme en local (server/ et dgdashboard/shared/), pour que `link:../dgdashboard/shared` se résolve.
@@ -41,6 +51,7 @@ jobs:
         with:
           repository: issouf7507-dev/gd-dash-front
           ssh-key: ${{ secrets.FRONT_REPO_SSH_KEY }} # clé de déploiement en lecture seule sur gd-dash-front
+          ref: ${{ env.SHARED_REF }}
           path: dgdashboard
           sparse-checkout: shared
       - uses: pnpm/action-setup@v4
@@ -63,14 +74,14 @@ jobs:
 
   deploy:
     needs: test
+    # Seules main (prod) et staging déploient : un « Run workflow » lancé depuis une autre branche ne fait que les tests
+    if: github.ref_name == 'main' || github.ref_name == 'staging'
     runs-on: ubuntu-latest
     timeout-minutes: 15 # un blocage fait échouer le job au lieu de tourner indéfiniment
     env:
       SSH_HOST: ${{ secrets.SSH_HOST }}
       SSH_USER: ${{ secrets.SSH_USER }}
       SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
-      # Relatif au dossier personnel de SSH_USER sur le VPS (~/apps/gd-gest)
-      APP_DIR: apps/gd-gest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,6 +91,7 @@ jobs:
         with:
           repository: issouf7507-dev/gd-dash-front
           ssh-key: ${{ secrets.FRONT_REPO_SSH_KEY }} # clé de déploiement en lecture seule sur gd-dash-front
+          ref: ${{ env.SHARED_REF }}
           path: dgdashboard
           sparse-checkout: shared
 
@@ -140,7 +152,10 @@ jobs:
 
       - name: Installer, migrer, redémarrer
         run: |
-          ssh -o BatchMode=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s << 'EOF'
+          echo "Déploiement de $PM2_APP dans ~/$APP_DIR (port $API_PORT)"
+          # Le script distant est entre 'EOF' (rien n'est remplacé ici) : l'environnement lui est passé en variables
+          ssh -o BatchMode=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "APP_DIR='$APP_DIR' PM2_APP='$PM2_APP' API_PORT='$API_PORT' bash -s" << 'EOF'
           set -euo pipefail
           # Session non interactive : charger Node (nvm s'il est installé, sinon le PATH système).
           export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
@@ -154,13 +169,13 @@ jobs:
           diag() {
             echo "::group::Diagnostic PM2"
             timeout 20 pm2 status < /dev/null || true
-            timeout 20 pm2 logs gd-gest-api --lines 40 --nostream < /dev/null || true
-            echo "--- ~/.pm2/logs/gd-gest-api-error*.log :"; tail -n 30 ~/.pm2/logs/gd-gest-api-error*.log 2>/dev/null || true
-            echo "--- port 4500 :"; ss -tlnp 2>/dev/null | grep ':4500' || echo "personne n'écoute sur 4500"
+            timeout 20 pm2 logs "$PM2_APP" --lines 40 --nostream < /dev/null || true
+            echo "--- ~/.pm2/logs/$PM2_APP-error*.log :"; tail -n 30 ~/.pm2/logs/"$PM2_APP"-error*.log 2>/dev/null || true
+            echo "--- port $API_PORT :"; ss -tlnp 2>/dev/null | grep ":$API_PORT" || echo "personne n'écoute sur $API_PORT"
             echo "::endgroup::"
           }
           trap diag ERR
-          cd ~/apps/gd-gest/back
+          cd ~/"$APP_DIR"/back
           [ -f .env ] || { echo "::error::$PWD/.env absent : le créer sur le VPS avant le premier déploiement."; exit 1; }
           pnpm install --frozen-lockfile
           pnpm exec prisma generate
@@ -171,7 +186,9 @@ jobs:
           pm2 ping < /dev/null > /dev/null 2>&1
           # delete + start (et pas restart) : un restart garde l'ancienne config de l'app
           # au lieu de relire ecosystem.config.cjs. Coupure d'environ une seconde.
-          timeout 60 pm2 delete gd-gest-api < /dev/null > /dev/null 2>&1 || true
+          # PM2_APP (exporté) donne le nom du processus à ecosystem.config.cjs : la prod et le staging ne se touchent pas
+          export PM2_APP
+          timeout 60 pm2 delete "$PM2_APP" < /dev/null > /dev/null 2>&1 || true
           timeout 120 pm2 start ecosystem.config.cjs < /dev/null
           timeout 60 pm2 save < /dev/null
           EOF
@@ -179,4 +196,4 @@ jobs:
       - name: Vérifier que l'API répond
         run: |
           ssh -o BatchMode=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            'for i in $(seq 1 10); do curl -fsS http://127.0.0.1:4500/api/health && exit 0; sleep 2; done; exit 1'
+            "for i in \$(seq 1 10); do curl -fsS http://127.0.0.1:$API_PORT/api/health && exit 0; sleep 2; done; exit 1"

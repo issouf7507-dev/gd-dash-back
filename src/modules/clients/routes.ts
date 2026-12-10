@@ -5,7 +5,7 @@ import { montant, partielSansDefauts } from '../../lib/crud.ts'
 import type { Client, Prisma } from '../../generated/prisma/client.ts'
 import { StatutClient, TypeClient } from '../../generated/prisma/client.ts'
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
-import { lireBibliotheque, parPaquets, planifierImport, resumeImport } from '../../lib/import-referentiel.ts'
+import { lireBibliotheque, parPaquets, planifierImport, resumeImport, nouveauxSeulement } from '../../lib/import-referentiel.ts'
 import { Role, statutClient, typeClient } from '../../lib/labels.ts'
 import { isForeignKeyViolation, isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
@@ -148,6 +148,10 @@ clientsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '
     select: { id: true, code: true, nom: true, famille: true, email: true, telephone: true, adresse: true, codePostal: true, ville: true },
   })
   const plan = planifierImport(lignes, existants, { nomUnique: true })
+  if (nouveauxSeulement(req)) {
+    plan.inchanges += plan.misesAJour.length
+    plan.misesAJour = []
+  }
   if (!simulation) {
     await parPaquets(plan.creations, 200, (paquet) =>
       prisma.client.createMany({ data: paquet.map(({ ligne: _ligne, ...f }) => ({ ...f, type: typeDepuisFamille(f.famille) })) }),

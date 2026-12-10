@@ -1,8 +1,10 @@
-// Configuration PM2 de l'API en production (utilisée par le workflow de déploiement).
+// Configuration PM2 de l'API (utilisée par le workflow de déploiement).
+// PM2_APP donne le nom du processus : gd-gest-api en production, gd-gest-api-staging en staging.
+// Le port et la base viennent du .env du dossier (cwd).
 module.exports = {
   apps: [
     {
-      name: 'gd-gest-api',
+      name: process.env.PM2_APP || 'gd-gest-api',
       cwd: __dirname,
       script: 'dist/index.js',
       // fork, pas cluster : le mode cluster plante au démarrage avec une API en ES modules + --env-file.

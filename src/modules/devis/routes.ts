@@ -19,7 +19,7 @@ import { avance, lireDevis } from './import.ts'
 import { alignerPlanification, doitEtreSansObjet } from './planification.ts'
 import { CLIENT_A_COMPLETER, cle as cleImport, trouverPersonne } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
-import { parPaquets } from '../../lib/import-referentiel.ts'
+import { parPaquets, nouveauxSeulement } from '../../lib/import-referentiel.ts'
 import { categorie as categorieLabel } from '../../lib/labels.ts'
 import { email } from '../../lib/email.ts'
 
@@ -100,6 +100,7 @@ devisRouter.get('/', async (_req, res) => {
  */
 devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
   const simulation = req.query.simulation === '1'
+  const nouveaux = nouveauxSeulement(req)
   const { lignes, erreurs } = lireDevis(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
   const [existants, clients, personnes, chantiers] = await Promise.all([
     prisma.devis.findMany({ select: { id: true, numero: true, statutADCI: true, resultat: true, montantHT: true, conducteurId: true, valideLe: true, envoyeLe: true } }),
@@ -130,7 +131,7 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
       if (existant.resultat === 'EN_ATTENTE' && l.resultat !== 'EN_ATTENTE') Object.assign(data, { resultat: l.resultat, resultatLe: l.resultatLe })
       if (existant.montantHT === null && l.montantHT !== null) data.montantHT = l.montantHT
       if (!existant.conducteurId && conducteurId) data.conducteurId = conducteurId
-      if (Object.keys(data).length) misesAJour.push({ id: existant.id, data })
+      if (Object.keys(data).length && !nouveaux) misesAJour.push({ id: existant.id, data })
       else inchanges++
       continue
     }
@@ -161,7 +162,9 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
   // Devis rattachés aux chantiers de l'ancien logiciel déjà présents (colonne Chantier)
   const chantierParNumero = new Map(chantiers.map((c) => [c.numero.toUpperCase(), c]))
   const liens = new Map<string, string[]>()
+  const crees = new Set(creations.map((c) => c.numero.toUpperCase()))
   for (const l of lignes) {
+    if (nouveaux && !crees.has(l.numero.toUpperCase())) continue
     const c = l.chantier && chantierParNumero.get(l.chantier)
     if (c && !(c.devisNumeros as string[]).includes(l.numero)) liens.set(c.id, [...(liens.get(c.id) ?? (c.devisNumeros as string[])), l.numero])
   }

@@ -16,7 +16,7 @@ import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { notifier } from '../notifications/routes.ts'
 import { lireInterventions } from './import.ts'
-import { parPaquets } from '../../lib/import-referentiel.ts'
+import { parPaquets, nouveauxSeulement } from '../../lib/import-referentiel.ts'
 import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { StatutADCI } from '../../generated/prisma/client.ts'
@@ -306,6 +306,7 @@ const NUMEROS_INTERVENTION = /\bINT-?\d{2}-?\d+\b/gi
  */
 interventionsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
   const simulation = req.query.simulation === '1'
+  const nouveaux = nouveauxSeulement(req)
   const { lignes, erreurs } = lireInterventions(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
   const [existantes, clients, contrats, factures] = await Promise.all([
     prisma.intervention.findMany({ select: { id: true, numero: true, statutADCI: true, planification: true, datePassage: true, contratId: true, contratCode: true, numeroFacture: true } }),
@@ -344,7 +345,7 @@ interventionsRouter.post('/import', canWrite, express.raw({ type: () => true, li
     if (!ex.contratId && contratId) data.contratId = contratId
     if (!ex.contratId && l.contratCode && l.contratCode !== ex.contratCode) data.contratCode = l.contratCode
     if (!ex.numeroFacture && factureDe.has(l.numero)) data.numeroFacture = factureDe.get(l.numero)
-    if (Object.keys(data).length) misesAJour.push({ id: ex.id, data })
+    if (Object.keys(data).length && !nouveaux) misesAJour.push({ id: ex.id, data })
     else inchanges++
   }
 
