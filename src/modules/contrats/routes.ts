@@ -133,6 +133,13 @@ contratsRouter.get('/', async (_req, res) => {
   ok(res, liste.map((c) => toContratDto(c, dernieres.get(c.id) ?? null)))
 })
 
+// Fiche d'un contrat (même périmètre que la liste)
+contratsRouter.get('/:id', validate({ params: idParams }), async (_req, res) => {
+  const id = res.locals.params.id as string
+  if (!(await prisma.contrat.count({ where: { id, ...dansPerimetre(res.locals.user, 'contrats') } }))) throw new NotFoundError('Contrat introuvable')
+  ok(res, await dto(id))
+})
+
 /** Interventions importées qui citent ces contrats (code contrat) et n'y sont pas encore rattachées */
 async function rattacherInterventions(contrats: { id: string; numero: string }[]) {
   for (const c of contrats) await prisma.intervention.updateMany({ where: { contratId: null, contratCode: c.numero.toUpperCase() }, data: { contratId: c.id } })
