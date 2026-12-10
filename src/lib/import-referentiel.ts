@@ -196,3 +196,9 @@ export function resumeImport(simulation: boolean, total: number, plan: PlanImpor
 export async function parPaquets<T>(items: T[], taille: number, f: (paquet: T[]) => Promise<unknown>) {
   for (let i = 0; i < items.length; i += taille) await f(items.slice(i, i + taille))
 }
+
+/**
+ * ?nouveaux=1 (reprise des données) : seules les fiches absentes sont créées ; une fiche déjà présente
+ * n'est ni complétée ni modifiée, elle compte parmi les « déjà présentes ».
+ */
+export const nouveauxSeulement = (req: { query: Record<string, unknown> }) => req.query.nouveaux === '1'

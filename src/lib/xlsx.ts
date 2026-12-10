@@ -90,7 +90,7 @@ function lireLignes(feuille: string, partages: string[]): LigneTableur[] {
       const ref = /\br="([A-Z]+\d+)"/.exec(attrs)?.[1]
       const type = /\bt="([^"]+)"/.exec(attrs)?.[1]
       const corps = c[2] ?? ''
-      const v = /<v>([\s\S]*?)<\/v>/.exec(corps)?.[1]
+      const v = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(corps)?.[1]
       let valeur = ''
       if (type === 's') valeur = partages[Number(v)] ?? ''
       else if (type === 'inlineStr') valeur = texte(corps)

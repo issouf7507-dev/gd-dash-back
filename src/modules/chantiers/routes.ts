@@ -18,7 +18,7 @@ import { validate } from '../../middleware/validate.ts'
 import { dossierPhotos, ecrirePhoto, effacerPhotos, PHOTOS_MAX_PAR_OBSERVATION, TAILLE_MAX_PHOTO, typeImage } from './photos.ts'
 import { siteDto, siteSchema } from '../../lib/site.ts'
 import { heure, verifierPlage } from '../devis/schema.ts'
-import { parPaquets } from '../../lib/import-referentiel.ts'
+import { parPaquets, nouveauxSeulement } from '../../lib/import-referentiel.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { avecEquipe, changeValidation, demanderValidation, devisValide, informerDecision, VALIDEURS, validationCreation, valideChantier, verifierValideur, type ChantierAvecEquipe } from './validation.ts'
 import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle as cleImport, lireChantiers, trouverPersonne } from './import.ts'
@@ -216,6 +216,7 @@ chantiersRouter.get('/', async (_req, res) => {
  */
 chantiersRouter.post('/import', canImport, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
   const simulation = req.query.simulation === '1'
+  const nouveaux = nouveauxSeulement(req)
   const { lignes, erreurs } = lireChantiers(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
   const [existants, clients, personnes] = await Promise.all([
     prisma.chantier.findMany({ select: { id: true, numero: true, designation: true, adresse: true, chargeAffairesId: true, conducteurId: true, dateDebut: true, dateFin: true, montantMarcheHT: true, budget: true } }),
@@ -259,7 +260,7 @@ chantiersRouter.post('/import', canImport, express.raw({ type: () => true, limit
       if (l.dateFin && !memeJour(l.dateFin, existant.dateFin)) data.dateFin = l.dateFin
       // Le montant du marché vient de la grille budgétaire quand elle existe
       if (l.montantMarcheHT !== null && !existant.budget && l.montantMarcheHT !== existant.montantMarcheHT?.toNumber()) data.montantMarcheHT = l.montantMarcheHT
-      if (Object.keys(data).length) misesAJour.push({ id: existant.id, data })
+      if (Object.keys(data).length && !nouveaux) misesAJour.push({ id: existant.id, data })
       else inchanges++
       continue
     }
