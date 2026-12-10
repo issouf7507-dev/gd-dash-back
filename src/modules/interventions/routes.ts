@@ -32,6 +32,7 @@ const nombre = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
 export const toInterventionDto = (i: AvecEquipe) => ({
   id: i.id,
   numero: i.numero,
+  immeubleId: i.immeubleId,
   planification: planification.label(i.planification),
   categorie: categorie.label(i.categorie),
   clientId: i.clientId,

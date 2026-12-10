@@ -2,10 +2,12 @@
 // Statut, Date, Type, N°Facture, Client, Site, Désignation, Chargé d'Affaires, Conducteur Trx, Désignation Chantier,
 // Service, Montant HT, Règlement, Montant TTC, Chantier, Échéance, Référence/Objet, Activité…
 // Règles retenues :
-// - factures annulées, sans numéro, sans date ou à 0 € ignorées ; un numéro en double n'est lu qu'une fois ;
+// - factures sans numéro, sans date ou à 0 € ignorées ; un numéro en double n'est lu qu'une fois ;
 // - Type : Facture, Acompte ou Avoir (tout montant négatif est un avoir) ; vide : Facture ;
-// - statut « Validée » (elles le sont toutes dans l'ancien logiciel) ; délai de paiement = échéance − date ;
+// - statut : « Annulée » reste annulée (aucun règlement) ; Validée, Expédiée et Soldée sont des factures émises ;
+//   le statut ADCI est gardé tel quel ; délai de paiement = échéance − date ;
 // - réglé : tout le TTC si « Soldée », sinon la colonne Règlement ;
+// - établissement : G.D. PEINTURE RAVALEMENT pour les numéros FGDP…, sinon G.D. COUVERTURE ;
 // - aucun chantier n'est créé : le code chantier (CHT…, SAV…) et les infos utiles sont gardés sur la facture
 //   pour la rattacher au chantier existant, ou le créer plus tard depuis la facture.
 import { ValidationError } from '../../lib/app-error.ts'
@@ -48,9 +50,16 @@ export interface InfosImport {
   reference: string | null
 }
 
+export const ETABLISSEMENTS = { couverture: 'G.D. COUVERTURE', peinture: 'G.D. PEINTURE RAVALEMENT' } as const
+
 export interface LigneFacture {
   ligne: number
   numero: string
+  /** Annulée dans ADCI : reprise comme annulée, sans règlement */
+  annulee: boolean
+  /** Statut ADCI tel quel (Validée, Expédiée, Soldée, Annulée) */
+  statutOrigine: string | null
+  etablissement: string
   dateFacture: Date
   situation: string
   montantTTC: number
@@ -115,10 +124,7 @@ export function lireFacturesVente(fichier: Buffer): { lignes: LigneFacture[]; er
       continue
     }
     const statut = cle(brute('statut'))
-    if (statut.startsWith('annul')) {
-      ignorer(`${numero} : facture annulée, non importée`)
-      continue
-    }
+    const annulee = statut.startsWith('annul')
     const deja = vus.get(numero)
     if (deja) {
       ignorer(`${numero} déjà présente ligne ${deja} : ligne ignorée`)
@@ -140,7 +146,7 @@ export function lireFacturesVente(fichier: Buffer): { lignes: LigneFacture[]; er
     const delai = echeance ? Math.round((echeance.getTime() - dateFacture.getTime()) / 86_400_000) : null
     const signe = Math.sign(ttc)
     const regleFichier = Math.abs(nombre(brute('reglement')) ?? 0)
-    const regle = statut.startsWith('sold') ? ttc : signe * Math.min(regleFichier, Math.abs(ttc))
+    const regle = annulee ? 0 : statut.startsWith('sold') ? ttc : signe * Math.min(regleFichier, Math.abs(ttc))
     const code = texte(brute('chantier'), 50)?.toUpperCase().replace(/\s+/g, '') ?? null
     const designation = texte(brute('designationChantier'), 500) ?? texte(brute('designation'), 500)
     const activite = texte(brute('activite'), 200) ?? texte(brute('service'), 200)
@@ -148,6 +154,9 @@ export function lireFacturesVente(fichier: Buffer): { lignes: LigneFacture[]; er
     lignes.push({
       ligne: l.numero,
       numero,
+      annulee,
+      statutOrigine: texte(brute('statut'), 30),
+      etablissement: numero.startsWith('FGDP') ? ETABLISSEMENTS.peinture : ETABLISSEMENTS.couverture,
       dateFacture,
       situation: ttc < 0 ? 'Avoir' : (SITUATIONS[cle(brute('type'))] ?? 'Facture'),
       montantTTC: ttc,

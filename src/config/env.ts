@@ -14,6 +14,8 @@ const schema = z.object({
   CORS_ORIGIN: z.string().min(1),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET doit faire au moins 32 caractères'),
   SESSION_HOURS: z.coerce.number().positive().default(8),
+  /** Clé de chiffrement des données sensibles (codes d'accès), 32 octets en base64. Vide : dérivée de JWT_SECRET */
+  CLE_CHIFFREMENT: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
   /** Durée de la session quand « Se souvenir de moi » est coché à la connexion */
   SESSION_SOUVENIR_JOURS: z.coerce.number().positive().default(30),
 

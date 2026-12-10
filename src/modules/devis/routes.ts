@@ -17,11 +17,12 @@ import { devisSchema, toDate, toDevisCreate, toDevisData, verifierPlage, type De
 import { prevenirAffectesDevis, prevenirSuiviDevis } from './affectation.ts'
 import { avance, lireDevis } from './import.ts'
 import { alignerPlanification, doitEtreSansObjet } from './planification.ts'
-import { CLIENT_A_COMPLETER, cle as cleImport, trouverPersonne } from '../chantiers/import.ts'
+import { CLIENT_A_COMPLETER, cle as cleImport } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { parPaquets, nouveauxSeulement } from '../../lib/import-referentiel.ts'
 import { categorie as categorieLabel } from '../../lib/labels.ts'
 import { email } from '../../lib/email.ts'
+import { resolveurPersonnes } from '../../lib/correspondances.ts'
 
 export const devisRouter = Router()
 devisRouter.use(requireAuth)
@@ -102,10 +103,11 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
   const simulation = req.query.simulation === '1'
   const nouveaux = nouveauxSeulement(req)
   const { lignes, erreurs } = lireDevis(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
-  const [existants, clients, personnes, chantiers] = await Promise.all([
-    prisma.devis.findMany({ select: { id: true, numero: true, statutADCI: true, resultat: true, montantHT: true, conducteurId: true, valideLe: true, envoyeLe: true } }),
+  const [existants, clients, chantiers] = await Promise.all([
+    prisma.devis.findMany({
+      select: { id: true, numero: true, statutADCI: true, resultat: true, montantHT: true, conducteurId: true, chargeAffairesId: true, valideLe: true, envoyeLe: true, statutOrigine: true, etatOrigine: true, etablissement: true },
+    }),
     prisma.client.findMany({ select: { id: true, nom: true } }),
-    prisma.utilisateur.findMany({ select: { id: true, prenom: true, nom: true } }),
     prisma.chantier.findMany({ select: { id: true, numero: true, devisNumeros: true } }),
   ])
   const parNumero = new Map(existants.map((d) => [d.numero.toUpperCase(), d]))
@@ -113,16 +115,21 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
   const nomClient = (l: (typeof lignes)[number]) => l.client ?? CLIENT_A_COMPLETER
 
   const nouveauxClients = new Map<string, string>()
-  const inconnus = new Set<string>()
+  const { personne, inconnus, enregistrer } = await resolveurPersonnes()
   const creations: (Prisma.DevisCreateManyInput & { ligne: number; nomClient: string })[] = []
   const misesAJour: { id: string; data: Prisma.DevisUncheckedUpdateInput }[] = []
   let inchanges = 0
   for (const l of lignes) {
-    const conducteurId = trouverPersonne(l.conducteur, personnes)
-    if (l.conducteur && !conducteurId) inconnus.add(l.conducteur)
+    const conducteurId = personne(l.conducteur)
+    const chargeAffairesId = personne(l.chargeAffaires)
     const existant = parNumero.get(l.numero.toUpperCase())
     if (existant) {
       const data: Prisma.DevisUncheckedUpdateInput = {}
+      // Le statut ADCI réel est toujours repris (affiché à côté de l'étape GKF)
+      if (existant.statutOrigine !== l.statutOrigine) data.statutOrigine = l.statutOrigine
+      if (existant.etatOrigine !== l.etatOrigine) data.etatOrigine = l.etatOrigine
+      if (existant.etablissement !== l.etablissement) data.etablissement = l.etablissement
+      if (!existant.chargeAffairesId && chargeAffairesId) data.chargeAffairesId = chargeAffairesId
       if (avance(existant.statutADCI, l.statutADCI)) {
         data.statutADCI = l.statutADCI
         if (l.valideLe && !existant.valideLe) data.valideLe = l.valideLe
@@ -150,6 +157,10 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
       descriptif: l.descriptif,
       commentaires: l.commentaires,
       conducteurId,
+      chargeAffairesId,
+      statutOrigine: l.statutOrigine,
+      etatOrigine: l.etatOrigine,
+      etablissement: l.etablissement,
       montantHT: l.montantHT,
       statutADCI: l.statutADCI,
       resultat: l.resultat,
@@ -170,6 +181,7 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
   }
 
   if (!simulation) {
+    await enregistrer()
     if (nouveauxClients.size) {
       await prisma.client.createMany({ data: [...nouveauxClients.values()].map((nom) => ({ nom, type: typeDepuisFamille(null) })), skipDuplicates: true })
       for (const c of await prisma.client.findMany({ where: { nom: { in: [...nouveauxClients.values()] } }, select: { id: true, nom: true } }))
@@ -191,7 +203,8 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
     creations.length &&
       `Nouveaux devis : ${compte((c) => c.resultat === 'ACCEPTE')} acceptés, ${compte((c) => c.resultat === 'REFUSE')} refusés, ${compte((c) => c.statutADCI === 'ENVOYE' && c.resultat === 'EN_ATTENTE')} envoyés en attente de réponse, ${compte((c) => c.statutADCI === 'VALIDE')} validés, ${compte((c) => c.statutADCI === 'ANNULE')} annulés, ${compte((c) => c.statutADCI === 'NON_TRAITE' || c.statutADCI === 'EN_ATTENTE_VALIDATION')} à traiter`,
     liens.size && `${liens.size} chantier(s) existant(s) ${simulation ? 'seront reliés' : 'ont été reliés'} à leurs devis`,
-    inconnus.size && `Personnes non retrouvées parmi les utilisateurs (laissées vides) : ${[...inconnus].slice(0, 15).join(', ')}`,
+    inconnus.size &&
+      `Personnes non retrouvées parmi les utilisateurs (laissées vides, à associer dans Reprise des données › Correspondance des noms) : ${[...inconnus].slice(0, 15).join(', ')}`,
     'Statuts repris de l’ancien logiciel : Accepté / GAGNE → accepté, Perdu → refusé, « Annuler » → annulé, Expédié → envoyé, Chiffré « OK … » → validé, autres → à traiter.',
   ].filter((n): n is string => !!n)
 

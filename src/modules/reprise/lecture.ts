@@ -6,12 +6,13 @@ import { lireXlsx, type LigneTableur } from '../../lib/xlsx.ts'
 import { cle, dateExcel } from '../chantiers/import.ts'
 
 /** Les fichiers de la reprise, dans l'ordre où les charger (chaque étape s'appuie sur les précédentes) */
-export const TYPES_REPRISE = ['clients', 'contacts', 'chantiers', 'devis', 'factures', 'reglements', 'interventions'] as const
+export const TYPES_REPRISE = ['clients', 'contacts', 'chantiers', 'devis', 'factures', 'reglements', 'relances', 'interventions'] as const
 export type TypeReprise = (typeof TYPES_REPRISE)[number]
 
 /** En-têtes qui signent chaque export (comparés sans accents ni ponctuation) ; le premier type reconnu l'emporte */
 const SIGNATURES: [TypeReprise, string[][]][] = [
   ['reglements', [['reglementspercus'], ['resteaencaisser']]],
+  ['relances', [['nfacture', 'numerofacture', 'facture', 'piece', 'npiece'], ['daterelance', 'derniererelance', 'relancele', 'datederniererelance']]],
   ['factures', [['nfacture', 'numerofacture']]],
   ['devis', [['ndevis', 'numerodevis']]],
   ['interventions', [['clientdesignation', 'siteclientdesignation', 'dateprevisionnelle']]],
@@ -59,6 +60,19 @@ export function nombre(v: string | undefined): number | null {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : null
 }
 
+const nomPersonne = (v: string | undefined) => {
+  const n = propre(v, 200)
+  return n && !['anepassupprimer', 'gdcouverture'].includes(cle(n)) ? n : null
+}
+
+/** Type de la liste des règlements → situation GKF */
+function situationDe(v: string | undefined): string | null {
+  const t = cle(v ?? '')
+  const n = /^situationn?o?(\d+)$/.exec(t)?.[1]
+  if (n) return `S${n}`
+  return ({ facture: 'Facture', acompte: 'Acompte', avoir: 'Avoir' } as Record<string, string>)[t] ?? null
+}
+
 const email = (v: string | undefined) => /[^\s@,;<>()]+@[^\s@,;<>()]+\.[a-z]{2,}/i.exec(v ?? '')?.[0].toLowerCase().slice(0, 191) ?? null
 
 export interface LigneContact {
@@ -94,6 +108,55 @@ export function lireContacts(fichier: Buffer): { lignes: LigneContact[]; erreurs
   return { lignes, erreurs }
 }
 
+export interface LigneRelance {
+  ligne: number
+  numero: string
+  date: Date
+  niveau: 'R1' | 'R2' | 'R3' | 'MD' | null
+}
+
+/** « R2 », « Relance 3 », « 2ème relance », « Mise en demeure » → niveau (null si illisible) */
+export function niveauRelanceDe(v: string | undefined): LigneRelance['niveau'] {
+  const t = cle(v ?? '')
+  if (!t) return null
+  if (t.includes('demeure') || t === 'md') return 'MD'
+  const n = /([123])/.exec(t)?.[1]
+  return n ? (`R${n}` as 'R1' | 'R2' | 'R3') : null
+}
+
+/**
+ * Historique des relances de factures ADCI : N°Facture, Date relance, Niveau (facultatif).
+ * Plusieurs lignes pour une même facture : la plus récente est gardée.
+ */
+export function lireRelances(fichier: Buffer): { lignes: LigneRelance[]; erreurs: ErreurImport[] } {
+  const brut = lireXlsx(fichier)
+  const { debut, col } = colonnes(
+    brut,
+    {
+      numero: ['nfacture', 'numerofacture', 'facture', 'piece', 'npiece'],
+      date: ['daterelance', 'derniererelance', 'relancele', 'datederniererelance'],
+      niveau: ['niveau', 'niveaurelance', 'typerelance', 'relance', 'nrelance'],
+    },
+    ['numero', 'date'],
+    'Colonnes « N°Facture » et « Date relance » introuvables dans la première feuille du fichier',
+  )
+  const parNumero = new Map<string, LigneRelance>()
+  const erreurs: ErreurImport[] = []
+  for (const l of brut.slice(debut)) {
+    if (l.cellules.every((c) => !c.trim())) continue
+    const cellule = (c: keyof typeof col) => (col[c] === undefined ? undefined : l.cellules[col[c]!])
+    const numero = (cellule('numero') ?? '').trim().toUpperCase()
+    const date = dateExcel(cellule('date'))
+    if (!numero || !date) {
+      erreurs.push({ ligne: l.numero, message: !numero ? 'N° de facture vide : ligne ignorée' : `${numero} : date de relance absente` })
+      continue
+    }
+    const deja = parNumero.get(numero)
+    if (!deja || deja.date < date) parNumero.set(numero, { ligne: l.numero, numero, date, niveau: niveauRelanceDe(cellule('niveau')) })
+  }
+  return { lignes: [...parNumero.values()], erreurs }
+}
+
 export interface LigneReglement {
   ligne: number
   numero: string
@@ -102,6 +165,10 @@ export interface LigneReglement {
   montantFacture: number | null
   percus: number
   reste: number | null
+  /** Facture, Acompte, Situation N°2… → situation GKF (Facture, Acompte, S2…) */
+  situation: string | null
+  chargeAffaires: string | null
+  etablissement: string | null
 }
 
 /** Liste des règlements en cours : N°Facture, Date, Échéance, Montant Facture, Règlements Perçus, Reste à Encaisser */
@@ -116,6 +183,9 @@ export function lireReglements(fichier: Buffer): { lignes: LigneReglement[]; err
       montant: ['montantfacture', 'montantttc'],
       percus: ['reglementspercus', 'reglementpercu', 'regle'],
       reste: ['resteaencaisser', 'reste'],
+      type: ['type'],
+      chargeAffaires: ['chargedaffaires', 'chargeaffaires'],
+      etablissement: ['etablissement'],
     },
     ['numero', 'percus'],
     'Colonnes « N°Facture » et « Règlements Perçus » introuvables dans la première feuille du fichier',
@@ -144,6 +214,9 @@ export function lireReglements(fichier: Buffer): { lignes: LigneReglement[]; err
       montantFacture: nombre(cellule('montant')),
       percus: nombre(cellule('percus')) ?? 0,
       reste: nombre(cellule('reste')),
+      situation: situationDe(cellule('type')),
+      chargeAffaires: nomPersonne(cellule('chargeAffaires')),
+      etablissement: propre(cellule('etablissement'), 60)?.toUpperCase() ?? null,
     })
   }
   return { lignes, erreurs }

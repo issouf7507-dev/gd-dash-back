@@ -12,6 +12,7 @@ export interface Perimetre {
   interventions: Prisma.InterventionWhereInput
   factures: Prisma.FactureWhereInput
   contrats: Prisma.ContratWhereInput
+  immeubles: Prisma.ImmeubleWhereInput
 }
 
 /** Conditions de lecture de la personne ; null : elle voit tout */
@@ -25,7 +26,11 @@ export function perimetre(user: Lecteur): Perimetre | null {
   const interventions: Prisma.InterventionWhereInput = { OR: [{ devis }, { devisIssus: { some: devis } }, { contrat: contrats }] }
   // Facture : de l'un de ses chantiers ou de l'une de ses interventions
   const factures: Prisma.FactureWhereInput = { OR: [{ chantier: chantiers }, { intervention: interventions }] }
-  return { devis, chantiers, interventions, factures, contrats }
+  // Immeuble : celui de l'un de ses dossiers
+  const immeubles: Prisma.ImmeubleWhereInput = {
+    OR: [{ devis: { some: devis } }, { chantiers: { some: chantiers } }, { interventions: { some: interventions } }, { contrats: { some: contrats } }],
+  }
+  return { devis, chantiers, interventions, factures, contrats, immeubles }
 }
 
 /** Condition de la collection pour la personne ({} : tout) */

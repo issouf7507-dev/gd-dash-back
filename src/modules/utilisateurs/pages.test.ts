@@ -57,7 +57,7 @@ describe('pages par compte', () => {
   it('exactement les pages du rôle, ou null : rien de personnalisé', async () => {
     const r = await admin
       .patch(`/api/utilisateurs/${ids.conducteur}`)
-      .send({ pages: ['devis', 'interventions', 'chantiers', 'factures', 'planning', 'clients', 'fournisseurs', 'techniciens'] })
+      .send({ pages: ['devis', 'interventions', 'chantiers', 'factures', 'planning', 'clients', 'immeubles', 'fournisseurs', 'techniciens'] })
       .expect(200)
     expect(r.body.data.pages).toBeNull()
     await admin.patch(`/api/utilisateurs/${ids.adci}`).send({ pages: null }).expect(200)

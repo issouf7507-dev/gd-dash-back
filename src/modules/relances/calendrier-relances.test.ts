@@ -29,11 +29,22 @@ const facture = (relances: Partial<Relance>[] = [], f: Partial<Facture> = {}): F
 })
 
 describe('relanceDue', () => {
-  it('rien avant J+7, puis R1, R2, R3 selon le retard', () => {
+  it('rien avant J+7, puis R1 ; jamais de niveau sauté, même avec un long retard', () => {
     expect(relanceDue(facture(), '2026-10-07')).toBeNull()
     expect(relanceDue(facture(), '2026-10-08')).toBe('R1')
-    expect(relanceDue(facture(), '2026-10-16')).toBe('R2')
-    expect(relanceDue(facture(), '2026-10-31')).toBe('R3')
+    expect(relanceDue(facture(), '2026-10-31')).toBe('R1')
+    expect(relanceDue(facture([{ niveau: 'R1', date: '2026-10-08' }]), '2026-10-14')).toBeNull()
+    expect(relanceDue(facture([{ niveau: 'R1', date: '2026-10-08' }]), '2026-10-31')).toBe('R2')
+    expect(relanceDue(facture([{ niveau: 'R2', date: '2026-10-16' }]), '2026-10-30')).toBeNull()
+    expect(relanceDue(facture([{ niveau: 'R2', date: '2026-10-16' }]), '2026-10-31')).toBe('R3')
+  })
+
+  it('la dernière relance ADCI compte comme une relance partie (niveau inconnu : R1)', () => {
+    expect(relanceDue(facture([], { relanceOrigine: { date: '2026-10-28', niveau: 'R2' } }), '2026-10-31')).toBeNull()
+    expect(relanceDue(facture([], { relanceOrigine: { date: '2026-10-20', niveau: 'R2' } }), '2026-10-31')).toBe('R3')
+    expect(relanceDue(facture([], { relanceOrigine: { date: '2026-10-20', niveau: null } }), '2026-10-31')).toBe('R2')
+    // Une relance GKF plus récente l'emporte
+    expect(relanceDue(facture([{ niveau: 'R3', date: '2026-10-25' }], { relanceOrigine: { date: '2026-10-20', niveau: 'R1' } }), '2026-11-30')).toBeNull()
   })
 
   it('ne repropose pas un niveau déjà envoyé, ni une relance moins d’une semaine après la précédente', () => {
@@ -49,6 +60,6 @@ describe('relanceDue', () => {
 
   it('rien pour une facture réglée ou à valider', () => {
     expect(relanceDue(facture([], { reglements: [{ id: 'g', date: '2026-10-02', montant: 1000, mode: 'Virement' }] }), '2026-10-20')).toBeNull()
-    expect(relanceDue(facture([], { statut: 'À valider' }), '2026-10-20')).toBeNull()
+    expect(relanceDue(facture([], { statut: 'Brouillon' }), '2026-10-20')).toBeNull()
   })
 })
