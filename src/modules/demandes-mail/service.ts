@@ -236,6 +236,15 @@ const ANCIEN_MOTIF_IGNOREE = 'Ce mail ne ressemble pas à une demande de devis'
 
 export type ResultatTraitement = 'à traiter' | 'ignorée' | 'erreur' | 'déjà traitée'
 
+/** Mail déjà relevé, ou supprimé (indésirable) : la relève ne le reprend pas. */
+export async function dejaReleve(messageId: string) {
+  const [demande, supprime] = await Promise.all([
+    prisma.demandeMail.findUnique({ where: { messageId }, select: { id: true } }),
+    prisma.mailSupprime.findUnique({ where: { messageId }, select: { messageId: true } }),
+  ])
+  return !!(demande ?? supprime)
+}
+
 /** Traite un mail brut. Ne lève pas d'erreur : un mail illisible est enregistré en « Erreur ». */
 export async function traiterMail(brut: Buffer, ref: string): Promise<ResultatTraitement> {
   const empreinte = `sans-id:${createHash('sha256').update(brut).digest('hex').slice(0, 32)}`
@@ -244,6 +253,7 @@ export async function traiterMail(brut: Buffer, ref: string): Promise<ResultatTr
     mail = await decoderMail(brut, empreinte)
   } catch (err) {
     logger.warn({ err, ref }, 'demandes mail : mail illisible')
+    if (await prisma.mailSupprime.findUnique({ where: { messageId: empreinte }, select: { messageId: true } })) return 'déjà traitée'
     await prisma.demandeMail
       .create({
         data: {
@@ -265,7 +275,7 @@ export async function traiterMail(brut: Buffer, ref: string): Promise<ResultatTr
     return 'erreur'
   }
 
-  if (await prisma.demandeMail.findUnique({ where: { messageId: mail.messageId }, select: { id: true } })) return 'déjà traitée'
+  if (await dejaReleve(mail.messageId)) return 'déjà traitée'
 
   const { estUneDemande, boite, champs, reglement } = extraireDemande(mail)
   const clients = await prisma.client.findMany({ where: { actif: true }, select: { id: true, nom: true, email: true } })
@@ -348,6 +358,47 @@ export async function traiterMail(brut: Buffer, ref: string): Promise<ResultatTr
   return statut === StatutDemande.IGNOREE ? 'ignorée' : 'à traiter'
 }
 
+// ─── Suppression des mails indésirables ──────────────────────
+
+/**
+ * Supprime des mails jugés indésirables, avec leurs pièces jointes. Leur Message-ID est gardé dans
+ * `mails_supprimes` : la relève ne les réimporte pas. Les mails traités, ou qui portent l'accord ou le refus
+ * d'un devis, sont gardés (renvoyés dans `gardes`).
+ */
+export async function supprimerMails(ids: string[], supprimeParId: string) {
+  const mails = await prisma.demandeMail.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, messageId: true, expediteur: true, objet: true, recuLe: true, statut: true, pieces: true, _count: { select: { resultatsDevis: true } } },
+  })
+  const garde = (m: (typeof mails)[number]) => (STATUTS_TRAITES as StatutDemande[]).includes(m.statut) || m._count.resultatsDevis > 0
+  const aSupprimer = mails.filter((m) => !garde(m))
+  const gardes = mails.filter(garde).map((m) => ({ id: m.id, objet: m.objet }))
+  if (!aSupprimer.length) return { supprimes: 0, gardes }
+
+  const [, supprimes] = await prisma.$transaction([
+    prisma.mailSupprime.createMany({
+      data: aSupprimer.map((m) => ({ messageId: m.messageId, expediteur: m.expediteur, objet: m.objet, recuLe: m.recuLe, supprimeParId })),
+      skipDuplicates: true,
+    }),
+    // Statut revérifié : un mail traité entre-temps n'est pas supprimé
+    prisma.demandeMail.deleteMany({ where: { id: { in: aSupprimer.map((m) => m.id) }, statut: { notIn: STATUTS_TRAITES }, resultatsDevis: { none: {} } } }),
+  ])
+  const restants = new Set((await prisma.demandeMail.findMany({ where: { id: { in: aSupprimer.map((m) => m.id) } }, select: { id: true } })).map((m) => m.id))
+  const effaces = aSupprimer.filter((m) => !restants.has(m.id))
+  // Un mail gardé au dernier moment ne doit pas rester bloqué pour la relève
+  const rescapes = aSupprimer.filter((m) => restants.has(m.id))
+  if (rescapes.length) await prisma.mailSupprime.deleteMany({ where: { messageId: { in: rescapes.map((m) => m.messageId) } } })
+  await Promise.all(
+    effaces.flatMap((m) =>
+      (m.pieces as unknown as PieceStockee[]).map((p) =>
+        rm(path.join(dossierStockage(), path.basename(p.fichier)), { force: true }).catch((err) => logger.warn({ err, fichier: p.fichier }, 'demandes mail : pièce jointe non effacée')),
+      ),
+    ),
+  )
+  logger.info({ supprimes: supprimes.count, supprimeParId }, 'demandes mail : mails indésirables supprimés')
+  return { supprimes: supprimes.count, gardes: [...gardes, ...rescapes.map((m) => ({ id: m.id, objet: m.objet }))] }
+}
+
 // ─── Relève ──────────────────────────────────────────────────
 
 export interface EtatReleve {
@@ -372,8 +423,7 @@ export function relever(source = sourceConfiguree()): Promise<EtatReleve> {
     etat.derniereErreur = null
     const compte: Partial<Record<ResultatTraitement, number>> = {}
     try {
-      const dejaTraite = async (messageId: string) => !!(await prisma.demandeMail.findUnique({ where: { messageId }, select: { id: true } }))
-      const mails = await source.lire(dejaTraite, (p) => (etat.progression = p))
+      const mails = await source.lire(dejaReleve, (p) => (etat.progression = p))
       let i = 0
       for await (const m of mails) {
         // Une source qui fournit les mails un par un suit elle-même l'avancement (téléchargement)

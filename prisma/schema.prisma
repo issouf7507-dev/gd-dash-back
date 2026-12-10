@@ -1057,6 +1057,20 @@ model DemandeMail {
   @@map("demandes_mail")
 }
 
+/// Mail reçu supprimé (indésirable) : son Message-ID est gardé pour que la relève ne le réimporte pas
+model MailSupprime {
+  messageId     String   @id @db.VarChar(255)
+  expediteur    String   @db.VarChar(255)
+  objet         String   @db.VarChar(500)
+  recuLe        DateTime
+  /// Utilisateur qui l'a supprimé (sans lien : l'utilisateur peut être supprimé ensuite)
+  supprimeParId String?  @db.VarChar(191)
+  supprimeLe    DateTime @default(now())
+
+  @@index([supprimeLe])
+  @@map("mails_supprimes")
+}
+
 /// Mail envoyé depuis l'application (réponse à un mail reçu, ou nouveau mail), depuis GRAPH_BOITE
 model MailEnvoye {
   id          String       @id @default(cuid())

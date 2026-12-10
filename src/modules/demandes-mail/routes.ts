@@ -2,7 +2,7 @@ import { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
 import { partielSansDefauts } from '../../lib/crud.ts'
-import { BoiteDemande, OrigineDevis, StatutDemande, type CategorieDemande, type DemandeMail, type MailEnvoye, type Prisma, type Utilisateur } from '../../generated/prisma/client.ts'
+import { BoiteDemande, OrigineDevis, Role, StatutDemande, type CategorieDemande, type DemandeMail, type MailEnvoye, type Prisma, type Utilisateur } from '../../generated/prisma/client.ts'
 import { ConflictError, ForbiddenError, NotFoundError } from '../../lib/app-error.ts'
 import { env } from '../../config/env.ts'
 import { boiteDemande, statutDemande } from '../../lib/labels.ts'
@@ -10,7 +10,7 @@ import { isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { logger } from '../../lib/logger.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { aLaPage, requireAuth, requirePage } from '../../middleware/auth.ts'
+import { aLaPage, requireAuth, requirePage, requireRole } from '../../middleware/auth.ts'
 import type { NextFunction, Request, Response } from 'express'
 import { validate } from '../../middleware/validate.ts'
 import { toDevisDto } from '../devis/dto.ts'
@@ -39,6 +39,7 @@ import {
   etatReleve,
   interventionProposee,
   relever,
+  supprimerMails,
   type DonneesDemande,
   type PieceStockee,
 } from './service.ts'
@@ -49,7 +50,7 @@ export const demandesDevisRouter = Router()
 export const gereLesDemandes = (user: Utilisateur) => aLaPage(user, 'demandes')
 
 /** Chemins de l'API qui ne sont pas l'id d'une demande */
-const RESERVES = new Set(['etat', 'relever', 'categories', 'dossiers', 'fils', 'affecter', 'envoi', 'envoyer', 'envoyes', 'pieces-jointes'])
+const RESERVES = new Set(['etat', 'relever', 'categories', 'dossiers', 'fils', 'affecter', 'envoi', 'envoyer', 'envoyes', 'pieces-jointes', 'supprimer'])
 /** Lectures communes ouvertes à tous (listes : filtrées sur les demandes affectées à la personne) */
 const LECTURES = new Set(['/', '/etat', '/categories', '/dossiers', '/envoi'])
 const LECTURE_DEMANDE = /^\/([^/]+)(?:\/pieces\/\d+)?$/
@@ -746,6 +747,19 @@ demandesDevisRouter.post('/:id/ignorer', validate({ params: idParams }), async (
   await marquerTraitee(prisma, d.id, { statut: StatutDemande.IGNOREE, traiteParId: res.locals.user!.id, traiteLe: new Date() })
   ok(res, toDemandeDto(await trouver(d.id)))
 })
+
+/**
+ * Supprime des mails indésirables (Direction et Admin, comme les autres suppressions).
+ * La relève ne les réimporte pas ; les mails traités sont gardés et renvoyés dans `gardes`.
+ */
+demandesDevisRouter.post(
+  '/supprimer',
+  requireRole(Role.DIRECTION, Role.ADMIN),
+  validate({ body: z.object({ ids: z.array(z.string().min(1)).min(1).max(500) }) }),
+  async (_req, res) => {
+    ok(res, await supprimerMails(res.locals.body.ids, res.locals.user!.id))
+  },
+)
 
 /** Remet une demande ignorée dans la file « À traiter ». */
 demandesDevisRouter.post('/:id/reprendre', validate({ params: idParams }), async (_req, res) => {
