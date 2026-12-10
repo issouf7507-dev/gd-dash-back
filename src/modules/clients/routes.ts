@@ -10,7 +10,7 @@ import { Role, statutClient, typeClient } from '../../lib/labels.ts'
 import { isForeignKeyViolation, isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { emailOptionnel } from '../../lib/email.ts'
 
@@ -47,7 +47,8 @@ clientsRouter.use(requireAuth)
 
 // Création / modification : direction, admin, et ADCI (qui crée les clients à l'import des devis)
 const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI)
-const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
+// Suppression définitive : habilitation « suppression » (Direction et Admin par défaut)
+const canDelete = requireDroit('suppression')
 
 const idParams = z.object({ id: z.string().min(1) })
 const pct = z.number().min(0).max(100).nullable().default(null)

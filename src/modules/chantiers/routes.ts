@@ -13,7 +13,7 @@ import { categorie, Role, statutChantier, typeChantier, validationIntervention }
 import { isForeignKeyViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { dossierPhotos, ecrirePhoto, effacerPhotos, PHOTOS_MAX_PAR_OBSERVATION, TAILLE_MAX_PHOTO, typeImage } from './photos.ts'
 import { siteDto, siteSchema } from '../../lib/site.ts'
@@ -82,7 +82,8 @@ const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES)
 const canImport = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES, Role.ADCI)
 // Le journal est aussi tenu par les conducteurs de travaux
 const canWriteJournal = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES, Role.CONDUCTEUR)
-const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
+// Suppression définitive : habilitation « suppression » (Direction et Admin par défaut)
+const canDelete = requireDroit('suppression')
 const idParams = z.object({ id: z.string().min(1) })
 const date = z.iso.date().nullable()
 const euros = z.number().nonnegative().max(9_999_999_999).nullable()

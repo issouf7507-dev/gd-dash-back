@@ -141,7 +141,7 @@ describe('/api/utilisateurs (Admin uniquement)', () => {
     const res = await agent.get('/api/utilisateurs/annuaire')
     expect(res.status).toBe(200)
     expect(res.body.data).toHaveLength(4)
-    expect(Object.keys(res.body.data[0]).sort()).toEqual(['actif', 'email', 'id', 'nom', 'prenom', 'role'])
+    expect(Object.keys(res.body.data[0]).sort()).toEqual(['actif', 'email', 'fonctions', 'id', 'nom', 'prenom', 'role'])
   })
 
   it('liste les utilisateurs sans exposer les hash', async () => {

@@ -12,7 +12,7 @@ import { categorie, planification, Role, statutADCI, validationIntervention } fr
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { siteDto, siteSchema } from '../../lib/site.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { notifier } from '../notifications/routes.ts'
 import { lireInterventions } from './import.ts'
@@ -66,7 +66,8 @@ export const interventionsRouter = Router()
 interventionsRouter.use(requireAuth)
 
 const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.CONDUCTEUR, Role.ADCI)
-const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
+// Suppression définitive : habilitation « suppression » (Direction et Admin par défaut)
+const canDelete = requireDroit('suppression')
 /** Valident les interventions (équipe, heures, budget) */
 const VALIDEURS: Role[] = [Role.DIRECTION, Role.ADMIN]
 export const valideIntervention = (role: Role) => VALIDEURS.includes(role)

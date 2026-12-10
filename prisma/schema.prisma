@@ -248,6 +248,10 @@ model Utilisateur {
   choixMotDePasse Boolean  @default(false)
   /// Pages ouvertes à la personne (clés de @gd/shared/acces) ; vide : celles de son rôle
   pages           Json?
+  /// Fonctions (profils) cumulées : clés de @gd/shared/profils ; vide : habilitations de son rôle
+  fonctions       Json?
+  /// Habilitations accordées ou retirées à la personne : { accordes: [], retires: [] }
+  droits          Json?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
