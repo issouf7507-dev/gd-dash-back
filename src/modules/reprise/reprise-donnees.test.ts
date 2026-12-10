@@ -229,6 +229,8 @@ describe('correspondance des noms ADCI et rapport d’écart', () => {
       ['Validée', 'Facture', 'FGD26-07777', 'Absente', '01/10/26', '', '', 'ATRIUM GESTION', 0, 100, 120],
       ['Annulée', 'Facture', 'FGD26-07778', 'Annulée', '01/10/26', '', '', 'ATRIUM GESTION', 0, 100, 120],
     ])
+    // Rapports d'écart d'une session précédente sur la base de test : on part de zéro
+    await prisma.reglage.deleteMany({ where: { cle: { startsWith: 'reprise.ecart.' } } })
     const r = (await envoyer(admin, '/api/reprise/ecart', fichier).expect(200)).body.data
     expect(r.type).toBe('factures')
     expect(r.manquantes).toEqual(['FGD26-07777'])
