@@ -33,6 +33,7 @@ type FactureComplete = Prisma.FactureGetPayload<{ include: typeof avecDetails }>
 export const toFactureDto = (f: FactureComplete) => ({
   id: f.id,
   numero: f.numero,
+  immeubleId: f.immeubleId,
   chantierId: f.chantierId,
   /** Facture d'une intervention (SAV…) */
   interventionId: f.interventionId,

@@ -28,6 +28,7 @@ export function toDevisDto(d: Devis & { suivi?: Suivi[] }) {
   return {
     id: d.id,
     numero: d.numero,
+    immeubleId: d.immeubleId,
     dateReception: isoDate(d.dateReception),
     planification: planification.label(d.planification),
     categorie: categorie.label(d.categorie),

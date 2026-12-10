@@ -26,6 +26,7 @@ const plusRecente = (...d: (Date | null | undefined)[]) =>
 export const toContratDto = (c: ContratComplet, derniereIntervention: Date | null = null) => ({
   id: c.id,
   numero: c.numero,
+  immeubleId: c.immeubleId,
   etat: c.etat,
   adresse: c.adresse,
   dateDemarrage: isoDate(c.dateDemarrage),

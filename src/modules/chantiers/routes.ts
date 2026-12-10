@@ -28,6 +28,7 @@ const nombre = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
 export const toChantierDto = (c: ChantierAvecEquipe) => ({
   id: c.id,
   numero: c.numero,
+  immeubleId: c.immeubleId,
   type: typeChantier.label(c.type),
   designation: c.designation,
   devisNumeros: c.devisNumeros as string[],
