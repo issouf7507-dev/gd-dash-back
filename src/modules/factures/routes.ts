@@ -122,6 +122,14 @@ facturesRouter.get('/', async (_req, res) => {
   ok(res, list.map(toFactureDto))
 })
 
+// Fiche d'une facture (même périmètre que la liste)
+facturesRouter.get('/:id', validate({ params: idParams }), async (_req, res) => {
+  const id = res.locals.params.id as string
+  const f = await prisma.facture.findFirst({ where: { id, ...dansPerimetre(res.locals.user, 'factures') }, include: avecDetails })
+  if (!f) throw new NotFoundError('Facture introuvable')
+  ok(res, toFactureDto(f))
+})
+
 // Règlements et relances sont supprimés avec la facture (cascade)
 const idsSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) })
 facturesRouter.post('/supprimer', canDelete, validate({ body: idsSchema }), async (_req, res) => {
