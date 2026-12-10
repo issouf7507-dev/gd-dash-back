@@ -10,7 +10,9 @@ module.exports = {
       // fork, pas cluster : le mode cluster plante au démarrage avec une API en ES modules + --env-file.
       exec_mode: 'fork',
       node_args: '--env-file=.env --enable-source-maps',
-      max_memory_restart: '300M',
+      // 300M faisait redémarrer l'API en pleine journée (listes de 1 500 factures / devis) : Nginx répondait 502
+      // le temps du redémarrage. Garde-fou seulement contre une fuite.
+      max_memory_restart: '900M',
     },
   ],
 }

@@ -32,6 +32,7 @@ const nombre = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
 export const toInterventionDto = (i: AvecEquipe) => ({
   id: i.id,
   numero: i.numero,
+  immeubleId: i.immeubleId,
   planification: planification.label(i.planification),
   categorie: categorie.label(i.categorie),
   clientId: i.clientId,
@@ -169,6 +170,14 @@ export const mapInterventionError = erreurEcriture('Ce numéro d’intervention 
 interventionsRouter.get('/', async (_req, res) => {
   const list = await prisma.intervention.findMany({ where: dansPerimetre(res.locals.user, 'interventions'), orderBy: [{ datePassage: 'desc' }, { numero: 'desc' }], include: avecEquipe })
   ok(res, list.map(toInterventionDto))
+})
+
+// Fiche d'une intervention (même périmètre que la liste)
+interventionsRouter.get('/:id', validate({ params: idParams }), async (_req, res) => {
+  const id = res.locals.params.id as string
+  const i = await prisma.intervention.findFirst({ where: { id, ...dansPerimetre(res.locals.user, 'interventions') }, include: avecEquipe })
+  if (!i) throw new NotFoundError('Intervention introuvable')
+  ok(res, toInterventionDto(i))
 })
 
 const idsSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) })

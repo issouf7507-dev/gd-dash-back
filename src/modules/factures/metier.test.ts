@@ -167,7 +167,7 @@ describe('factures, règlements et relances', () => {
   it('création puis règlement', async () => {
     const res = await adci.post('/api/factures').send({ numero: 'FGD26-00001', chantierId: ids.chantier, situation: 'Acompte', dateFacture: '2026-10-01', montantTTC: 1000 })
     expect(res.status).toBe(201)
-    expect(res.body.data).toMatchObject({ statut: 'À valider', delaiPaiementJours: 15, reglements: [], relances: [] })
+    expect(res.body.data).toMatchObject({ statut: 'Brouillon', delaiPaiementJours: 15, reglements: [], relances: [] })
     ids.facture = res.body.data.id
 
     const reg = await adci.post(`/api/factures/${ids.facture}/reglements`).send({ date: '2026-10-10', montant: 400, mode: 'Virement' })
@@ -178,6 +178,17 @@ describe('factures, règlements et relances', () => {
 
   it('le conducteur n’a pas accès à la facturation en écriture', async () => {
     expect((await conducteur.patch(`/api/factures/${ids.facture}`).send({ statut: 'Validée' })).status).toBe(403)
+  })
+
+  it('envoi des relances bloqué tant que la Direction ne l’a pas débloqué', async () => {
+    await prisma.reglage.deleteMany({ where: { cle: 'relances.envoiBloque' } })
+    expect((await direction.get('/api/reglages').expect(200)).body.data).toEqual({ 'relances.envoiBloque': true })
+    const corps = { niveau: 'R1', destinataire: 'client', email: 'c@test.local', objet: 'Rappel', corps: 'Bonjour' }
+    expect((await direction.post(`/api/factures/${ids.facture}/relances`).send(corps)).status).toBe(409)
+    await adci.patch('/api/reglages').send({ 'relances.envoiBloque': false }).expect(403)
+    expect((await direction.patch('/api/reglages').send({ 'relances.envoiBloque': false }).expect(200)).body.data['relances.envoiBloque']).toBe(false)
+    // Un brouillon ne se relance pas
+    expect((await direction.post(`/api/factures/${ids.facture}/relances`).send(corps)).status).toBe(409)
   })
 
   it('validation, relance, suppression d’un règlement', async () => {

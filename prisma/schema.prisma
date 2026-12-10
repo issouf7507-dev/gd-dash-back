@@ -94,8 +94,11 @@ enum StatutChantier {
 
 /// Statut saisi. « En attente règlement », « Partiellement réglée », « En retard » et « Réglée » sont calculés.
 enum StatutFacture {
+  /// Brouillon : facture saisie, pas encore émise (libellé affiché « Brouillon »)
   A_VALIDER @map("À valider")
   VALIDEE   @map("Validée")
+  /// Annulée dans ADCI : ni règlement, ni retard, ni chiffre d'affaires
+  ANNULEE   @map("Annulée")
 }
 
 enum NiveauRelance {
@@ -279,6 +282,7 @@ model Utilisateur {
   equipes                 Equipe[]
 
   @@map("utilisateurs")
+  correspondancesOrigine CorrespondanceUtilisateur[]
 }
 
 /// Liens à usage unique (invitation, mot de passe oublié). Seul le hash du jeton est stocké.
@@ -345,6 +349,9 @@ model Client {
   contrats      Contrat[]
   agences       Agence[]
   contacts      Contact[]
+
+  /// Immeubles dont le client est le syndic ou le propriétaire
+  immeubles Immeuble[]
 
   @@index([groupeId])
   @@index([chargeAffairesId])
@@ -525,6 +532,11 @@ model Devis {
   heureFin              String?           @db.VarChar(5)
   statutConducteur      StatutConducteur?
   statutADCI            StatutADCI        @default(NON_TRAITE)
+  /// Statut et état tels que dans ADCI (Chiffré, Expédié, Accepté, Perdu · ENCOURS, GAGNE, OK TRAORE…), repris à chaque import
+  statutOrigine         String?           @db.VarChar(30)
+  etatOrigine           String?           @db.VarChar(50)
+  /// Établissement ADCI (G.D. COUVERTURE, G.D. PEINTURE RAVALEMENT)
+  etablissement         String?           @db.VarChar(60)
   validePar             String?           @db.VarChar(100)
   relance               RelanceDevis?
   commentaires          String            @db.Text
@@ -553,6 +565,10 @@ model Devis {
   imports       ImportMail[]
   demandes      DemandeMail[]
 
+  /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
+  immeubleId String?
+  immeuble   Immeuble? @relation(fields: [immeubleId], references: [id], onDelete: SetNull)
+
   @@index([statutADCI])
   @@index([resultat])
   @@index([datePassage])
@@ -560,6 +576,7 @@ model Devis {
   @@index([conducteurId])
   @@index([chargeAffairesId])
   @@index([interventionOrigineId])
+  @@index([immeubleId])
   @@map("devis")
 }
 
@@ -618,6 +635,10 @@ model Intervention {
   createdAt         DateTime               @default(now())
   updatedAt         DateTime               @updatedAt
 
+  /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
+  immeubleId String?
+  immeuble   Immeuble? @relation(fields: [immeubleId], references: [id], onDelete: SetNull)
+
   @@index([statutADCI])
   @@index([datePassage])
   @@index([clientId])
@@ -626,6 +647,7 @@ model Intervention {
   @@index([contratId])
   @@index([contratCode])
   @@index([validation])
+  @@index([immeubleId])
   @@map("interventions")
 }
 
@@ -710,6 +732,10 @@ model Chantier {
   demandes          DemandeMail[]
   heuresTechniciens HeureTechnicien[]
 
+  /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
+  immeubleId String?
+  immeuble   Immeuble? @relation(fields: [immeubleId], references: [id], onDelete: SetNull)
+
   @@index([statut])
   @@index([clientId])
   @@index([chargeAffairesId])
@@ -718,6 +744,7 @@ model Chantier {
   @@index([type])
   @@index([validation])
   @@index([valideurDemandeId])
+  @@index([immeubleId])
   @@map("chantiers")
 }
 
@@ -783,6 +810,13 @@ model Facture {
   fichierNom         String?       @db.VarChar(255)
   fichierType        String?       @db.VarChar(100)
   statut             StatutFacture @default(A_VALIDER)
+  /// Statut tel que dans ADCI (Validée, Expédiée, Soldée, Annulée), repris à chaque import
+  statutOrigine      String?       @db.VarChar(30)
+  /// Établissement ADCI (G.D. COUVERTURE, G.D. PEINTURE RAVALEMENT)
+  etablissement      String?       @db.VarChar(60)
+  /// Dernière relance faite dans ADCI (reprise) : comptée comme une relance partie
+  relanceOrigineLe     DateTime?   @db.Date
+  relanceOrigineNiveau NiveauRelance?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
@@ -790,11 +824,16 @@ model Facture {
   relances   Relance[]
   demandes   DemandeMail[]
 
+  /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
+  immeubleId String?
+  immeuble   Immeuble? @relation(fields: [immeubleId], references: [id], onDelete: SetNull)
+
   @@index([chantierId])
   @@index([interventionId])
   @@index([clientId])
   @@index([chantierCode])
   @@index([dateFacture])
+  @@index([immeubleId])
   @@map("factures")
 }
 
@@ -838,10 +877,15 @@ model Contrat {
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
 
+  /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
+  immeubleId String?
+  immeuble   Immeuble? @relation(fields: [immeubleId], references: [id], onDelete: SetNull)
+
   @@index([clientId])
   @@index([chantierId])
   @@index([chantierCode])
   @@index([devisId])
+  @@index([immeubleId])
   @@map("contrats")
 }
 
@@ -1503,4 +1547,78 @@ model ClassementCompte {
   updatedAt DateTime    @updatedAt
 
   @@map("classement_comptes")
+}
+
+/// Secteur géographique, calculé depuis le code postal (liste réglable)
+model Secteur {
+  id           String     @id @default(cuid())
+  code         String     @unique @db.VarChar(30)
+  libelle      String     @db.VarChar(100)
+  /// Codes postaux ou débuts de code postal ; le plus long qui correspond l'emporte
+  codesPostaux Json
+  ordre        Int        @default(0)
+  immeubles    Immeuble[]
+
+  @@map("secteurs")
+}
+
+/// Immeuble : une adresse de chantier unique, avec sa fiche technique et son secteur
+model Immeuble {
+  id              String         @id @default(cuid())
+  /// Voie normalisée + code postal (« 59 boulevard pereire|75017 »)
+  cle             String         @unique @db.VarChar(255)
+  adresse         String         @db.VarChar(500)
+  codePostal      String?        @db.VarChar(10)
+  ville           String?        @db.VarChar(100)
+  latitude        Float?
+  longitude       Float?
+  /// Nom de la résidence ou de l'immeuble
+  nom             String?        @db.VarChar(191)
+  /// Syndic ou propriétaire actuel
+  clientId        String?
+  client          Client?        @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  secteurId       String?
+  secteur         Secteur?       @relation(fields: [secteurId], references: [id], onDelete: SetNull)
+  /// Secteur choisi à la main : n'est plus recalculé depuis le code postal
+  secteurManuel   Boolean        @default(false)
+  /// Digicodes, clés, badges : chiffrés, chaque affichage est journalisé
+  codesAcces      String?        @db.Text
+  gardien         String?        @db.VarChar(255)
+  accesToiture    String?        @db.Text
+  typeCouverture  String?        @db.VarChar(50)
+  dtaAmiante      String?        @db.VarChar(50)
+  notesTechniques String?        @db.Text
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  devis           Devis[]
+  interventions   Intervention[]
+  chantiers       Chantier[]
+  contrats        Contrat[]
+  factures        Facture[]
+
+  @@index([clientId])
+  @@index([secteurId])
+  @@index([codePostal])
+  @@map("immeubles")
+}
+
+/// Nom d'une personne dans ADCI (« M TRAORE », « GANDEGA Kassa ») → utilisateur GKF
+model CorrespondanceUtilisateur {
+  nomOrigine    String       @id @db.VarChar(191)
+  utilisateurId String?
+  utilisateur   Utilisateur? @relation(fields: [utilisateurId], references: [id], onDelete: SetNull)
+  /// Confirmée par l'Admin : fait foi (utilisateur vide = personne hors GKF). Sinon, proposition rapprochée par le nom.
+  confirme      Boolean      @default(false)
+  updatedAt     DateTime     @updatedAt
+
+  @@map("correspondances_utilisateurs")
+}
+
+/// Réglages de l'application modifiables par la Direction (clé → valeur JSON)
+model Reglage {
+  cle       String   @id @db.VarChar(100)
+  valeur    Json
+  updatedAt DateTime @updatedAt
+
+  @@map("reglages")
 }

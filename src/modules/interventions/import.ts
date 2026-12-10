@@ -56,7 +56,9 @@ function texte(v: string | undefined, max: number): string | null {
 /** « 2026-03-15T08:00:00 » ou date Excel → minuit UTC */
 function datePassage(v: string | undefined): Date | null {
   const iso = /^(\d{4})-(\d{2})-(\d{2})T/.exec((v ?? '').trim())
-  return iso ? new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))) : dateExcel(v)
+  // « 0001-01-01T00:00:00 » : passage vide dans ADCI
+  if (iso) return Number(iso[1]) >= 1900 ? new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))) : null
+  return dateExcel(v)
 }
 
 export function etapeDepuis(etat: string | null): { planification: Planification; statutADCI: StatutADCI; avecDate: boolean } {

@@ -93,6 +93,19 @@ describe('lecture du fichier', () => {
   })
 })
 
+describe('dates vides de l’ancien logiciel', () => {
+  it('« 0001-01-01 » ou un passage vide ne deviennent pas le 01/01/1', () => {
+    const { lignes } = lireInterventions(
+      classeur([
+        ENTETE,
+        ['', 'INT26-0690', 'Planifiée', '', 'ATRIUM GESTION PARIS 16', '20 AVENUE DE MOZART 75016 PARIS', 'PARIS', 'G.D. COUVERTURE', '', 'PLOMBERIE', 'fuite', '0001-01-01T00:00:00'],
+        ['', 'INT26-0691', 'Planifiée', '0', 'ATRIUM GESTION', '1 rue X 75016 PARIS', 'PARIS', 'G.D. COUVERTURE', '', 'PLOMBERIE', 'fuite', ''],
+      ]),
+    )
+    expect(lignes.map((l) => l.datePassage)).toEqual([null, null])
+  })
+})
+
 describe('POST /api/interventions/import', () => {
   it('est refusé aux chargés d’affaires (comme la saisie des interventions)', async () => {
     await envoyer(charge, '/api/interventions/import?simulation=1').expect(403)

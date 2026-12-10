@@ -33,6 +33,7 @@ type FactureComplete = Prisma.FactureGetPayload<{ include: typeof avecDetails }>
 export const toFactureDto = (f: FactureComplete) => ({
   id: f.id,
   numero: f.numero,
+  immeubleId: f.immeubleId,
   chantierId: f.chantierId,
   /** Facture d'une intervention (SAV…) */
   interventionId: f.interventionId,
@@ -49,6 +50,15 @@ export const toFactureDto = (f: FactureComplete) => ({
   fichierNom: f.fichier ? f.fichierNom : null,
   delaiPaiementJours: f.delaiPaiementJours,
   statut: statutFacture.label(f.statut),
+  /** Statut tel que dans ADCI (Validée, Expédiée, Soldée, Annulée) */
+  statutOrigine: f.statutOrigine,
+  etablissement: f.etablissement,
+  /** Site de la facture dans ADCI (le chantier SAV regroupe des adresses différentes) */
+  site: ((f.infosImport as InfosImport | null) ?? null)?.site ?? null,
+  /** Chargé d'affaires ADCI (liste des règlements en cours) */
+  chargeAffairesOrigine: ((f.infosImport as InfosImport | null) ?? null)?.chargeAffaires ?? null,
+  /** Dernière relance faite dans ADCI (reprise) */
+  relanceOrigine: f.relanceOrigineLe ? { date: isoDate(f.relanceOrigineLe)!, niveau: f.relanceOrigineNiveau ? niveauRelance.label(f.relanceOrigineNiveau) : null } : null,
   reglements: f.reglements.map((r) => ({ id: r.id, date: isoDate(r.date)!, montant: Number(r.montant), mode: r.mode })),
   relances: f.relances.map((r) => ({
     id: r.id,
@@ -87,7 +97,7 @@ const schema = z.object({
   // Négatif pour un avoir ; 0 pour une facture annulée par avoir
   montantTTC: z.number().min(-9_999_999_999).max(9_999_999_999),
   delaiPaiementJours: z.number().int().min(0).max(365).default(15),
-  statut: z.enum(STATUTS_FACTURE_SAISIS).default('À valider'),
+  statut: z.enum(STATUTS_FACTURE_SAISIS).default('Brouillon'),
   montantHT: z.number().min(-9_999_999_999).max(9_999_999_999).nullable().default(null),
   /** Fichier déposé par POST /factures/lire */
   fichier: z.string().max(100).nullable().default(null),
@@ -117,9 +127,19 @@ async function verifierLiens(v: { chantierId?: string | null; interventionId?: s
   if (Object.keys(erreurs).length) throw new ValidationError({ body: { fieldErrors: erreurs } })
 }
 
-facturesRouter.get('/', async (_req, res) => {
-  const list = await prisma.facture.findMany({ where: dansPerimetre(res.locals.user, 'factures'), orderBy: [{ dateFacture: 'desc' }, { numero: 'desc' }], include: avecDetails })
+// Les factures annulées n'apparaissent qu'avec ?annulees=1 : elles ne comptent ni dans le dû, ni dans le chiffre d'affaires
+facturesRouter.get('/', async (req, res) => {
+  const annulees = req.query.annulees === '1'
+  const list = await prisma.facture.findMany({ where: { ...dansPerimetre(res.locals.user, 'factures'), ...(annulees ? { statut: 'ANNULEE' } : { statut: { not: 'ANNULEE' } }) }, orderBy: [{ dateFacture: 'desc' }, { numero: 'desc' }], include: avecDetails })
   ok(res, list.map(toFactureDto))
+})
+
+// Fiche d'une facture (même périmètre que la liste)
+facturesRouter.get('/:id', validate({ params: idParams }), async (_req, res) => {
+  const id = res.locals.params.id as string
+  const f = await prisma.facture.findFirst({ where: { id, ...dansPerimetre(res.locals.user, 'factures') }, include: avecDetails })
+  if (!f) throw new NotFoundError('Facture introuvable')
+  ok(res, toFactureDto(f))
 })
 
 // Règlements et relances sont supprimés avec la facture (cascade)
@@ -202,18 +222,53 @@ facturesRouter.delete('/:id', canDelete, validate({ params: idParams }), async (
 
 // ─── Import de la liste des factures de l'ancien logiciel ─────
 
+/** ADCI écrit le même chantier SAV « SAV26 » ou « SAV2026 » : les deux désignent le même code */
+export function chantierDuCode<T>(code: string | null, parCode: Map<string, T>): T | undefined {
+  if (!code) return undefined
+  const exact = parCode.get(code)
+  if (exact) return exact
+  const sav = /^SAV(?:20)?(\d{2})$/.exec(code)
+  return sav ? (parCode.get(`SAV20${sav[1]}`) ?? parCode.get(`SAV${sav[1]}`)) : undefined
+}
+
+/** Type ADCI (Facture, Acompte, Avoir) → situation GKF ; les situations S1…S9 saisies dans GKF sont gardées */
+export function situationReprise(actuelle: string, adci: string): string {
+  if (/^S\d$/.test(adci)) return adci
+  if (adci === 'Facture') return ['Acompte', 'Avoir', 'SOLDE'].includes(actuelle) ? 'Facture' : actuelle
+  return adci
+}
+
+const memeMontant = (a: unknown, b: number | null) => b === null || Math.abs(Number(a) - b) < 0.005
+
 /**
  * Import du fichier Excel des factures clients (fichier brut dans le corps) ; ?simulation=1 : sans rien écrire.
- * Factures nouvelles : créées avec leur règlement, rattachées à leur chantier s'il existe (même numéro), sinon gardées
- * avec le code chantier et les infos pour le créer. Factures déjà présentes (même numéro) : rattachées au chantier
- * s'il existe désormais, et le règlement complété ; rien n'est effacé ni dupliqué.
+ * ADCI fait foi : à chaque import, une facture déjà présente (même numéro) reprend le statut ADCI (annulée : sans
+ * règlement), les montants, le règlement, le type (Facture, Acompte, Avoir), le site et l'établissement. Les règlements
+ * saisis dans GKF sont gardés : seuls ceux venus d'un import sont ajustés. ?nouveaux=1 : seules les factures absentes
+ * sont créées. Factures nouvelles : rattachées à leur chantier s'il existe (même numéro), sinon gardées avec le code
+ * chantier et les infos pour le créer.
  */
 facturesRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
   const simulation = req.query.simulation === '1'
   const nouveaux = nouveauxSeulement(req)
   const { lignes, erreurs } = lireFacturesVente(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
   const [existantes, chantiers, clients] = await Promise.all([
-    prisma.facture.findMany({ select: { id: true, numero: true, chantierId: true, clientId: true, reglements: { select: { montant: true } } } }),
+    prisma.facture.findMany({
+      select: {
+        id: true,
+        numero: true,
+        chantierId: true,
+        clientId: true,
+        statut: true,
+        statutOrigine: true,
+        etablissement: true,
+        situation: true,
+        montantTTC: true,
+        montantHT: true,
+        infosImport: true,
+        reglements: { select: { id: true, montant: true, mode: true } },
+      },
+    }),
     prisma.chantier.findMany({ select: { id: true, numero: true, clientId: true } }),
     prisma.client.findMany({ select: { id: true, nom: true } }),
   ])
@@ -232,26 +287,67 @@ facturesRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
     return echeance < aujourdhui ? echeance : aujourdhui
   }
   const reglement = (montant: number, date: Date) => ({ date, montant, mode: 'Import' })
+  const arrondi = (n: number) => Math.round(n * 100) / 100
 
   const creations: typeof lignes = []
-  const misesAJour: { id: string; data: Prisma.FactureUncheckedUpdateInput }[] = []
+  const misesAJour: { id: string; data: Prisma.FactureUncheckedUpdateInput; supprimerReglements: string[] }[] = []
+  const ecarts = { annulees: [] as string[], statuts: [] as string[], montants: [] as string[], reglements: [] as string[], types: [] as string[], conflits: [] as string[] }
   let inchanges = 0
   for (const l of lignes) {
-    const chantier = l.chantierCode ? chantierParCode.get(l.chantierCode) : undefined
+    const chantier = chantierDuCode(l.chantierCode, chantierParCode)
     const existante = parNumero.get(l.numero)
     if (!existante) {
       creations.push(l)
       continue
     }
+    if (nouveaux) {
+      inchanges++
+      continue
+    }
     const data: Prisma.FactureUncheckedUpdateInput = {}
+    let supprimerReglements: string[] = []
     if (!existante.chantierId && chantier) data.chantierId = chantier.id
     if (!existante.clientId && l.client && clientParCle.has(cle(l.client))) data.clientId = clientParCle.get(cle(l.client))
-    const dejaRegle = existante.reglements.reduce((s, r) => s + Number(r.montant), 0)
-    const manque = Math.round((l.regle - dejaRegle) * 100) / 100
-    if (manque !== 0 && Math.abs(l.regle) > Math.abs(dejaRegle)) data.reglements = { create: reglement(manque, dateReglement(l)) }
-    if (Object.keys(data).length && !nouveaux) misesAJour.push({ id: existante.id, data })
+    const statut = l.annulee ? 'ANNULEE' : 'VALIDEE'
+    if (existante.statut !== statut) {
+      data.statut = statut
+      ;(l.annulee ? ecarts.annulees : ecarts.statuts).push(l.numero)
+    }
+    if (existante.statutOrigine !== l.statutOrigine) data.statutOrigine = l.statutOrigine
+    if (existante.etablissement !== l.etablissement) data.etablissement = l.etablissement
+    if (!memeMontant(existante.montantTTC, l.montantTTC) || !memeMontant(existante.montantHT, l.montantHT)) {
+      data.montantTTC = l.montantTTC
+      if (l.montantHT !== null) data.montantHT = l.montantHT
+      ecarts.montants.push(l.numero)
+    }
+    const situation = situationReprise(existante.situation, l.situation)
+    if (situation !== existante.situation) {
+      data.situation = situation
+      ecarts.types.push(l.numero)
+    }
+    const infos = (existante.infosImport as InfosImport | null) ?? null
+    if (!infos || (Object.keys(l.infos) as (keyof InfosImport)[]).some((k) => l.infos[k] !== null && infos[k] !== l.infos[k]))
+      data.infosImport = { ...(infos ?? {}), ...Object.fromEntries(Object.entries(l.infos).filter(([, v]) => v !== null)) }
+
+    // Règlement : celui d'ADCI. Les règlements saisis dans GKF restent ; ceux d'un import sont ajustés.
+    const total = arrondi(existante.reglements.reduce((s, r) => s + Number(r.montant), 0))
+    if (!memeMontant(total, l.regle)) {
+      const importes = existante.reglements.filter((r) => r.mode === 'Import')
+      const autres = arrondi(total - importes.reduce((s, r) => s + Number(r.montant), 0))
+      const manque = arrondi(l.regle - autres)
+      if (Math.abs(autres) > Math.abs(l.regle) + 0.005) ecarts.conflits.push(l.numero)
+      else {
+        supprimerReglements = importes.map((r) => r.id)
+        if (manque !== 0) data.reglements = { create: reglement(manque, dateReglement(l)) }
+        ecarts.reglements.push(l.numero)
+      }
+    }
+    if (Object.keys(data).length || supprimerReglements.length) misesAJour.push({ id: existante.id, data, supprimerReglements })
     else inchanges++
   }
+  // Factures de GKF absentes du fichier ADCI (même numérotation) : signalées, jamais supprimées
+  const lus = new Set(lignes.map((l) => l.numero))
+  const absentesAdci = existantes.filter((f) => /^(FGD|AGD|ADG)/i.test(f.numero) && !lus.has(f.numero.toUpperCase()) && f.statut !== 'ANNULEE').map((f) => f.numero)
 
   if (!simulation) {
     if (nouveauxClients.size) {
@@ -262,7 +358,7 @@ facturesRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
     await parPaquets(creations, 100, (paquet) =>
       prisma.$transaction(
         paquet.map((l) => {
-          const chantier = l.chantierCode ? chantierParCode.get(l.chantierCode) : undefined
+          const chantier = chantierDuCode(l.chantierCode, chantierParCode)
           return prisma.facture.create({
             data: {
               numero: l.numero,
@@ -275,26 +371,45 @@ facturesRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
               montantTTC: l.montantTTC,
               montantHT: l.montantHT,
               delaiPaiementJours: l.delaiPaiementJours,
-              statut: 'VALIDEE',
+              statut: l.annulee ? 'ANNULEE' : 'VALIDEE',
+              statutOrigine: l.statutOrigine,
+              etablissement: l.etablissement,
               ...(l.regle !== 0 && { reglements: { create: reglement(l.regle, dateReglement(l)) } }),
             },
           })
         }),
       ),
     ).catch(mapError)
-    await parPaquets(misesAJour, 100, (paquet) => prisma.$transaction(paquet.map((m) => prisma.facture.update({ where: { id: m.id }, data: m.data }))))
+    await parPaquets(misesAJour, 100, (paquet) =>
+      prisma.$transaction(
+        paquet.flatMap((m) => [
+          ...(m.supprimerReglements.length ? [prisma.reglement.deleteMany({ where: { id: { in: m.supprimerReglements } } })] : []),
+          prisma.facture.update({ where: { id: m.id }, data: m.data }),
+        ]),
+      ),
+    )
   }
 
-  const sansChantier = creations.filter((l) => !l.chantierCode || !chantierParCode.has(l.chantierCode))
+  const sansChantier = creations.filter((l) => !chantierDuCode(l.chantierCode, chantierParCode))
   const codesACreer = new Set(sansChantier.map((l) => l.chantierCode).filter((c): c is string => !!c && /^CHT/.test(c)))
   const sav = sansChantier.filter((l) => !l.chantierCode || !/^CHT/.test(l.chantierCode)).length
   const fait = simulation ? 'seront' : 'ont été'
+  const lister = (t: string[]) => `${t.slice(0, 12).join(', ')}${t.length > 12 ? '…' : ''}`
+  const annuleesCreees = creations.filter((l) => l.annulee).length
   const notes = [
     nouveauxClients.size && `${nouveauxClients.size} client(s) absent(s) de la base ${simulation ? 'seront créés' : 'ont été créés'} : ${[...nouveauxClients.values()].slice(0, 15).join(', ')}${nouveauxClients.size > 15 ? '…' : ''}`,
     creations.length - sansChantier.length && `${creations.length - sansChantier.length} facture(s) ${fait} rattachées à leur chantier.`,
     codesACreer.size &&
       `${sansChantier.length - sav} facture(s) citent ${codesACreer.size} chantier(s) absent(s) de l’application : aucun chantier n’est créé, chaque facture propose « Créer le chantier » (prérempli).`,
     sav && `${sav} facture(s) SAV ou sans chantier : gardées avec leur client, à rattacher à un chantier si besoin.`,
+    annuleesCreees && `${annuleesCreees} facture(s) annulée(s) dans ADCI ${fait} reprises comme annulées, sans règlement.`,
+    ecarts.annulees.length && `${ecarts.annulees.length} facture(s) annulée(s) dans ADCI ${simulation ? 'passeront' : 'sont passées'} en « Annulée », règlement importé retiré : ${lister(ecarts.annulees)}`,
+    ecarts.statuts.length && `${ecarts.statuts.length} facture(s) émise(s) dans ADCI ${simulation ? 'passeront' : 'sont passées'} en « Validée » (elles comptent en retard après l’échéance) : ${lister(ecarts.statuts)}`,
+    ecarts.montants.length && `${ecarts.montants.length} montant(s) ${simulation ? 'seront repris' : 'repris'} d’ADCI : ${lister(ecarts.montants)}`,
+    ecarts.reglements.length && `${ecarts.reglements.length} règlement(s) ${simulation ? 'seront alignés' : 'alignés'} sur ADCI : ${lister(ecarts.reglements)}`,
+    ecarts.types.length && `${ecarts.types.length} type(s) de facture ${simulation ? 'seront repris' : 'repris'} d’ADCI (Facture, Acompte, Avoir) : ${lister(ecarts.types)}`,
+    ecarts.conflits.length && `${ecarts.conflits.length} facture(s) dont les règlements saisis dans GKF dépassent ADCI : non modifiées, à vérifier : ${lister(ecarts.conflits)}`,
+    absentesAdci.length && `${absentesAdci.length} facture(s) de GKF absente(s) de ce fichier ADCI (rien n’est supprimé) : ${lister(absentesAdci)}`,
     creations.some((l) => l.regle !== 0) && 'Règlements repris du fichier (factures soldées : réglées en totalité), datés de l’échéance.',
   ].filter((n): n is string => !!n)
 
@@ -308,6 +423,7 @@ facturesRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
     renommes: [],
     erreurs: erreurs.slice(0, 100),
     notes,
+    ecarts: { ...ecarts, absentesAdci },
     apercu: creations.slice(0, 8).map((l) => ({
       ligne: l.ligne,
       code: l.numero,
