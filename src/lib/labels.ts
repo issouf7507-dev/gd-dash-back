@@ -186,7 +186,7 @@ export const statutChantier = mapping<StatutChantier, StatutChantierLabel>({
   ANNULE: 'Annulé',
   CLOTURE: 'Clôturé',
 })
-export const statutFacture = mapping<StatutFacture, StatutFactureSaisi>({ A_VALIDER: 'À valider', VALIDEE: 'Validée' })
+export const statutFacture = mapping<StatutFacture, StatutFactureSaisi>({ A_VALIDER: 'Brouillon', VALIDEE: 'Validée', ANNULEE: 'Annulée' })
 export const niveauRelance = mapping<NiveauRelance, NiveauRelanceLabel>({ R1: 'R1', R2: 'R2', R3: 'R3', MD: 'MD' })
 export const destinataireRelance = mapping<DestinataireRelance, Relance['destinataire']>({
   CLIENT: 'client',

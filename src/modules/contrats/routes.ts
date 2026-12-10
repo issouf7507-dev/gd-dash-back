@@ -12,9 +12,10 @@ import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
-import { cle, trouverPersonne } from '../chantiers/import.ts'
+import { cle } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { lireContrats } from './import.ts'
+import { resolveurPersonnes } from '../../lib/correspondances.ts'
 
 type ContratComplet = Contrat & { passages: ContratPassage[] }
 const avecPassages = { passages: { orderBy: { ordre: 'asc' } } } satisfies Prisma.ContratInclude
@@ -191,11 +192,10 @@ contratsRouter.post('/supprimer', canDelete, validate({ body: idsSchema }), asyn
 contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
   const simulation = req.query.simulation === '1'
   const { lignes, erreurs } = lireContrats(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
-  const [existants, chantiers, clients, personnes] = await Promise.all([
+  const [existants, chantiers, clients] = await Promise.all([
     prisma.contrat.findMany(),
     prisma.chantier.findMany({ select: { id: true, numero: true, adresse: true, codePostal: true, ville: true } }),
     prisma.client.findMany({ select: { id: true, nom: true } }),
-    prisma.utilisateur.findMany({ select: { id: true, prenom: true, nom: true } }),
   ])
   const parNumero = new Map(existants.map((c) => [c.numero.toUpperCase(), c]))
   const chantierParCode = new Map(chantiers.map((c) => [c.numero.toUpperCase(), c.id]))
@@ -204,12 +204,7 @@ contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
 
   const nouveauxClients = new Map<string, string>()
   for (const l of lignes) if (l.client && !clientParCle.has(cle(l.client)) && !nouveauxClients.has(cle(l.client))) nouveauxClients.set(cle(l.client), l.client)
-  const inconnus = new Set<string>()
-  const personne = (nom: string | null) => {
-    const id = trouverPersonne(nom, personnes)
-    if (nom && !id) inconnus.add(nom)
-    return id
-  }
+  const { personne, inconnus, enregistrer } = await resolveurPersonnes()
 
   type Plan = { ligne: (typeof lignes)[number]; chargeAffairesId: string | null; chantierId: string | null }
   const creations: Plan[] = []
@@ -242,6 +237,7 @@ contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
   }
 
   if (!simulation) {
+    await enregistrer()
     if (nouveauxClients.size) {
       await prisma.client.createMany({ data: [...nouveauxClients.values()].map((nom) => ({ nom, type: typeDepuisFamille(null) })), skipDuplicates: true })
       for (const c of await prisma.client.findMany({ where: { nom: { in: [...nouveauxClients.values()] } }, select: { id: true, nom: true } }))

@@ -12,6 +12,8 @@ import { requireAuth } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { canWrite, charger, toFactureDto } from '../factures/routes.ts'
 import { email } from '../../lib/email.ts'
+import { ConflictError } from '../../lib/app-error.ts'
+import { reglage } from '../reglages/routes.ts'
 
 export const relancesRouter = Router()
 relancesRouter.use(requireAuth)
@@ -35,7 +37,10 @@ relancesRouter.get('/relances/envoi', (_req, res) => {
 // Un échec d'envoi est aussi noté, avec sa cause : la réponse reste 201 et le front lit `statutEnvoi`.
 relancesRouter.post('/:id/relances', canWrite, validate({ params: idParams, body: relanceSchema }), async (_req, res) => {
   const factureId = res.locals.params.id as string
-  await charger(factureId)
+  // Bloqué par la Direction tant que l'historique des relances ADCI n'est pas repris : une R3 envoyée à tort vaut mise en demeure
+  if (await reglage('relances.envoiBloque')) throw new ConflictError('L’envoi des relances est bloqué par la Direction (historique des relances ADCI à reprendre)')
+  const facture = await charger(factureId)
+  if (facture.statut !== 'VALIDEE') throw new ConflictError('Seule une facture validée peut être relancée')
   const { niveau, destinataire, ...r } = res.locals.body as z.infer<typeof relanceSchema>
   let erreur: string | null = null
   if (envoiParServeur()) {

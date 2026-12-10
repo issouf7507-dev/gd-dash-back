@@ -137,6 +137,41 @@ describe('règlements en cours', () => {
   })
 })
 
+describe('chargé d’affaires, type et relances repris d’ADCI', () => {
+  it('règlements en cours : chargé d’affaires (jamais un nom par défaut), situation et établissement', async () => {
+    const fichier = classeur([
+      ['Type', 'N°Facture', 'Date', 'Échéance', 'Montant Facture', 'Règlements Perçus', 'Reste à Encaisser', 'Client', "Chargé d'Affaires", 'Établissement'],
+      ['Situation N°2', 'FGD26-00001', '01/10/26', '31/10/26', 1000, 300, 700, 'ATRIUM GESTION', 'MALAMINA GANDEGA', 'G.D. COUVERTURE'],
+      ['Facture', 'FGD26-00002', '01/10/26', '31/10/26', 500, 0, 500, 'ATRIUM GESTION', 'A NE PAS SUPPRIMER', 'G.D. PEINTURE RAVALEMENT'],
+    ])
+    const r = await envoyer(admin, '/api/reprise/reglements', fichier).expect(200)
+    expect(r.body.data.misAJour).toBe(2)
+    const f1 = (await admin.get('/api/factures').expect(200)).body.data.find((f: { numero: string }) => f.numero === 'FGD26-00001')
+    expect(f1).toMatchObject({ situation: 'S2', chargeAffairesOrigine: 'MALAMINA GANDEGA', etablissement: 'G.D. COUVERTURE' })
+    const f2 = await prisma.facture.findUniqueOrThrow({ where: { numero: 'FGD26-00002' } })
+    expect(f2).toMatchObject({ etablissement: 'G.D. PEINTURE RAVALEMENT', infosImport: null })
+  })
+
+  it('relances : la dernière relance ADCI de chaque facture est gardée, jamais remplacée par une plus ancienne', async () => {
+    const fichier = classeur([
+      ['N°Facture', 'Date relance', 'Niveau'],
+      ['FGD26-00001', '24/09/26', 'Relance 1'],
+      ['FGD26-00001', '10/10/26', '2ème relance'],
+      ['FGD26-00002', '12/10/26', ''],
+      ['FGD26-07777', '12/10/26', 'R1'],
+    ])
+    expect(detecterType(fichier).type).toBe('relances')
+    const r = await envoyer(admin, '/api/reprise/relances', fichier).expect(200)
+    expect(r.body.data).toMatchObject({ misAJour: 2, ignores: 1 })
+    expect(r.body.data.notes.join(' ')).toContain('FGD26-07777')
+    const liste = (await admin.get('/api/factures').expect(200)).body.data as { numero: string; relanceOrigine: unknown }[]
+    expect(liste.find((f) => f.numero === 'FGD26-00001')?.relanceOrigine).toEqual({ date: '2026-10-10', niveau: 'R2' })
+    expect(liste.find((f) => f.numero === 'FGD26-00002')?.relanceOrigine).toEqual({ date: '2026-10-12', niveau: null })
+    const ancien = classeur([['N°Facture', 'Date relance'], ['FGD26-00001', '01/09/26']])
+    expect((await envoyer(admin, '/api/reprise/relances', ancien).expect(200)).body.data).toMatchObject({ misAJour: 0, inchanges: 1 })
+  })
+})
+
 describe('imports en mode « nouveaux seulement »', () => {
   it('ne complète pas un client existant, crée les absents', async () => {
     const fichier = classeur([
@@ -160,5 +195,47 @@ describe('imports en mode « nouveaux seulement »', () => {
     expect(r.body.data).toMatchObject({ crees: 1, misAJour: 0, inchanges: 1 })
     const f2 = await prisma.facture.findUniqueOrThrow({ where: { numero: 'FGD26-00002' }, include: { reglements: true } })
     expect(f2.reglements).toHaveLength(0)
+  })
+})
+
+describe('correspondance des noms ADCI et rapport d’écart', () => {
+  it('un nom confirmé par l’Admin fait foi aux imports suivants (vide : personne hors GKF)', async () => {
+    const devis = (charge: string) =>
+      classeur([
+        ['Statut', 'Etat', 'N°Devis', 'Désignation', 'Date', 'Site', 'Client', 'Etablissement', 'Montant HT', "Chargé d'Affaires", 'Conducteur Trx'],
+        ['Chiffré', 'ENCOURS', `DGD26-${charge.length}`, 'Toiture', '46366', '1 rue X 75009 Paris', 'ATRIUM GESTION', 'G.D. COUVERTURE', '100', charge, 'A NE PAS SUPPRIMER'],
+      ])
+    await prisma.correspondanceUtilisateur.deleteMany()
+    await prisma.utilisateur.create({ data: { prenom: 'Kassa', nom: 'GANDEGA', email: 'kg@test.local', role: Role.CHARGE_AFFAIRES, passwordHash: 'x' } })
+    await envoyer(admin, '/api/devis/import', devis('MALAMINA GANDEGA')).expect(200)
+    // Nom inconnu : enregistré, sans utilisateur ; jamais un nom par défaut
+    const liste = (await admin.get('/api/reprise/correspondances').expect(200)).body.data as { nomOrigine: string; utilisateurId: string | null; confirme: boolean }[]
+    expect(liste.find((c) => c.nomOrigine === 'MALAMINA GANDEGA')).toEqual({ nomOrigine: 'MALAMINA GANDEGA', utilisateurId: null, confirme: false })
+    expect(liste.some((c) => c.nomOrigine === 'A NE PAS SUPPRIMER')).toBe(false)
+    const d = await prisma.devis.findFirstOrThrow({ where: { numero: 'DGD26-16' } })
+    expect(d).toMatchObject({ chargeAffairesId: null, statutOrigine: 'Chiffré', etatOrigine: 'ENCOURS', etablissement: 'G.D. COUVERTURE' })
+
+    const kassa = await prisma.utilisateur.findUniqueOrThrow({ where: { email: 'kg@test.local' } })
+    await admin.put('/api/reprise/correspondances').send({ nomOrigine: 'MALAMINA GANDEGA', utilisateurId: kassa.id }).expect(200)
+    await adci.put('/api/reprise/correspondances').send({ nomOrigine: 'MALAMINA GANDEGA', utilisateurId: null }).expect(403)
+    await envoyer(admin, '/api/devis/import', devis('MALAMINA GANDEGA')).expect(200)
+    expect((await prisma.devis.findFirstOrThrow({ where: { numero: 'DGD26-16' } })).chargeAffairesId).toBe(kassa.id)
+  })
+
+  it('écart : compte, manquantes et absentes de chaque côté, gardé pour être revu', async () => {
+    const fichier = classeur([
+      ['Statut', 'Type', 'N°Facture', 'Désignation', 'Date', 'Chantier', 'Site', 'Client', 'Règlement', 'Montant HT', 'Montant TTC'],
+      ['Validée', 'Facture', 'FGD26-00002', 'Gouttière', '01/10/26', '', '', 'ATRIUM GESTION', 0, 450, 540],
+      ['Validée', 'Facture', 'FGD26-07777', 'Absente', '01/10/26', '', '', 'ATRIUM GESTION', 0, 100, 120],
+      ['Annulée', 'Facture', 'FGD26-07778', 'Annulée', '01/10/26', '', '', 'ATRIUM GESTION', 0, 100, 120],
+    ])
+    const r = (await envoyer(admin, '/api/reprise/ecart', fichier).expect(200)).body.data
+    expect(r.type).toBe('factures')
+    expect(r.manquantes).toEqual(['FGD26-07777'])
+    expect(r.absentes).toEqual(expect.arrayContaining(['FGD26-00001']))
+    expect(r.differences).toEqual([{ numero: 'FGD26-00002', champ: 'Montant TTC', adci: '540,00', gkf: '500,00' }])
+    expect(r.lignes[0]).toMatchObject({ libelle: 'Factures (hors annulées)', adci: 2 })
+    expect(await prisma.facture.findUnique({ where: { numero: 'FGD26-07777' } })).toBeNull()
+    expect((await admin.get('/api/reprise/ecart').expect(200)).body.data).toMatchObject([{ type: 'factures' }])
   })
 })

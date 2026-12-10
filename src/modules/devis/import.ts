@@ -27,6 +27,7 @@ const ENTETES = {
   dateRemise: ['dateremise'],
   objet: ['referenceobjet', 'objet', 'reference'],
   activite: ['activite'],
+  etablissement: ['etablissement'],
 } as const
 type Colonne = keyof typeof ENTETES
 
@@ -52,6 +53,12 @@ export interface LigneDevis {
   envoyeLe: Date | null
   /** Code du chantier lié dans l'ancien logiciel (CHT…) */
   chantier: string | null
+  /** Chargé d'affaires ADCI (nom tel quel) */
+  chargeAffaires: string | null
+  /** Statut et état tels que dans ADCI */
+  statutOrigine: string | null
+  etatOrigine: string | null
+  etablissement: string | null
 }
 
 const bidon = (s: string) => cle(s) === 'anepassupprimer' || s.trim() === '><' || s.trim() === '//'
@@ -171,6 +178,10 @@ export function lireDevis(fichier: Buffer): { lignes: LigneDevis[]; erreurs: Err
       montantHT: montant(brute('montant')),
       ...etapeDepuis(texte(brute('statut'), 50) ?? '', etat, date, remise),
       chantier: chantier && /^CHTP?\d{2}-\d+$/i.test(chantier) ? chantier.toUpperCase() : null,
+      chargeAffaires: charge,
+      statutOrigine: texte(brute('statut'), 30),
+      etatOrigine: etat || null,
+      etablissement: texte(brute('etablissement'), 60)?.toUpperCase() ?? (/^DGDP/i.test(numero) ? 'G.D. PEINTURE RAVALEMENT' : 'G.D. COUVERTURE'),
     })
   }
   return { lignes, erreurs }

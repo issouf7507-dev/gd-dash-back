@@ -80,13 +80,17 @@ export function dateExcel(v: string | undefined): Date | null {
   if (!s) return null
   if (/^\d+(\.\d+)?$/.test(s)) {
     const n = Math.floor(Number(s))
-    return n > 0 ? new Date(Date.UTC(1899, 11, 30) + n * 86_400_000) : null
+    // Numéro de série Excel : en dessous de 1900 (« 1 », « 0 »), une date vide
+    return n > 366 ? new Date(Date.UTC(1899, 11, 30) + n * 86_400_000) : null
   }
   // JJ/MM/AAAA ou JJ/MM/AA (« 16/10/25 00:00 » : années 2000)
   const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\b/.exec(s)
-  if (m) return new Date(Date.UTC(m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]), Number(m[2]) - 1, Number(m[1])))
+  if (m) {
+    const an = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3])
+    return an >= 1900 ? new Date(Date.UTC(an, Number(m[2]) - 1, Number(m[1]))) : null
+  }
   const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s)
-  return iso ? new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))) : null
+  return iso && Number(iso[1]) >= 1900 ? new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))) : null
 }
 
 function montant(v: string | undefined): number | null {

@@ -45,6 +45,10 @@ export function toDevisDto(d: Devis & { suivi?: Suivi[] }) {
     heureFin: d.heureFin,
     statutConducteur: d.statutConducteur ? statutConducteur.label(d.statutConducteur) : null,
     statutADCI: statutADCI.label(d.statutADCI),
+    /** Statut et état tels que dans ADCI (Chiffré, Expédié, Accepté, Perdu · ENCOURS, GAGNE…) */
+    statutOrigine: d.statutOrigine,
+    etatOrigine: d.etatOrigine,
+    etablissement: d.etablissement,
     validePar: d.validePar,
     relance: d.relance ? relanceDevis.label(d.relance) : null,
     commentaires: d.commentaires,

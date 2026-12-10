@@ -94,8 +94,11 @@ enum StatutChantier {
 
 /// Statut saisi. « En attente règlement », « Partiellement réglée », « En retard » et « Réglée » sont calculés.
 enum StatutFacture {
+  /// Brouillon : facture saisie, pas encore émise (libellé affiché « Brouillon »)
   A_VALIDER @map("À valider")
   VALIDEE   @map("Validée")
+  /// Annulée dans ADCI : ni règlement, ni retard, ni chiffre d'affaires
+  ANNULEE   @map("Annulée")
 }
 
 enum NiveauRelance {
@@ -279,6 +282,7 @@ model Utilisateur {
   equipes                 Equipe[]
 
   @@map("utilisateurs")
+  correspondancesOrigine CorrespondanceUtilisateur[]
 }
 
 /// Liens à usage unique (invitation, mot de passe oublié). Seul le hash du jeton est stocké.
@@ -528,6 +532,11 @@ model Devis {
   heureFin              String?           @db.VarChar(5)
   statutConducteur      StatutConducteur?
   statutADCI            StatutADCI        @default(NON_TRAITE)
+  /// Statut et état tels que dans ADCI (Chiffré, Expédié, Accepté, Perdu · ENCOURS, GAGNE, OK TRAORE…), repris à chaque import
+  statutOrigine         String?           @db.VarChar(30)
+  etatOrigine           String?           @db.VarChar(50)
+  /// Établissement ADCI (G.D. COUVERTURE, G.D. PEINTURE RAVALEMENT)
+  etablissement         String?           @db.VarChar(60)
   validePar             String?           @db.VarChar(100)
   relance               RelanceDevis?
   commentaires          String            @db.Text
@@ -801,6 +810,13 @@ model Facture {
   fichierNom         String?       @db.VarChar(255)
   fichierType        String?       @db.VarChar(100)
   statut             StatutFacture @default(A_VALIDER)
+  /// Statut tel que dans ADCI (Validée, Expédiée, Soldée, Annulée), repris à chaque import
+  statutOrigine      String?       @db.VarChar(30)
+  /// Établissement ADCI (G.D. COUVERTURE, G.D. PEINTURE RAVALEMENT)
+  etablissement      String?       @db.VarChar(60)
+  /// Dernière relance faite dans ADCI (reprise) : comptée comme une relance partie
+  relanceOrigineLe     DateTime?   @db.Date
+  relanceOrigineNiveau NiveauRelance?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
@@ -1584,4 +1600,25 @@ model Immeuble {
   @@index([secteurId])
   @@index([codePostal])
   @@map("immeubles")
+}
+
+/// Nom d'une personne dans ADCI (« M TRAORE », « GANDEGA Kassa ») → utilisateur GKF
+model CorrespondanceUtilisateur {
+  nomOrigine    String       @id @db.VarChar(191)
+  utilisateurId String?
+  utilisateur   Utilisateur? @relation(fields: [utilisateurId], references: [id], onDelete: SetNull)
+  /// Confirmée par l'Admin : fait foi (utilisateur vide = personne hors GKF). Sinon, proposition rapprochée par le nom.
+  confirme      Boolean      @default(false)
+  updatedAt     DateTime     @updatedAt
+
+  @@map("correspondances_utilisateurs")
+}
+
+/// Réglages de l'application modifiables par la Direction (clé → valeur JSON)
+model Reglage {
+  cle       String   @id @db.VarChar(100)
+  valeur    Json
+  updatedAt DateTime @updatedAt
+
+  @@map("reglages")
 }
