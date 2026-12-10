@@ -1,3 +1,4 @@
+import compression from 'compression'
 import cookieParser from 'cookie-parser'
 import cors from 'cors'
 import express from 'express'
@@ -14,6 +15,8 @@ export function createApp() {
   app.disable('x-powered-by')
   app.set('trust proxy', 1) // derrière Nginx en production
   app.use(helmet())
+  // Listes complètes (devis, factures, clients) rechargées chaque minute : le JSON compressé pèse 5 à 10 fois moins
+  app.use(compression())
   app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }))
   app.use(express.json({ limit: '1mb' }))
   app.use(cookieParser())

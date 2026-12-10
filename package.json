@@ -19,6 +19,7 @@
     "import:exemples": "node --env-file-if-exists=.env --import tsx src/modules/import-mail/generer-exemples.ts"
   },
   "devDependencies": {
+    "@types/compression": "^1.8.1",
     "@types/cookie-parser": "^1.4.10",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
@@ -39,6 +40,7 @@
     "@node-rs/argon2": "^2.2.2",
     "@prisma/adapter-mariadb": "7.10.0",
     "@prisma/client": "7.10.0",
+    "compression": "^1.8.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "express": "^5.2.1",
