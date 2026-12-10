@@ -10,10 +10,14 @@ import { ok } from '../../lib/response.ts'
 import { requireAuth, requirePage } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { lireClasseurGestion } from './import-classeur.ts'
+import { acomptesRouter } from './acomptes/routes.ts'
+import { pennylaneRouter } from './pennylane/routes.ts'
 
 export const gestionRouter = Router()
 // Salaires compris : page « Gestion financière », ouverte par défaut à la Direction et à l'Admin
 gestionRouter.use(requireAuth, requirePage('gestion'))
+gestionRouter.use('/acomptes', acomptesRouter)
+gestionRouter.use('/pennylane', pennylaneRouter)
 
 /* ─── Validation ────────────────────────────────────────── */
 

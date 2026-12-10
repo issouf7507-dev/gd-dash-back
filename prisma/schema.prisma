@@ -1354,3 +1354,153 @@ model EvenementAgenda {
   @@unique([source, sourceId])
   @@map("evenements_agenda")
 }
+
+/// Prise en compte d'un acompte de démarrage dans le CA (validation obligatoire, contre le double comptage)
+enum StatutAcompte {
+  /// Repris de l'historique (classeur) : ses quotes-parts sont visibles mais ne modifient pas le CA
+  REPRIS     @map("Repris")
+  /// Nouvel acompte importé : échéancier calculé, impact sur le CA à valider
+  A_VALIDER  @map("À valider")
+  /// Validé : ses quotes-parts prévues s'ajoutent au CA de leur mois
+  INTEGRE    @map("Intégré au CA")
+  /// Validé : déjà compté dans le CA de base, aucun impact
+  CA_DE_BASE @map("Dans le CA de base")
+}
+
+enum OrigineEcheance {
+  /// Montant réellement saisi dans l'historique : déjà dans le CA de base
+  HISTORIQUE @map("Historique")
+  /// Quote-part à venir (calculée ou reprise)
+  PREVUE     @map("Prévue")
+}
+
+/// Acompte de démarrage : son montant HT est ventilé mois par mois sur la durée des travaux
+model AcompteDemarrage {
+  id          String            @id @default(cuid())
+  /// Référence de la facture d'acompte (ex. FGD26-01022)
+  facture     String            @unique @db.VarChar(50)
+  /// N° ou libellé du chantier, tel qu'importé
+  chantier    String?           @db.VarChar(191)
+  dateFacture DateTime?         @db.Date
+  montantHT   Decimal           @db.Decimal(12, 2)
+  /// Premier mois de ventilation (1er du mois)
+  debut       DateTime?         @db.Date
+  dureeMois   Int?
+  statut      StatutAcompte
+  /// Anomalies signalées (classeur ou contrôles), en texte
+  anomalies   Json
+  /// Origine : { fichier, feuille, ligne }
+  source      Json
+  importId    String?
+  import      ImportGestion?    @relation(fields: [importId], references: [id], onDelete: SetNull)
+  valideParId String?           @db.VarChar(191)
+  valideLe    DateTime?
+  echeances   EcheanceAcompte[]
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@index([statut])
+  @@map("acomptes_demarrage")
+}
+
+/// Quote-part mensuelle d'un acompte
+model EcheanceAcompte {
+  id          String               @id @default(cuid())
+  acompteId   String
+  acompte     AcompteDemarrage     @relation(fields: [acompteId], references: [id], onDelete: Cascade)
+  /// 1er du mois
+  mois        DateTime             @db.Date
+  montant     Decimal              @db.Decimal(12, 2)
+  origine     OrigineEcheance
+  corrections CorrectionEcheance[]
+
+  @@unique([acompteId, mois])
+  @@index([mois])
+  @@map("echeances_acompte")
+}
+
+/// Correction d'une échéance : ancienne et nouvelle valeur, motif, auteur
+model CorrectionEcheance {
+  id         String          @id @default(cuid())
+  echeanceId String
+  echeance   EcheanceAcompte @relation(fields: [echeanceId], references: [id], onDelete: Cascade)
+  ancien     Decimal         @db.Decimal(12, 2)
+  nouveau    Decimal         @db.Decimal(12, 2)
+  motif      String          @db.VarChar(500)
+  parNom     String          @db.VarChar(120)
+  le         DateTime        @default(now())
+
+  @@index([echeanceId])
+  @@map("corrections_echeance")
+}
+
+enum TypeImportGestion {
+  ACOMPTES  @map("Acomptes")
+  PENNYLANE @map("Pennylane")
+}
+
+/// Fichier importé dans la gestion : son empreinte évite de l'intégrer deux fois
+model ImportGestion {
+  id         String             @id @default(cuid())
+  type       TypeImportGestion
+  fichier    String             @db.VarChar(255)
+  /// SHA-256 du fichier
+  empreinte  String             @db.Char(64)
+  /// Mois importé (Pennylane), 1er du mois
+  periode    DateTime?          @db.Date
+  lignes     Int
+  /// Totaux par poste, options de lecture
+  resume     Json
+  /// Remplacé par un import corrigé du même mois
+  remplaceLe DateTime?
+  parNom     String             @db.VarChar(120)
+  le         DateTime           @default(now())
+  acomptes   AcompteDemarrage[]
+  charges    ChargePennylane[]
+
+  @@index([type, periode])
+  @@index([empreinte])
+  @@map("imports_gestion")
+}
+
+/// Poste du tableau de bord auquel un compte de charges est rattaché
+enum PosteCharge {
+  MAIN_OEUVRE    @map("Main-d’œuvre")
+  MATERIAUX      @map("Matériaux")
+  SOUS_TRAITANCE @map("Sous-traitance")
+  AUTRES_FRAIS   @map("Autres frais")
+  FRAIS_GENERAUX @map("Frais généraux")
+  /// Hors suivi des charges (produits, bilan, comptes écartés)
+  HORS_SUIVI     @map("Hors suivi")
+}
+
+/// Ligne de charges d'un mois importée de Pennylane (montant du mois, signe des écritures conservé)
+model ChargePennylane {
+  id       String        @id @default(cuid())
+  importId String
+  import   ImportGestion @relation(fields: [importId], references: [id], onDelete: Cascade)
+  mois     DateTime      @db.Date
+  compte   String        @db.VarChar(20)
+  libelle  String        @db.VarChar(255)
+  tiers    String?       @db.VarChar(191)
+  /// Axes de ventilation présents dans le fichier : { nom: valeur }
+  axes     Json
+  montant  Decimal       @db.Decimal(12, 2)
+  poste    PosteCharge
+  /// N° de la ligne dans le fichier
+  ligne    Int
+
+  @@index([importId])
+  @@index([mois, compte])
+  @@map("charges_pennylane")
+}
+
+/// Grille de classement : compte (ou début de compte) → poste du tableau de bord
+model ClassementCompte {
+  compte    String      @id @db.VarChar(20)
+  poste     PosteCharge
+  libelle   String?     @db.VarChar(255)
+  updatedAt DateTime    @updatedAt
+
+  @@map("classement_comptes")
+}
