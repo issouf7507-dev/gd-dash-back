@@ -14,6 +14,8 @@ const schema = z.object({
   CORS_ORIGIN: z.string().min(1),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET doit faire au moins 32 caractères'),
   SESSION_HOURS: z.coerce.number().positive().default(8),
+  /** Durée de la session quand « Se souvenir de moi » est coché à la connexion */
+  SESSION_SOUVENIR_JOURS: z.coerce.number().positive().default(30),
 
   // Import des devis depuis les mails SolutionsBTP (voir .claude/tasks/PLAN_IMPORT_DEVIS_MAIL.md)
   /** off : désactivé · dossier : lit des fichiers .eml (développement) · imap : lit une boîte mail (Gmail…) */
