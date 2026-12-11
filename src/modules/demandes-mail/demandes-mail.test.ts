@@ -480,10 +480,10 @@ describe('relève et traitement', () => {
     const dto = (await adci.get(`/api/demandes-devis/${d.id}`).expect(200)).body.data
     expect(dto.interventionProposee).toMatchObject({ clientId: 'c-foncia', adresse: '1 ALLEE DES LILAS 92110 CLICHY', numero: '' })
     await adci.post(`/api/demandes-devis/${d.id}/creer-intervention`).send(dto.interventionProposee).expect(400)
-    const res = await adci.post(`/api/demandes-devis/${d.id}/creer-intervention`).send({ ...dto.interventionProposee, numero: 'INT-T-001' }).expect(201)
+    const res = await adci.post(`/api/demandes-devis/${d.id}/creer-intervention`).send({ ...dto.interventionProposee, numero: 'INT-T-001', heuresPrevues: 2 }).expect(201)
     expect(res.body.data).toMatchObject({ numero: 'INT-T-001', clientId: 'c-foncia' })
     expect((await adci.get(`/api/demandes-devis/${d.id}`).expect(200)).body.data).toMatchObject({ statut: 'Intervention créée', interventionId: res.body.data.id })
-    await adci.post(`/api/demandes-devis/${d.id}/creer-intervention`).send({ ...dto.interventionProposee, numero: 'INT-T-002' }).expect(409)
+    await adci.post(`/api/demandes-devis/${d.id}/creer-intervention`).send({ ...dto.interventionProposee, numero: 'INT-T-002', heuresPrevues: 2 }).expect(409)
     await adci.post(`/api/demandes-devis/${d.id}/boite`).send({ boite: 'Devis' }).expect(409)
     // Même référence que l'ordre de service relevé : on ne fausse pas le test des fils
     await prisma.demandeMail.delete({ where: { id: d.id } })

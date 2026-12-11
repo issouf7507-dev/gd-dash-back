@@ -9,7 +9,8 @@ import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { lireClasseur } from '../../lib/xlsx.ts'
 import { posteDe } from './pennylane/routes.ts'
-import { ecrireClasseur, type Cellule } from '../../lib/xlsx-ecriture.ts'
+import { ecrireClasseur, zip, type Cellule } from '../../lib/xlsx-ecriture.ts'
+import { lirePennylane } from './pennylane/lecture.ts'
 
 if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests doivent tourner sur la base gd_test')
 
@@ -175,6 +176,47 @@ describe('import Pennylane', () => {
     expect(posteDe('604000000', grille)).toBe('SOUS_TRAITANCE')
     expect(posteDe('604510000', grille)).toBe('SOUS_TRAITANCE')
     expect(posteDe('628800000', grille)).toBe('FRAIS_GENERAUX')
+  })
+
+  it('export natif Pennylane : relations Target avant Id, « N° de compte », colonnes N-1, comptes à 10 chiffres', async () => {
+    // Disposition exacte de « Balance mensuelle » exportée par Pennylane (texte en ligne, pas de sharedStrings)
+    const c = (ref: string, v: string | number) =>
+      typeof v === 'number' ? `<c r="${ref}"><v>${v}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t>${v}</t></is></c>`
+    const ligne = (n: number, valeurs: (string | number)[]) =>
+      `<row r="${n}">${valeurs.map((v, i) => c(`${String.fromCharCode(65 + i)}${n}`, v)).join('')}</row>`
+    const feuille = [
+      ['N° de compte', 'Libellé de compte', 'Solde', 'Solde N-1', 'Octobre 2031', 'Octobre 2030', 'Novembre 2031', 'Novembre 2030'],
+      ['6045000000', 'Management fees', 3000, 2500, 1500, 1200, 1500, 1300],
+      ['6040400000', 'Sous traitance - Couverture', 900, 800, 400, 300, 500, 500],
+      ['421SDUPONT', 'DUPONT JEAN', -10, 0, -10, 0, 0, 0],
+    ]
+      .map((v, i) => ligne(i + 1, v))
+      .join('')
+    const ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    const fichier = zip([
+      { nom: 'xl/worksheets/sheet1.xml', contenu: Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><worksheet ${ns}><sheetData>${feuille}</sheetData></worksheet>`) },
+      { nom: 'xl/workbook.xml', contenu: Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><workbook ${ns}><sheets><sheet sheetId="1" name="Balance ventilée" r:id="rId1"></sheet></sheets></workbook>`) },
+      {
+        nom: 'xl/_rels/workbook.xml.rels',
+        contenu: Buffer.from(
+          '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="worksheets/sheet1.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Id="rId1"/></Relationships>',
+        ),
+      },
+    ])
+    const l = lirePennylane(fichier)
+    expect(l.feuille).toBe('Balance ventilée')
+    expect(l.disposition).toBe('colonnesMois')
+    expect(l.axes).toEqual([])
+    expect(l.moisDisponibles).toEqual(['2031-10', '2031-11'])
+    expect(l.lignes.filter((x) => x.mois === '2031-11').map((x) => [x.compte, x.montant])).toEqual([
+      ['6045000000', 1500],
+      ['6040400000', 500],
+      ['421SDUPONT', 0],
+    ])
+    // Comptes à 10 chiffres classés comme leurs équivalents à 9 chiffres de la grille
+    const grille = await prisma.classementCompte.findMany({ select: { compte: true, poste: true } })
+    expect(posteDe('6045000000', grille)).toBe('FRAIS_GENERAUX')
+    expect(posteDe('6040400000', grille)).toBe('SOUS_TRAITANCE')
   })
 
   const balance = (fg: number) =>

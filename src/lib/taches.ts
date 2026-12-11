@@ -105,6 +105,8 @@ export interface Regle {
   description?: string
   /** Fonction du responsable désigné d'office (s'il est le seul à l'avoir) */
   fonction?: string
+  /** Responsable désigné d'office (prioritaire sur la fonction) */
+  responsableId?: string | null
   /** Faut-il une tâche ouverte ? Sinon celle qui existe est terminée (opération faite) ou annulée */
   ouverte: boolean
   /** Dossier abandonné (annulé, supprimé) : la tâche ouverte est annulée, pas terminée */
@@ -116,7 +118,7 @@ export async function synchroniserRegle(r: Regle) {
   try {
     const ouverte = await prisma.tache.findFirst({ where: { regle: r.regle, dossierId: r.dossierId, statut: { notIn: STATUTS_CLOS_CLES } } })
     if (r.ouverte && !ouverte) {
-      const responsableId = r.fonction ? await seulTitulaire(r.fonction) : null
+      const responsableId = r.responsableId || (r.fonction ? await seulTitulaire(r.fonction) : null)
       await creerTache(
         {
           intitule: `${r.intitule} · ${r.dossierNumero}`.slice(0, 200),
@@ -156,13 +158,21 @@ export async function synchroniserRegle(r: Regle) {
 
 /* ─── Règles du lot 1 ───────────────────────────────────── */
 
-type InterventionPourRegle = { id: string; numero: string; datePassage: Date | null; technicienId: string | null; planification: string; statutADCI: string }
+type InterventionPourRegle = {
+  id: string
+  numero: string
+  datePassage: Date | null
+  technicienId: string | null
+  planification: string
+  statutADCI: string
+  issue?: string | null
+}
 
 /** Intervention à programmer → « Affecter les ressources » (responsable planning) ; terminée dès qu'elle a une date et un technicien */
 export function regleAffectationIntervention(i: InterventionPourRegle, supprimee = false) {
   const abandon = supprimee || i.planification === 'ANNULE' || i.statutADCI === 'ANNULE'
   // Facturée ou terminée dans l'ancien logiciel : plus rien à programmer (tâche terminée)
-  const close = i.statutADCI === 'FACTURE' || i.statutADCI === 'TERMINE'
+  const close = i.statutADCI === 'FACTURE' || i.statutADCI === 'TERMINE' || !!i.issue
   return synchroniserRegle({
     regle: 'intervention.affectation',
     module: 'intervention',
@@ -172,6 +182,35 @@ export function regleAffectationIntervention(i: InterventionPourRegle, supprimee
     description: 'Intervention à programmer : date de passage et technicien.',
     fonction: 'responsable-planning',
     ouverte: !abandon && !close && (!i.datePassage || !i.technicienId),
+    abandon,
+  })
+}
+
+/**
+ * Intervention clôturée « Devis à faire » → « Établir le devis » (chargé d'affaires du client, sinon le seul chargé
+ * d'affaires) ; terminée dès qu'un devis est créé à la suite de l'intervention, annulée si l'issue change ou si
+ * l'intervention est annulée.
+ */
+export async function regleDevisIntervention(
+  i: { id: string; numero: string; issue?: string | null; planification: string; statutADCI: string; clientId: string },
+  supprimee = false,
+) {
+  const abandon = supprimee || i.planification === 'ANNULE' || i.statutADCI === 'ANNULE' || i.issue !== 'DEVIS_A_FAIRE'
+  const [devis, client] = await Promise.all([
+    abandon ? 0 : prisma.devis.count({ where: { interventionOrigineId: i.id } }),
+    prisma.client.findUnique({ where: { id: i.clientId }, select: { chargeAffairesId: true } }),
+  ])
+  return synchroniserRegle({
+    regle: 'intervention.devis',
+    module: 'intervention',
+    dossierId: i.id,
+    dossierNumero: i.numero,
+    intitule: 'Établir le devis',
+    description: 'Intervention clôturée « Devis à faire » : chiffrer les travaux et créer le devis lié à l’intervention.',
+    responsableId: client?.chargeAffairesId ?? null,
+    fonction: 'charge-affaires',
+    ouverte: !abandon && devis === 0,
+    // Devis créé : tâche terminée ; issue changée, intervention annulée ou supprimée : tâche annulée
     abandon,
   })
 }

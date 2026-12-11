@@ -12,7 +12,7 @@ type Champ = 'compte' | 'libelle' | 'debit' | 'credit' | 'solde' | 'mois' | 'tie
 
 /** En-têtes acceptés (comparés sans accents, casse ni ponctuation) : la liste des champs Pennylane acceptés */
 export const ENTETES_PENNYLANE: Record<Champ, string[]> = {
-  compte: ['numerodecompte', 'numerocompte', 'ncompte', 'nodecompte', 'compte', 'comptegeneral', 'comptecomptable', 'numerodecomptegeneral', 'codecompte', 'account', 'accountnumber', 'numero'],
+  compte: ['numerodecompte', 'numerocompte', 'ncompte', 'ndecompte', 'nodecompte', 'compte', 'comptegeneral', 'comptecomptable', 'numerodecomptegeneral', 'codecompte', 'account', 'accountnumber', 'numero'],
   libelle: ['libelledecompte', 'libelleducompte', 'libellecompte', 'libelle', 'intitule', 'intituleducompte', 'nomducompte', 'accountlabel', 'label'],
   debit: ['debit', 'totaldebit', 'mouvementsdebit', 'mouvementdebit', 'debitperiode', 'debitdelaperiode', 'soldedebiteur', 'soldedebit', 'debits'],
   credit: ['credit', 'totalcredit', 'mouvementscredit', 'mouvementcredit', 'creditperiode', 'creditdelaperiode', 'soldecrediteur', 'soldecredit', 'credits'],
@@ -69,6 +69,9 @@ const COMPTE = /^(\d{2,}[0-9A-Z]*)\b/
 /** En-têtes ressemblant à un axe analytique */
 const AXE = /axe|analytique|categorie|category|ventilation|section|etiquette|tag|projet|chantier|departement|centre/
 
+/** En-têtes de comparaison avec l'exercice précédent */
+const N_MOINS_1 = /n1$|nmoins1|precedent|anterieur/
+
 function enTete(f: FeuilleTableur) {
   for (let i = 0; i < Math.min(30, f.lignes.length); i++) {
     const cellules = f.lignes[i].cellules
@@ -100,9 +103,12 @@ export function lirePennylane(buf: Buffer): LecturePennylane {
   if (!trouvee?.e)
     throw new ValidationError(undefined, 'Balance illisible : aucune ligne d’en-tête avec un numéro de compte et des montants (débit, crédit, solde ou colonnes de mois).')
   const { f, e } = trouvee
+  // Colonnes de comparaison N-1 (« Janvier 2025 » à côté de « Janvier 2026 ») : seul le mois le plus récent est gardé
+  e.mois = e.mois.filter((m) => !e.mois.some((n) => n.mois.slice(5) === m.mois.slice(5) && n.mois > m.mois))
   const disposition = e.mois.length >= 2 && e.champs.debit === undefined && e.champs.credit === undefined ? 'colonnesMois' : 'lignes'
   // Colonnes restantes : axes de ventilation (colonnes vides ou purement numériques écartées)
-  const axes = e.autres.filter((a) => AXE.test(cle(a.entete)) || a.entete.length <= 40)
+  // (« Solde N-1 », « Exercice précédent » : comparaisons, pas des axes)
+  const axes = e.autres.filter((a) => !N_MOINS_1.test(cle(a.entete)) && (AXE.test(cle(a.entete)) || a.entete.length <= 40))
   const titre = f.lignes
     .slice(0, e.ligne + 1)
     .flatMap((l) => l.cellules)

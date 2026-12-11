@@ -121,7 +121,7 @@ describe('Mes tâches', () => {
     const i = (
       await admin
         .post('/api/interventions')
-        .send({ numero: 'INT-TCH-01', clientId: ids.client, adresse: '1 rue Test', categorie: 'Couverture', descriptif: 'Fuite', commentaires: '' })
+        .send({ numero: 'INT-TCH-01', clientId: ids.client, adresse: '1 rue Test', categorie: 'Couverture', descriptif: 'Fuite', commentaires: '', heuresPrevues: 2 })
         .expect(201)
     ).body.data
     const auto = await prisma.tache.findMany({ where: { regle: 'intervention.affectation', dossierId: i.id } })
