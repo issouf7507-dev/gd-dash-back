@@ -1,4 +1,5 @@
 import { dansPerimetre } from '../../lib/perimetre.ts'
+import { devisLieIntervention } from '../../lib/interventions-cycle.ts'
 import express, { Router } from 'express'
 import { z } from 'zod'
 import { partielSansDefauts } from '../../lib/crud.ts'
@@ -258,6 +259,7 @@ devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, re
   const d = await prisma.devis.create({ data, include: AVEC_SUIVI }).catch(mapError)
   await prevenirAffectesDevis(d, res.locals.user!)
   await prevenirSuiviDevis(d, res.locals.user!, { utilisateurs: input.notifier, intervenants: input.notifierIntervenants, emails: input.notifierEmails }, input.messageNotification, true)
+  await devisLieIntervention(d.interventionOrigineId)
   ok(res, toDevisDto(d), { status: 201 })
 })
 
@@ -283,6 +285,7 @@ devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSa
   if (doitEtreSansObjet(d)) d = await prisma.devis.update({ where: { id }, data: { planification: Planification.SANS_OBJET }, include: AVEC_SUIVI })
   await prevenirAffectesDevis(d, res.locals.user!, actuel)
   await prevenirSuiviDevis(d, res.locals.user!, { utilisateurs: body.notifier, intervenants: body.notifierIntervenants, emails: body.notifierEmails }, body.messageNotification, false)
+  if (body.interventionOrigineId !== undefined) await devisLieIntervention(d.interventionOrigineId)
   ok(res, toDevisDto(d))
 })
 

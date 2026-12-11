@@ -82,6 +82,7 @@ describe('interventions', () => {
   it('relie le n° de devis saisi au devis existant', async () => {
     const res = await conducteur.post('/api/interventions').send({
       numero: 'INT26-0001',
+      heuresPrevues: 2,
       categorie: 'Plomberie',
       clientId: ids.client,
       adresse: '12 rue de Paris',
@@ -96,7 +97,7 @@ describe('interventions', () => {
   })
 
   it('refuse un client inconnu (400) et un numéro déjà pris (409)', async () => {
-    const base = { categorie: 'Couverture', adresse: 'Paris' }
+    const base = { categorie: 'Couverture', adresse: 'Paris', heuresPrevues: 2 }
     expect((await direction.post('/api/interventions').send({ ...base, numero: 'INT26-0002', clientId: 'inconnu' })).status).toBe(400)
     expect((await direction.post('/api/interventions').send({ ...base, numero: 'INT26-0001', clientId: ids.client })).status).toBe(409)
   })
