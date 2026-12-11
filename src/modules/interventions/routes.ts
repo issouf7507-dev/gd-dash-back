@@ -10,9 +10,10 @@ import { defini, erreurEcriture } from '../../lib/crud.ts'
 import { isoDate, toDate } from '../../lib/dates.ts'
 import { categorie, planification, Role, statutADCI, validationIntervention } from '../../lib/labels.ts'
 import { prisma } from '../../lib/prisma.ts'
+import { annulerTachesDossier, regleAffectationIntervention } from '../../lib/taches.ts'
 import { ok } from '../../lib/response.ts'
 import { siteDto, siteSchema } from '../../lib/site.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { notifier } from '../notifications/routes.ts'
 import { lireInterventions } from './import.ts'
@@ -66,7 +67,8 @@ export const interventionsRouter = Router()
 interventionsRouter.use(requireAuth)
 
 const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.CONDUCTEUR, Role.ADCI)
-const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
+// Suppression définitive : habilitation « suppression » (Direction et Admin par défaut)
+const canDelete = requireDroit('suppression')
 /** Valident les interventions (équipe, heures, budget) */
 const VALIDEURS: Role[] = [Role.DIRECTION, Role.ADMIN]
 export const valideIntervention = (role: Role) => VALIDEURS.includes(role)
@@ -186,6 +188,7 @@ interventionsRouter.post('/supprimer', canDelete, validate({ body: idsSchema }),
   const pieces = await prisma.pieceIntervention.findMany({ where: { interventionId: { in: ids } }, select: { fichier: true } })
   const { count } = await prisma.intervention.deleteMany({ where: { id: { in: ids } } })
   await effacerPieces(pieces.map((p) => p.fichier))
+  await annulerTachesDossier('intervention', ids)
   ok(res, { count })
 })
 
@@ -195,6 +198,8 @@ interventionsRouter.post('/', canWrite, validate({ body: interventionSchema }), 
   const data = { ...(await toInterventionData(res.locals.body as Input, true)), ...validationCreation(user) } as Prisma.InterventionUncheckedCreateInput
   const i = await prisma.intervention.create({ data, include: avecEquipe }).catch(mapInterventionError)
   if (i.validation === ValidationIntervention.A_VALIDER) await demanderValidation(i, user, false)
+  // Tâche « Affecter les ressources » tant qu'il manque la date ou le technicien
+  await regleAffectationIntervention(i)
   ok(res, toInterventionDto(i), { status: 201 })
 })
 
@@ -226,6 +231,7 @@ interventionsRouter.patch('/:id', canWrite, validate({ params: idParams, body: m
   }
   const i = await prisma.intervention.update({ where: { id }, data, include: avecEquipe }).catch(mapInterventionError)
   if (aRevalider) await demanderValidation(i, user, true)
+  await regleAffectationIntervention(i)
   ok(res, toInterventionDto(i))
 })
 
@@ -251,6 +257,7 @@ interventionsRouter.delete('/:id', canDelete, validate({ params: idParams }), as
   const { count } = await prisma.intervention.deleteMany({ where: { id } })
   if (!count) throw new NotFoundError('Intervention introuvable')
   await effacerPieces(pieces.map((p) => p.fichier))
+  await annulerTachesDossier('intervention', [id])
   ok(res, { id })
 })
 

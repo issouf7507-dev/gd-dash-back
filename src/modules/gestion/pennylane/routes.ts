@@ -37,10 +37,18 @@ const cleCompte = (c: string) => c.replace(/0+$/, '') || c
 
 type Grille = { compte: string; poste: PosteCharge }[]
 
-/** Poste d'un compte : début de compte le plus long de la grille ; classe 6 non trouvée → à classer ; autres classes → hors suivi */
+/**
+ * Poste d'un compte : début de compte le plus long de la grille ; classe 6 non trouvée → à classer ; autres classes → hors suivi.
+ * Un compte précis de la grille (ex. 604500000 Holding GKF) vaut aussi écrit avec moins de zéros de fin (6045000) : il
+ * l'emporte sur la règle générale (604 → Sous-traitance), sans toucher les autres comptes 6045… (604510000).
+ */
 export function posteDe(compte: string, grille: Grille): PosteCharge | null {
   let trouve: { compte: string; poste: PosteCharge } | null = null
-  for (const g of grille) if (compte.startsWith(g.compte) && (!trouve || g.compte.length > trouve.compte.length)) trouve = g
+  const cle = cleCompte(compte)
+  for (const g of grille) {
+    const correspond = compte.startsWith(g.compte) || (g.compte.length >= 6 && cle === cleCompte(g.compte))
+    if (correspond && (!trouve || g.compte.length > trouve.compte.length)) trouve = g
+  }
   if (trouve) return trouve.poste
   return compte.startsWith('6') ? null : PosteCharge.HORS_SUIVI
 }

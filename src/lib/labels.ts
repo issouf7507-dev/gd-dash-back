@@ -45,6 +45,8 @@ import {
   ThemeSuivi,
 } from '../generated/prisma/client.ts'
 import type { NatureHeure as NatureHeureLabel, ThemeSuivi as ThemeSuiviLabel } from '@gd/shared/techniciens'
+import type { PrioriteTache as PrioriteTacheLabel, StatutTache as StatutTacheLabel } from '@gd/shared/taches'
+import type { PrioriteTache as PrioriteTacheCle, StatutTache as StatutTacheCle } from '../generated/prisma/client.ts'
 
 export const ROLE_LABELS: Record<Role, RoleLabel> = {
   DIRECTION: 'Direction',
@@ -191,4 +193,27 @@ export const niveauRelance = mapping<NiveauRelance, NiveauRelanceLabel>({ R1: 'R
 export const destinataireRelance = mapping<DestinataireRelance, Relance['destinataire']>({
   CLIENT: 'client',
   CHARGE_AFFAIRES: "chargé d'affaires",
+})
+
+export const statutTache = mapping<StatutTacheCle, StatutTacheLabel>({
+  A_QUALIFIER: 'À qualifier',
+  A_AFFECTER: 'À affecter',
+  AFFECTEE: 'Affectée',
+  PRISE_EN_CHARGE: 'Prise en charge',
+  EN_COURS: 'En cours',
+  ATTENTE_INFOS: 'En attente d’informations',
+  ATTENTE_TIERS: 'En attente d’un tiers',
+  BLOQUEE: 'Bloquée',
+  A_CONTROLER: 'À contrôler',
+  A_CORRIGER: 'À corriger',
+  VALIDEE: 'Validée',
+  TERMINEE: 'Terminée',
+  ANNULEE: 'Annulée',
+})
+export const prioriteTache = mapping<PrioriteTacheCle, PrioriteTacheLabel>({
+  CRITIQUE: 'Critique',
+  URGENTE: 'Urgente',
+  IMPORTANTE: 'Importante',
+  NORMALE: 'Normale',
+  FAIBLE: 'Faible',
 })

@@ -10,7 +10,7 @@ import { parPaquets } from '../../lib/import-referentiel.ts'
 import { Role } from '../../lib/labels.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { cle } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
@@ -75,7 +75,8 @@ export const contratsRouter = Router()
 contratsRouter.use(requireAuth)
 
 const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES, Role.ADCI)
-const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
+// Suppression définitive : habilitation « suppression » (Direction et Admin par défaut)
+const canDelete = requireDroit('suppression')
 const idParams = z.object({ id: z.string().min(1) })
 const texte = (max: number) => z.string().trim().max(max).nullable().transform((s) => s || null)
 

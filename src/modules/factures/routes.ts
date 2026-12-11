@@ -10,7 +10,7 @@ import { isoDate, toDate } from '../../lib/dates.ts'
 import { destinataireRelance, niveauRelance, Role, statutFacture } from '../../lib/labels.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { nomAuteur } from '../chantiers/routes.ts'
 import { cle } from '../chantiers/import.ts'
@@ -82,7 +82,8 @@ export const facturesRouter = Router()
 facturesRouter.use(requireAuth)
 
 export const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES, Role.ADCI)
-const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
+// Suppression définitive : habilitation « suppression » (Direction et Admin par défaut)
+const canDelete = requireDroit('suppression')
 const idParams = z.object({ id: z.string().min(1) })
 
 const schema = z.object({

@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express'
 import { ForbiddenError, UnauthenticatedError } from '../lib/app-error.ts'
 import { prisma } from '../lib/prisma.ts'
 import { aAccesPage, type PageCle } from '@gd/shared/acces'
+import { droitsEffectifs, type AjustementsDroits, type DroitCle } from '@gd/shared/profils'
 import type { Role, Utilisateur } from '../generated/prisma/client.ts'
 import { roleLabel } from '../lib/labels.ts'
 import { readSession, SESSION_COOKIE } from '../modules/auth/session.ts'
@@ -28,6 +29,27 @@ export function requirePage(...pages: PageCle[]) {
     const user = res.locals.user
     if (!user) return next(new UnauthenticatedError())
     if (!pages.some((p) => aLaPage(user, p))) return next(new ForbiddenError())
+    next()
+  }
+}
+
+/** Habilitations réelles de la personne : celles de ses fonctions (sinon de son rôle), ajustées par l'Admin */
+export const droitsDe = (user: Pick<Utilisateur, 'role' | 'pages' | 'fonctions' | 'droits'>): DroitCle[] =>
+  droitsEffectifs({
+    role: roleLabel(user.role),
+    pages: Array.isArray(user.pages) ? (user.pages as string[]) : null,
+    fonctions: Array.isArray(user.fonctions) ? (user.fonctions as string[]) : null,
+    droits: user.droits && typeof user.droits === 'object' && !Array.isArray(user.droits) ? (user.droits as unknown as Partial<AjustementsDroits>) : null,
+  })
+
+export const aLeDroit = (user: Pick<Utilisateur, 'role' | 'pages' | 'fonctions' | 'droits'>, droit: DroitCle) => droitsDe(user).includes(droit)
+
+/** Exige une habilitation (à placer après requireAuth) */
+export function requireDroit(droit: DroitCle) {
+  return (_req: Request, res: Response, next: NextFunction) => {
+    const user = res.locals.user
+    if (!user) return next(new UnauthenticatedError())
+    if (!aLeDroit(user, droit)) return next(new ForbiddenError())
     next()
   }
 }
