@@ -1,4 +1,5 @@
 import { memesPages, PAGE_CLES } from '@gd/shared/acces'
+import { DROIT_CLES, FONCTION_CLES } from '@gd/shared/profils'
 import { ROLES, type Role as RoleLabel } from '@gd/shared/types'
 import { Prisma } from '../../generated/prisma/client.ts'
 import { Router } from 'express'
@@ -12,7 +13,7 @@ import { hashPassword, motDePasseProvisoire, PASSWORD_RULE, PASSWORD_RULE_MESSAG
 import { isForeignKeyViolation, isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { openSession } from '../auth/session.ts'
 import { toUtilisateurDto } from './dto.ts'
@@ -27,11 +28,14 @@ utilisateursRouter.use(requireAuth)
 utilisateursRouter.get('/annuaire', async (_req, res) => {
   const users = await prisma.utilisateur.findMany({ orderBy: [{ prenom: 'asc' }, { nom: 'asc' }] })
   // Le second e-mail (souvent personnel) n'est pas montré dans l'annuaire : réservé à la gestion des utilisateurs
-  ok(res, users.map(({ id, prenom, nom, email, role, actif }) => ({ id, prenom, nom, email, role: roleLabel(role), actif })))
+  ok(
+    res,
+    users.map(({ id, prenom, nom, email, role, actif, fonctions }) => ({ id, prenom, nom, email, role: roleLabel(role), actif, fonctions: Array.isArray(fonctions) ? (fonctions as string[]) : [] })),
+  )
 })
 
-// Gestion des utilisateurs : réservée aux administrateurs
-utilisateursRouter.use(requireRole(Role.ADMIN))
+// Gestion des utilisateurs : habilitation « Comptes et habilitations » (l'Admin, toujours)
+utilisateursRouter.use(requireDroit('administration'))
 
 const idParams = z.object({ id: z.string().min(1) })
 const motDePasse = z.string().regex(PASSWORD_RULE, PASSWORD_RULE_MESSAGE)
@@ -48,7 +52,19 @@ const createSchema = z.object({
   motDePasse: motDePasse.optional(),
   /** Pages ouvertes à la personne ; null : celles de son rôle */
   pages: z.array(z.enum(PAGE_CLES)).max(PAGE_CLES.length).nullable().optional(),
+  /** Fonctions (profils) cumulées ; vide : habilitations du rôle */
+  fonctions: z.array(z.enum(FONCTION_CLES)).max(FONCTION_CLES.length).optional(),
+  /** Habilitations accordées ou retirées en plus des fonctions */
+  droits: z
+    .object({ accordes: z.array(z.enum(DROIT_CLES)).max(DROIT_CLES.length), retires: z.array(z.enum(DROIT_CLES)).max(DROIT_CLES.length) })
+    .refine((d) => !d.accordes.some((c) => d.retires.includes(c)), 'Une habilitation ne peut pas être à la fois accordée et retirée')
+    .optional(),
 })
+
+/** Fonctions et ajustements à enregistrer (rien : null) */
+const fonctionsAEnregistrer = (f: string[] | undefined) => (f === undefined ? undefined : f.length ? [...new Set(f)] : Prisma.DbNull)
+const droitsAEnregistrer = (d: { accordes: string[]; retires: string[] } | undefined) =>
+  d === undefined ? undefined : d.accordes.length || d.retires.length ? { accordes: [...new Set(d.accordes)], retires: [...new Set(d.retires)] } : Prisma.DbNull
 
 /** Pages à enregistrer : rien (null) si ce sont exactement celles du rôle */
 function pagesAEnregistrer(pages: string[] | null | undefined, role: RoleLabel | undefined) {
@@ -57,6 +73,7 @@ function pagesAEnregistrer(pages: string[] | null | undefined, role: RoleLabel |
   return [...new Set(pages)]
 }
 const updateSchema = partielSansDefauts(createSchema)
+const json = (v: unknown) => v as Prisma.InputJsonValue
 
 /**
  * Un e-mail ne sert qu'à un seul compte, qu'il y soit principal ou secondaire
@@ -110,11 +127,16 @@ utilisateursRouter.get('/:id', validate({ params: idParams }), async (_req, res)
 })
 
 utilisateursRouter.post('/', validate({ body: createSchema }), async (_req, res) => {
-  const { motDePasse: mdp, role, pages, ...data } = res.locals.body as z.infer<typeof createSchema>
+  const { motDePasse: mdp, role, pages, fonctions, droits, ...data } = res.locals.body as z.infer<typeof createSchema>
   await verifierEmails(null, [data.email, data.emailSecondaire])
   try {
     const user = await prisma.utilisateur.create({
-      data: { ...data, role: roleKey(role), pages: pagesAEnregistrer(pages, role), passwordHash: mdp ? await hashPassword(mdp) : null, choixMotDePasse: !!mdp },
+      data: {
+        ...data,
+        role: roleKey(role),
+        pages: pagesAEnregistrer(pages, role),
+        fonctions: fonctionsAEnregistrer(fonctions),
+        droits: droitsAEnregistrer(droits), passwordHash: mdp ? await hashPassword(mdp) : null, choixMotDePasse: !!mdp },
     })
     // Mot de passe choisi à la création : la personne le reçoit par email avec son identifiant.
     // Un échec d'envoi n'annule pas la création : l'administrateur transmet alors les accès lui-même.
@@ -136,14 +158,18 @@ utilisateursRouter.post('/', validate({ body: createSchema }), async (_req, res)
 
 utilisateursRouter.patch('/:id', validate({ params: idParams, body: updateSchema }), async (_req, res) => {
   const id = res.locals.params.id as string
-  const { motDePasse: mdp, role, pages, ...data } = res.locals.body as z.infer<typeof updateSchema>
+  const { motDePasse: mdp, role, pages, fonctions, droits, ...data } = res.locals.body as z.infer<typeof updateSchema>
   const me = res.locals.user!
+  // Une personne habilitée aux comptes sans être Admin ne s'accorde pas elle-même des droits
+  if (id === me.id && me.role !== Role.ADMIN && (fonctions !== undefined || droits !== undefined)) {
+    throw new ForbiddenError('Vos propres fonctions et habilitations sont modifiées par un autre administrateur')
+  }
 
   // Garde-fou : un administrateur ne peut pas se bloquer lui-même
   if (id === me.id && (data.actif === false || (role && roleKey(role) !== Role.ADMIN))) {
     throw new ForbiddenError('Vous ne pouvez pas désactiver votre propre compte ni retirer votre rôle Admin')
   }
-  const avant = await prisma.utilisateur.findUnique({ where: { id }, select: { email: true, emailSecondaire: true } })
+  const avant = await prisma.utilisateur.findUnique({ where: { id }, select: { email: true, emailSecondaire: true, fonctions: true, droits: true } })
   if (!avant) throw new NotFoundError('Utilisateur introuvable')
   if (data.email !== undefined || data.emailSecondaire !== undefined) {
     await verifierEmails(id, [data.email ?? avant.email, data.emailSecondaire === undefined ? avant.emailSecondaire : data.emailSecondaire])
@@ -158,8 +184,22 @@ utilisateursRouter.patch('/:id', validate({ params: idParams, body: updateSchema
         ...(pages !== undefined && { pages: pagesAEnregistrer(pages, role ?? roleLabel((await prisma.utilisateur.findUniqueOrThrow({ where: { id }, select: { role: true } })).role)) }),
         // Nouveau mot de passe : les sessions déjà ouvertes (peut-être par un tiers) sont coupées
         ...(mdp && { passwordHash: await hashPassword(mdp), sessionVersion: { increment: 1 } }),
+        fonctions: fonctionsAEnregistrer(fonctions),
+        droits: droitsAEnregistrer(droits),
       },
     })
+    // Traçabilité des habilitations : qui, quand, anciennes et nouvelles valeurs
+    if (fonctions !== undefined || droits !== undefined) {
+      await prisma.auditLog.create({
+        data: {
+          userId: me.id,
+          action: 'UPDATE',
+          entite: 'habilitations',
+          entiteId: id,
+          changements: json({ avant: { fonctions: avant.fonctions, droits: avant.droits }, apres: { fonctions: user.fonctions, droits: user.droits } }),
+        },
+      })
+    }
     // L'administrateur qui change son propre mot de passe reste connecté sur ce navigateur
     if (mdp && id === me.id) openSession(res, user)
     ok(res, toUtilisateurDto(user))

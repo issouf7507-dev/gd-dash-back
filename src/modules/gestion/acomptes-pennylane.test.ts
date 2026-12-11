@@ -8,6 +8,7 @@ import { Role } from '../../generated/prisma/client.ts'
 import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { lireClasseur } from '../../lib/xlsx.ts'
+import { posteDe } from './pennylane/routes.ts'
 import { ecrireClasseur, type Cellule } from '../../lib/xlsx-ecriture.ts'
 
 if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests doivent tourner sur la base gd_test')
@@ -165,6 +166,17 @@ describe('acomptes de démarrage', () => {
 })
 
 describe('import Pennylane', () => {
+  it('604500000 Holding GKF en frais généraux malgré la règle 604 → sous-traitance (grille de départ)', async () => {
+    const grille = await prisma.classementCompte.findMany({ select: { compte: true, poste: true } })
+    expect(posteDe('604500000', grille)).toBe('FRAIS_GENERAUX')
+    // Même compte écrit avec moins de zéros de fin dans l'export
+    expect(posteDe('6045000', grille)).toBe('FRAIS_GENERAUX')
+    // Les autres comptes 604… restent en sous-traitance
+    expect(posteDe('604000000', grille)).toBe('SOUS_TRAITANCE')
+    expect(posteDe('604510000', grille)).toBe('SOUS_TRAITANCE')
+    expect(posteDe('628800000', grille)).toBe('FRAIS_GENERAUX')
+  })
+
   const balance = (fg: number) =>
     xlsx({
       Balance: [
