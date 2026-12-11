@@ -14,7 +14,7 @@ const ids: Record<string, string> = {}
 let direction: ReturnType<typeof request.agent>
 let adci: ReturnType<typeof request.agent>
 
-const base = () => ({ numero: `INT-${Math.random().toString(36).slice(2, 8)}`, categorie: 'Couverture', clientId: ids.client, adresse: '1 rue de Paris' })
+const base = () => ({ numero: `INT-${Math.random().toString(36).slice(2, 8)}`, categorie: 'Couverture', clientId: ids.client, adresse: '1 rue de Paris', heuresPrevues: 2 })
 
 beforeAll(async () => {
   await prisma.notification.deleteMany()
@@ -146,5 +146,72 @@ describe('pièces jointes', () => {
     await envoyer(adci, i.id, 'photo.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xe0])).expect(201)
     await direction.delete(`/api/interventions/${i.id}`).expect(200)
     expect(await prisma.pieceIntervention.count({ where: { interventionId: i.id } })).toBe(0)
+  })
+})
+
+describe('cycle : type, clôture avec issue, annulation', () => {
+  const tachesDevis = (id: string) => prisma.tache.findMany({ where: { regle: 'intervention.devis', dossierId: id } })
+
+  it('durée prévue obligatoire à la création ; une durée saisie ne peut plus être effacée', async () => {
+    const { heuresPrevues: _h, ...sansDuree } = base()
+    const r = await adci.post('/api/interventions').send(sansDuree)
+    expect(r.status).toBe(400)
+    expect(JSON.stringify(r.body)).toMatch(/durée prévue/)
+    const i = (await adci.post('/api/interventions').send({ ...base(), typeIntervention: 'Recherche de fuite', heuresPrevues: 3 }).expect(201)).body.data
+    expect(i).toMatchObject({ typeIntervention: 'Recherche de fuite', heuresPrevues: 3, issue: null, factureIds: [] })
+    await adci.patch(`/api/interventions/${i.id}`).send({ heuresPrevues: null }).expect(400)
+    // Intervention reprise sans durée : modifiable sans la renseigner
+    const ancienne = await prisma.intervention.create({ data: { numero: 'INT-ANC-1', categorie: 'COUVERTURE', clientId: ids.client, adresse: 'x', descriptif: '', commentaires: '' } })
+    await adci.patch(`/api/interventions/${ancienne.id}`).send({ heuresPrevues: null, commentaires: 'ok' }).expect(200)
+  })
+
+  it('clôture : pas avant le passage ; Sans suite exige un motif ; Facturée exige une facture reliée', async () => {
+    const futur = (await adci.post('/api/interventions').send({ ...base(), datePassage: '2099-01-10', technicienId: ids.chef }).expect(201)).body.data
+    expect((await adci.post(`/api/interventions/${futur.id}/cloture`).send({ issue: 'Sans suite', motif: 'x' })).status).toBe(409)
+
+    const i = (await adci.post('/api/interventions').send({ ...base(), datePassage: '2026-01-10', technicienId: ids.chef }).expect(201)).body.data
+    await adci.post(`/api/interventions/${i.id}/cloture`).send({ issue: 'Sans suite' }).expect(400)
+    expect((await adci.post(`/api/interventions/${i.id}/cloture`).send({ issue: 'Facturée' })).status).toBe(409)
+    expect((await adci.post(`/api/interventions/${i.id}/cloture`).send({ issue: 'Sous contrat' })).status).toBe(409)
+    const c = (await adci.post(`/api/interventions/${i.id}/cloture`).send({ issue: 'Sans suite', motif: 'Fuite chez le voisin' }).expect(200)).body.data
+    expect(c).toMatchObject({ issue: 'Sans suite', issueMotif: 'Fuite chez le voisin', clotureParId: ids.adci })
+    expect(c.clotureLe).toBeTruthy()
+    // Clôturée : s'annule seulement après réouverture
+    expect((await adci.post(`/api/interventions/${i.id}/annulation`).send({ motif: 'x' })).status).toBe(409)
+    expect((await adci.post(`/api/interventions/${i.id}/reouverture`).expect(200)).body.data).toMatchObject({ issue: null, clotureLe: null })
+  })
+
+  it('facture reliée : intervention clôturée « Facturée » d’office', async () => {
+    await prisma.facture.deleteMany({ where: { numero: 'FGD-CYC-1' } })
+    const i = (await adci.post('/api/interventions').send({ ...base(), datePassage: '2026-02-10', technicienId: ids.chef }).expect(201)).body.data
+    await adci.post('/api/factures').send({ numero: 'FGD-CYC-1', interventionId: i.id, situation: 'Facture', dateFacture: '2026-02-12', montantTTC: 480 }).expect(201)
+    const apres = (await adci.get(`/api/interventions/${i.id}`).expect(200)).body.data
+    expect(apres).toMatchObject({ issue: 'Facturée', clotureParId: ids.adci })
+    expect(apres.factureIds).toHaveLength(1)
+  })
+
+  it('Devis à faire : tâche « Établir le devis » au chargé d’affaires du client, terminée quand le devis est créé', async () => {
+    await prisma.client.update({ where: { id: ids.client }, data: { chargeAffairesId: ids.direction } })
+    const i = (await adci.post('/api/interventions').send({ ...base(), datePassage: '2026-03-10', technicienId: ids.chef }).expect(201)).body.data
+    await adci.post(`/api/interventions/${i.id}/cloture`).send({ issue: 'Devis à faire' }).expect(200)
+    let t = await tachesDevis(i.id)
+    expect(t).toHaveLength(1)
+    expect(t[0]).toMatchObject({ statut: 'AFFECTEE', responsableId: ids.direction })
+
+    await prisma.devis.create({ data: { numero: 'DGD26-CYC', clientId: ids.client, adresse: 'x', descriptif: '', commentaires: '', categorie: Categorie.COUVERTURE } })
+    const d = await prisma.devis.findUniqueOrThrow({ where: { numero: 'DGD26-CYC' } })
+    await direction.patch(`/api/devis/${d.id}`).send({ interventionOrigineId: i.id }).expect(200)
+    t = await tachesDevis(i.id)
+    expect(t[0].statut).toBe('TERMINEE')
+  })
+
+  it('annulation avec motif : tâches automatiques annulées', async () => {
+    const i = (await adci.post('/api/interventions').send({ ...base(), datePassage: '2026-04-10', technicienId: ids.chef }).expect(201)).body.data
+    await adci.post(`/api/interventions/${i.id}/cloture`).send({ issue: 'Devis à faire' }).expect(200)
+    await adci.post(`/api/interventions/${i.id}/reouverture`).expect(200)
+    expect((await tachesDevis(i.id))[0].statut).toBe('ANNULEE')
+    await adci.post(`/api/interventions/${i.id}/annulation`).send({ motif: '' }).expect(400)
+    const a = (await adci.post(`/api/interventions/${i.id}/annulation`).send({ motif: 'Client a fait réparer' }).expect(200)).body.data
+    expect(a).toMatchObject({ planification: 'Annulé', annulationMotif: 'Client a fait réparer' })
   })
 })

@@ -149,6 +149,30 @@ enum TypeChantier {
   PETIT @map("Petit chantier")
 }
 
+enum TypeIntervention {
+  DEPANNAGE           @map("Dépannage")
+  RECHERCHE_FUITE     @map("Recherche de fuite")
+  MISE_EN_SECURITE    @map("Mise en sécurité")
+  ENTRETIEN           @map("Entretien")
+  CONSTAT_AVANT_DEVIS @map("Constat avant devis")
+  SAV                 @map("SAV")
+}
+
+enum OrigineIntervention {
+  DEMANDE         @map("Demande")
+  CONTRAT         @map("Contrat d’entretien")
+  CHANTIER        @map("Chantier")
+  CONSTAT_INTERNE @map("Constat interne")
+}
+
+/// Issue de la clôture d'une intervention
+enum IssueIntervention {
+  FACTUREE      @map("Facturée")
+  DEVIS_A_FAIRE @map("Devis à faire")
+  SANS_SUITE    @map("Sans suite")
+  SOUS_CONTRAT  @map("Sous contrat")
+}
+
 enum ValidationIntervention {
   A_VALIDER @map("À valider")
   VALIDEE   @map("Validée")
@@ -280,6 +304,7 @@ model Utilisateur {
   tachesResponsable       Tache[]                     @relation("TachesResponsable")
   tachesSuppleant         Tache[]                     @relation("TachesSuppleant")
   evenementsTache         EvenementTache[]            @relation("EvenementsTache")
+  interventionsCloturees  Intervention[]              @relation("InterventionsCloturees")
   demandesAffectees       DemandeMail[]               @relation("DemandeAffecteeA")
   mailsEnvoyes            MailEnvoye[]
   tickets                 Ticket[]
@@ -640,6 +665,16 @@ model Intervention {
   /// Pièces jointes (photos, PDF, plans, documents)
   pieces            PieceIntervention[]
   heuresTechniciens HeureTechnicien[]
+  /// Type (durée type proposée) et origine
+  typeIntervention  TypeIntervention?
+  origine           OrigineIntervention?
+  /// Clôture : issue, motif (Sans suite), date et auteur
+  issue             IssueIntervention?
+  issueMotif        String?                @db.VarChar(500)
+  clotureLe         DateTime?
+  clotureParId      String?
+  cloturePar        Utilisateur?           @relation("InterventionsCloturees", fields: [clotureParId], references: [id], onDelete: SetNull)
+  annulationMotif   String?                @db.VarChar(500)
   createdAt         DateTime               @default(now())
   updatedAt         DateTime               @updatedAt
 
@@ -656,6 +691,7 @@ model Intervention {
   @@index([contratCode])
   @@index([validation])
   @@index([immeubleId])
+  @@index([issue])
   @@map("interventions")
 }
 

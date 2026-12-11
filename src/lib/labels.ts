@@ -47,6 +47,16 @@ import {
 import type { NatureHeure as NatureHeureLabel, ThemeSuivi as ThemeSuiviLabel } from '@gd/shared/techniciens'
 import type { PrioriteTache as PrioriteTacheLabel, StatutTache as StatutTacheLabel } from '@gd/shared/taches'
 import type { PrioriteTache as PrioriteTacheCle, StatutTache as StatutTacheCle } from '../generated/prisma/client.ts'
+import type {
+  IssueIntervention as IssueInterventionLabel,
+  OrigineIntervention as OrigineInterventionLabel,
+  TypeIntervention as TypeInterventionLabel,
+} from '@gd/shared/interventions'
+import type {
+  IssueIntervention as IssueInterventionCle,
+  OrigineIntervention as OrigineInterventionCle,
+  TypeIntervention as TypeInterventionCle,
+} from '../generated/prisma/client.ts'
 
 export const ROLE_LABELS: Record<Role, RoleLabel> = {
   DIRECTION: 'Direction',
@@ -216,4 +226,25 @@ export const prioriteTache = mapping<PrioriteTacheCle, PrioriteTacheLabel>({
   IMPORTANTE: 'Importante',
   NORMALE: 'Normale',
   FAIBLE: 'Faible',
+})
+
+export const typeIntervention = mapping<TypeInterventionCle, TypeInterventionLabel>({
+  DEPANNAGE: 'Dépannage',
+  RECHERCHE_FUITE: 'Recherche de fuite',
+  MISE_EN_SECURITE: 'Mise en sécurité',
+  ENTRETIEN: 'Entretien',
+  CONSTAT_AVANT_DEVIS: 'Constat avant devis',
+  SAV: 'SAV',
+})
+export const origineIntervention = mapping<OrigineInterventionCle, OrigineInterventionLabel>({
+  DEMANDE: 'Demande',
+  CONTRAT: 'Contrat d’entretien',
+  CHANTIER: 'Chantier',
+  CONSTAT_INTERNE: 'Constat interne',
+})
+export const issueIntervention = mapping<IssueInterventionCle, IssueInterventionLabel>({
+  FACTUREE: 'Facturée',
+  DEVIS_A_FAIRE: 'Devis à faire',
+  SANS_SUITE: 'Sans suite',
+  SOUS_CONTRAT: 'Sous contrat',
 })

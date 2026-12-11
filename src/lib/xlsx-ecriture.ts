@@ -53,8 +53,8 @@ function feuilleXml(f: FeuilleAEcrire): string {
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${cols}<sheetData>${lignes}</sheetData></worksheet>`
 }
 
-/** Archive zip (méthode deflate) */
-function zip(fichiers: { nom: string; contenu: Buffer }[]): Buffer {
+/** Archive zip (méthode deflate) ; exportée pour fabriquer des fichiers de test au format d’autres logiciels */
+export function zip(fichiers: { nom: string; contenu: Buffer }[]): Buffer {
   const locaux: Buffer[] = []
   const central: Buffer[] = []
   let decalage = 0

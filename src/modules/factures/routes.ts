@@ -1,3 +1,4 @@
+import { cloturerFacturee } from '../../lib/interventions-cycle.ts'
 import { dansPerimetre } from '../../lib/perimetre.ts'
 import { STATUTS_FACTURE_SAISIS } from '@gd/shared/types'
 import express, { Router } from 'express'
@@ -186,6 +187,12 @@ facturesRouter.post('/relier-interventions', canDelete, async (req, res) => {
     await parPaquets([...aRelier], 100, (paquet) =>
       prisma.$transaction(paquet.map(([factureId, interventionId]) => prisma.facture.update({ where: { id: factureId }, data: { interventionId } }))),
     )
+  // Interventions reliées à leur facture et encore sans issue : clôturées « Facturée »
+  if (!simulation && aRelier.size)
+    await prisma.intervention.updateMany({
+      where: { id: { in: [...new Set(aRelier.values())] }, issue: null },
+      data: { issue: 'FACTUREE', clotureLe: new Date(), clotureParId: res.locals.user!.id },
+    })
   ok(res, { simulation, ...rapport })
 })
 
@@ -195,6 +202,7 @@ facturesRouter.post('/', canWrite, validate({ body: schema }), async (_req, res)
   await verifierLiens(v)
   const data = { ...toData(v), ...(await fichierDepose(v.fichier, v.fichierNom)) } as Prisma.FactureUncheckedCreateInput
   const f = await prisma.facture.create({ data, include: avecDetails }).catch(mapError)
+  await cloturerFacturee(f.interventionId, res.locals.user!.id)
   ok(res, toFactureDto(f), { status: 201 })
 })
 
@@ -209,6 +217,7 @@ facturesRouter.patch('/:id', canWrite, validate({ params: idParams, body: partie
     throw new ValidationError({ body: { fieldErrors: { chantierId: [RATTACHEMENT_OBLIGATOIRE] } } })
   await verifierLiens(v)
   const f = await prisma.facture.update({ where: { id }, data: toData(v), include: avecDetails }).catch(mapError)
+  if (v.interventionId) await cloturerFacturee(f.interventionId, res.locals.user!.id)
   ok(res, toFactureDto(f))
 })
 

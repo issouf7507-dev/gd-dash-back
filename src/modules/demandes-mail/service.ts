@@ -15,6 +15,7 @@ import { toDevisCreate, type DevisInput } from '../devis/schema.ts'
 import { boiteDemande } from '../../lib/labels.ts'
 import { toChantierData, type ChantierInput } from '../chantiers/routes.ts'
 import { avecEquipe as avecEquipeChantier, demanderValidation as demanderValidationChantier, validationCreation as validationChantier } from '../chantiers/validation.ts'
+import { regleAffectationIntervention } from '../../lib/taches.ts'
 import { avecEquipe, demanderValidation, toInterventionData, validationCreation, type InterventionInput } from '../interventions/routes.ts'
 import { decoderMail } from '../import-mail/lecture.ts'
 import type { Rapprochement } from '../import-mail/match-client.ts'
@@ -102,8 +103,8 @@ export function devisPropose(d: DonneesDemande): Partial<DevisInput> {
 
 /** Champs de l'intervention pré-remplis à partir de la demande. Le n° d'intervention reste à saisir. */
 export function interventionProposee(d: DonneesDemande): Partial<InterventionInput> {
-  const { numero: _numero, dateReception: _date, montantHT: _montant, ...commun } = devisPropose(d)
-  return { ...commun, planification: 'À planifier', numero: '', technicienId: null, datePassage: null }
+  const { numero: _numero, dateReception: _date, montantHT: _montant, origine: _origine, ...commun } = devisPropose(d)
+  return { ...commun, planification: 'À planifier', numero: '', technicienId: null, datePassage: null, origine: 'Demande' }
 }
 
 /** Statuts d'une demande déjà traitée : elle ne peut plus être traitée une seconde fois. */
@@ -121,7 +122,8 @@ export async function marquerTraitee(db: Prisma.TransactionClient, demandeId: st
 /** Crée l'intervention à partir d'une demande et la marque « Intervention créée », en une seule transaction. */
 export async function creerInterventionDepuisDemande(demandeId: string, input: InterventionInput, user: { id: string; role: Role; prenom: string; nom: string }) {
   // Validée d'office si la Direction ou l'Admin la crée, sinon à valider
-  const data = { ...(await toInterventionData(input, true)), ...validationCreation(user) } as Prisma.InterventionUncheckedCreateInput
+  // Origine « Demande » si elle n'est pas donnée
+  const data = { ...(await toInterventionData({ ...input, origine: input.origine ?? 'Demande' }, true)), ...validationCreation(user) } as Prisma.InterventionUncheckedCreateInput
   const intervention = await prisma.$transaction(async (tx) => {
     await marquerTraitee(tx, demandeId, { statut: StatutDemande.INTERVENTION_CREEE, traiteParId: user.id, traiteLe: new Date() })
     const i = await tx.intervention.create({ data, include: avecEquipe })
@@ -129,6 +131,7 @@ export async function creerInterventionDepuisDemande(demandeId: string, input: I
     return i
   })
   if (intervention.validation === 'A_VALIDER') await demanderValidation(intervention, user, false)
+  await regleAffectationIntervention(intervention)
   return intervention
 }
 
