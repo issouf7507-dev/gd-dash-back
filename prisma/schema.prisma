@@ -45,6 +45,9 @@ enum StatutADCI {
   EN_ATTENTE_VALIDATION @map("En attente validation")
   VALIDE                @map("Validé")
   ENVOYE                @map("Envoyé")
+  /// Devis accepté, acompte demandé au client et pas encore encaissé
+  EN_ATTENTE_ACOMPTE    @map("En attente d’acompte")
+  ACOMPTE_RECU          @map("Acompte reçu")
   TRANSFERE             @map("Transféré")
   A_VENIR               @map("À venir")
   ANNULE                @map("Annulé")

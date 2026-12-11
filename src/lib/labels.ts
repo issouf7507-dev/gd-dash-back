@@ -99,6 +99,8 @@ export const statutADCI = mapping<StatutADCI, StatutADCILabel>({
   EN_ATTENTE_VALIDATION: 'En attente validation',
   VALIDE: 'Validé',
   ENVOYE: 'Envoyé',
+  EN_ATTENTE_ACOMPTE: 'En attente d’acompte',
+  ACOMPTE_RECU: 'Acompte reçu',
   TRANSFERE: 'Transféré',
   A_VENIR: 'À venir',
   ANNULE: 'Annulé',
