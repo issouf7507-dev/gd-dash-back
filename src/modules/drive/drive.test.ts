@@ -2,6 +2,7 @@
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../../app.ts'
+import { env } from '../../config/env.ts'
 import { Categorie, Role, TypeClient } from '../../generated/prisma/client.ts'
 import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
@@ -38,8 +39,10 @@ const fichier = (n: number) => ({ fichierId: `drive-${n}`, nom: `Plan ${n}.pdf`,
 
 describe('fichiers du Drive', () => {
   it('rattache, ne double pas, retire ; refuse un lien hors Drive et une cible inconnue', async () => {
-    // Sans réglages Google : bouton désactivé
-    expect((await agent.get('/api/drive/config').expect(200)).body.data).toEqual({ actif: false })
+    // Bouton actif seulement avec l'ID client et la clé d'API Google
+    const config = (await agent.get('/api/drive/config').expect(200)).body.data
+    expect(config.actif).toBe(!!(env.GOOGLE_DRIVE_CLIENT_ID && env.GOOGLE_DRIVE_CLE_API))
+    if (!config.actif) expect(config).toEqual({ actif: false })
 
     const liste = (await agent.post('/api/drive/fichiers').send({ cible: 'devis', id: devisId, fichiers: [fichier(1), fichier(2)] }).expect(201)).body.data
     expect(liste.map((f: { nom: string }) => f.nom)).toEqual(['Plan 1.pdf', 'Plan 2.pdf'])

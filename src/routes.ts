@@ -35,7 +35,7 @@ export const apiRouter = Router()
 apiRouter.use('/health', healthRouter)
 // Google Agenda : toute écriture réussie sur ce qui y figure (interventions, chantiers, visites de devis, et leurs clients ou techniciens)
 // déclenche la synchronisation
-apiRouter.use(['/interventions', '/chantiers', '/devis', '/demandes-devis', '/imports-devis', '/clients', '/intervenants'], synchroApresEcriture)
+apiRouter.use(['/interventions', '/chantiers', '/devis', '/demandes-devis', '/imports-devis', '/clients', '/intervenants', '/drive'], synchroApresEcriture)
 // Immeubles : après toute écriture réussie sur un dossier (ou un import), rattachement à l'immeuble de son adresse
 apiRouter.use(['/devis', '/interventions', '/chantiers', '/contrats', '/factures', '/imports-devis', '/demandes-devis', '/reprise'], immeublesApresEcriture)
 apiRouter.use('/agenda', agendaRouter)
