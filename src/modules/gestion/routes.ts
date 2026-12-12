@@ -4,16 +4,21 @@ import { exerciceVide, realiseVide, douze, TYPES_SALARIE, type ExerciceGestion a
 import express, { Router } from 'express'
 import { z } from 'zod'
 import type { ExerciceGestion, Prisma, Utilisateur } from '../../generated/prisma/client.ts'
-import { ConflictError, NotFoundError } from '../../lib/app-error.ts'
+import { ConflictError, NotFoundError, ForbiddenError } from '../../lib/app-error.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth, requirePage } from '../../middleware/auth.ts'
+import { aLeDroit, requireAuth, requireDroit, requirePage } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { lireClasseurGestion } from './import-classeur.ts'
+import { acomptesRouter } from './acomptes/routes.ts'
+import { pennylaneRouter } from './pennylane/routes.ts'
 
 export const gestionRouter = Router()
 // Salaires compris : page « Gestion financière », ouverte par défaut à la Direction et à l'Admin
-gestionRouter.use(requireAuth, requirePage('gestion'))
+// Page « Gestion » et habilitation « finances » (Direction par défaut) ; les noms des salariés demandent en plus « rh »
+gestionRouter.use(requireAuth, requirePage('gestion'), requireDroit('finances'))
+gestionRouter.use('/acomptes', acomptesRouter)
+gestionRouter.use('/pennylane', pennylaneRouter)
 
 /* ─── Validation ────────────────────────────────────────── */
 
@@ -90,7 +95,7 @@ const anneeParams = z.object({ annee: z.coerce.number().int().min(2000).max(2100
 type AvecAuteur = ExerciceGestion & { modifiePar: Pick<Utilisateur, 'prenom' | 'nom'> | null }
 
 /** Données enregistrées complétées par les valeurs par défaut (champs ajoutés depuis) */
-function toDto(e: AvecAuteur): Exercice {
+function toDto(e: AvecAuteur, rh = true): Exercice {
   const base = exerciceVide(e.annee)
   const realise = (e.realise as unknown as Exercice['realise']).map((r) => ({ ...realiseVide(), ...r }))
   return {
@@ -99,7 +104,8 @@ function toDto(e: AvecAuteur): Exercice {
     previsions: e.previsions as unknown as Exercice['previsions'],
     realise: realise.length === 12 ? realise : douze(realiseVide),
     fraisGeneraux: e.fraisGeneraux as unknown as Exercice['fraisGeneraux'],
-    salaires: e.salaires as unknown as Exercice['salaires'],
+    // Sans l'habilitation RH : les montants restent (la masse salariale entre dans les charges), pas les noms
+    salaires: (e.salaires as unknown as Exercice['salaires']).map((s, i) => (rh ? s : { ...s, nom: `Salarié ${i + 1}` })),
     modifieLe: e.updatedAt.toISOString(),
     modifiePar: e.modifiePar ? `${e.modifiePar.prenom} ${e.modifiePar.nom}`.trim() : null,
   }
@@ -118,7 +124,7 @@ gestionRouter.get('/exercices', async (_req, res) => {
 gestionRouter.get('/exercices/:annee', validate({ params: anneeParams }), async (_req, res) => {
   const e = await prisma.exerciceGestion.findUnique({ where: { annee: res.locals.params.annee }, include: avecAuteur })
   if (!e) throw new NotFoundError('Aucun tableau de bord pour cette année')
-  ok(res, toDto(e))
+  ok(res, toDto(e, aLeDroit(res.locals.user!, 'rh')))
 })
 
 /**
@@ -151,12 +157,13 @@ gestionRouter.post('/exercices', validate({ body: creationSchema }), async (_req
     },
     include: avecAuteur,
   })
-  ok(res, toDto(e), { status: 201 })
+  ok(res, toDto(e, aLeDroit(res.locals.user!, 'rh')), { status: 201 })
 })
 
 gestionRouter.patch('/exercices/:annee', validate({ params: anneeParams, body: majSchema }), async (_req, res) => {
   const annee = res.locals.params.annee as number
   const maj = res.locals.body as Maj
+  if (maj.salaires && !aLeDroit(res.locals.user!, 'rh')) throw new ForbiddenError('Modifier les salaires demande l’habilitation « Données RH »')
   if (!(await prisma.exerciceGestion.findUnique({ where: { annee }, select: { id: true } }))) throw new NotFoundError('Aucun tableau de bord pour cette année')
   const e = await prisma.exerciceGestion.update({
     where: { annee },
@@ -170,10 +177,10 @@ gestionRouter.patch('/exercices/:annee', validate({ params: anneeParams, body: m
     },
     include: avecAuteur,
   })
-  ok(res, toDto(e))
+  ok(res, toDto(e, aLeDroit(res.locals.user!, 'rh')))
 })
 
-gestionRouter.delete('/exercices/:annee', validate({ params: anneeParams }), async (_req, res) => {
+gestionRouter.delete('/exercices/:annee', requireDroit('suppression'), validate({ params: anneeParams }), async (_req, res) => {
   const { count } = await prisma.exerciceGestion.deleteMany({ where: { annee: res.locals.params.annee } })
   if (!count) throw new NotFoundError('Aucun tableau de bord pour cette année')
   ok(res, { annee: res.locals.params.annee })
@@ -183,7 +190,8 @@ gestionRouter.delete('/exercices/:annee', validate({ params: anneeParams }), asy
  * Import du classeur Excel « Tableau de bord » (fichier brut dans le corps).
  * ?simulation=1 : renvoie ce qui serait importé, sans rien écrire. L'année lue dans le classeur remplace la sienne si elle existe.
  */
-gestionRouter.post('/import', express.raw({ type: () => true, limit: '25mb' }), async (req, res) => {
+// Le classeur remplace aussi les salaires : habilitation RH
+gestionRouter.post('/import', requireDroit('rh'), express.raw({ type: () => true, limit: '25mb' }), async (req, res) => {
   const simulation = req.query.simulation === '1'
   const anneeParDefaut = Number(req.query.annee) || new Date().getFullYear()
   const { exercice: ex, resume } = lireClasseurGestion(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), anneeParDefaut)

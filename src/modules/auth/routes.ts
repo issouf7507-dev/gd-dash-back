@@ -12,7 +12,7 @@ import { ok } from '../../lib/response.ts'
 import { requireAuth } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { toUtilisateurDto } from '../utilisateurs/dto.ts'
-import { closeSession, openSession } from './session.ts'
+import { closeSession, openSession, readSession, SESSION_COOKIE } from './session.ts'
 import { email } from '../../lib/email.ts'
 
 export const authRouter = Router()
@@ -20,6 +20,8 @@ export const authRouter = Router()
 const loginSchema = z.object({
   email: email(),
   password: z.string().min(1).max(128),
+  /** « Se souvenir de moi » : session gardée SESSION_SOUVENIR_JOURS, même après fermeture du navigateur */
+  seSouvenir: z.boolean().default(false),
 })
 
 // 5 essais par minute et par adresse IP (désactivé pendant les tests)
@@ -36,13 +38,13 @@ const loginLimiter = limiter()
 const jetonLimiter = limiter()
 
 authRouter.post('/login', loginLimiter, validate({ body: loginSchema }), async (_req, res) => {
-  const { email, password } = res.locals.body as z.infer<typeof loginSchema>
+  const { email, password, seSouvenir } = res.locals.body as z.infer<typeof loginSchema>
   // Connexion avec l'e-mail principal ou le second e-mail
   const user = await prisma.utilisateur.findFirst({ where: { OR: [{ email }, { emailSecondaire: email }] } })
   const valid = await verifyPassword(user?.passwordHash, password)
   // Même message quel que soit le cas (email inconnu, mauvais mot de passe, compte désactivé)
   if (!user || !valid || !user.actif) throw new UnauthenticatedError('Email ou mot de passe incorrect')
-  openSession(res, user)
+  openSession(res, user, seSouvenir)
   ok(res, toUtilisateurDto(user))
 })
 
@@ -59,7 +61,7 @@ authRouter.get('/me', requireAuth, (_req, res) => {
 // Dans les deux cas la question n'est plus posée.
 const premiereConnexionSchema = z.object({ motDePasse: z.string().regex(PASSWORD_RULE, PASSWORD_RULE_MESSAGE).optional() })
 
-authRouter.post('/premiere-connexion', requireAuth, validate({ body: premiereConnexionSchema }), async (_req, res) => {
+authRouter.post('/premiere-connexion', requireAuth, validate({ body: premiereConnexionSchema }), async (req, res) => {
   const { motDePasse } = res.locals.body as z.infer<typeof premiereConnexionSchema>
   const user = await prisma.utilisateur.update({
     where: { id: res.locals.user!.id },
@@ -69,7 +71,8 @@ authRouter.post('/premiere-connexion', requireAuth, validate({ body: premiereCon
       ...(motDePasse && { passwordHash: await hashPassword(motDePasse), sessionVersion: { increment: 1 } }),
     },
   })
-  if (motDePasse) openSession(res, user)
+  // La session rouverte garde le choix « Se souvenir de moi » de la connexion
+  if (motDePasse) openSession(res, user, readSession(req.cookies?.[SESSION_COOKIE])?.souvenir)
   ok(res, toUtilisateurDto(user))
 })
 

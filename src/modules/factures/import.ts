@@ -2,13 +2,15 @@
 // Statut, Date, Type, N°Facture, Client, Site, Désignation, Chargé d'Affaires, Conducteur Trx, Désignation Chantier,
 // Service, Montant HT, Règlement, Montant TTC, Chantier, Échéance, Référence/Objet, Activité…
 // Règles retenues :
-// - factures annulées, sans numéro, sans date ou à 0 € ignorées ; un numéro en double n'est lu qu'une fois ;
+// - factures sans numéro, sans date ou à 0 € ignorées ; un numéro en double n'est lu qu'une fois ;
 // - Type : Facture, Acompte ou Avoir (tout montant négatif est un avoir) ; vide : Facture ;
-// - statut « Validée » (elles le sont toutes dans l'ancien logiciel) ; délai de paiement = échéance − date ;
+// - statut : « Annulée » reste annulée (aucun règlement) ; Validée, Expédiée et Soldée sont des factures émises ;
+//   le statut ADCI est gardé tel quel ; délai de paiement = échéance − date ;
 // - réglé : tout le TTC si « Soldée », sinon la colonne Règlement ;
+// - établissement : G.D. PEINTURE RAVALEMENT pour les numéros FGDP…, sinon G.D. COUVERTURE ;
 // - aucun chantier n'est créé : le code chantier (CHT…, SAV…) et les infos utiles sont gardés sur la facture
 //   pour la rattacher au chantier existant, ou le créer plus tard depuis la facture.
-import { ValidationError } from '../../lib/app-error.ts'
+import { detecterColonnes, type ColonnesImport, type Correspondance, type DefColonnes } from '../../lib/correspondance.ts'
 import type { ErreurImport } from '../../lib/import-referentiel.ts'
 import { lireXlsx } from '../../lib/xlsx.ts'
 import { categorie } from '../../lib/labels.ts'
@@ -36,6 +38,34 @@ const ENTETES = {
 } as const
 type Colonne = keyof typeof ENTETES
 
+/** Colonnes pour la correspondance : libellés affichés, champs indispensables */
+const DEF_COLONNES: DefColonnes<Colonne> = {
+  synonymes: ENTETES,
+  libelles: {
+    numero: 'N° de facture',
+    statut: 'Statut',
+    date: 'Date',
+    type: 'Type (Facture, Acompte, Avoir)',
+    client: 'Client',
+    site: 'Site (adresse)',
+    designation: 'Désignation',
+    chargeAffaires: "Chargé d'affaires",
+    conducteur: 'Conducteur de travaux',
+    designationChantier: 'Désignation du chantier',
+    service: 'Service (métier)',
+    montantHT: 'Montant HT',
+    reglement: 'Réglé',
+    montantTTC: 'Montant TTC',
+    chantier: 'Chantier',
+    echeance: 'Échéance',
+    reference: 'Référence / objet',
+    activite: 'Activité',
+  },
+  obligatoires: ['numero', 'montantTTC'],
+  requis: (t) => t.numero !== undefined && t.montantTTC !== undefined,
+  introuvable: 'Colonnes « N°Facture » et « Montant TTC » introuvables dans la première feuille du fichier',
+}
+
 /** Ce qui sert à préremplir le chantier à créer depuis la facture */
 export interface InfosImport {
   designation: string | null
@@ -48,9 +78,16 @@ export interface InfosImport {
   reference: string | null
 }
 
+export const ETABLISSEMENTS = { couverture: 'G.D. COUVERTURE', peinture: 'G.D. PEINTURE RAVALEMENT' } as const
+
 export interface LigneFacture {
   ligne: number
   numero: string
+  /** Annulée dans ADCI : reprise comme annulée, sans règlement */
+  annulee: boolean
+  /** Statut ADCI tel quel (Validée, Expédiée, Soldée, Annulée) */
+  statutOrigine: string | null
+  etablissement: string
   dateFacture: Date
   situation: string
   montantTTC: number
@@ -82,24 +119,9 @@ function nombre(v: string | undefined): number | null {
 const SITUATIONS: Record<string, string> = { facture: 'Facture', acompte: 'Acompte', avoir: 'Avoir' }
 
 /** Lignes du classeur : l'en-tête (avec une colonne N°Facture) est cherché dans les 10 premières lignes. */
-export function lireFacturesVente(fichier: Buffer): { lignes: LigneFacture[]; erreurs: ErreurImport[] } {
+export function lireFacturesVente(fichier: Buffer, correspondance: Correspondance = {}): { lignes: LigneFacture[]; erreurs: ErreurImport[]; colonnes: ColonnesImport } {
   const brut = lireXlsx(fichier)
-  let indexEntete = -1
-  let col: Partial<Record<Colonne, number>> = {}
-  for (const [i, l] of brut.slice(0, 10).entries()) {
-    const trouve: Partial<Record<Colonne, number>> = {}
-    l.cellules.forEach((c, j) => {
-      const k = cle(c)
-      const champ = (Object.keys(ENTETES) as Colonne[]).find((ch) => (ENTETES[ch] as readonly string[]).includes(k))
-      if (champ && trouve[champ] === undefined) trouve[champ] = j
-    })
-    if (trouve.numero !== undefined && trouve.montantTTC !== undefined) {
-      indexEntete = i
-      col = trouve
-      break
-    }
-  }
-  if (indexEntete < 0) throw new ValidationError(undefined, 'Colonnes « N°Facture » et « Montant TTC » introuvables dans la première feuille du fichier')
+  const { indexEntete, col, colonnes } = detecterColonnes(brut, DEF_COLONNES, correspondance)
 
   const lignes: LigneFacture[] = []
   const erreurs: ErreurImport[] = []
@@ -115,10 +137,7 @@ export function lireFacturesVente(fichier: Buffer): { lignes: LigneFacture[]; er
       continue
     }
     const statut = cle(brute('statut'))
-    if (statut.startsWith('annul')) {
-      ignorer(`${numero} : facture annulée, non importée`)
-      continue
-    }
+    const annulee = statut.startsWith('annul')
     const deja = vus.get(numero)
     if (deja) {
       ignorer(`${numero} déjà présente ligne ${deja} : ligne ignorée`)
@@ -140,7 +159,7 @@ export function lireFacturesVente(fichier: Buffer): { lignes: LigneFacture[]; er
     const delai = echeance ? Math.round((echeance.getTime() - dateFacture.getTime()) / 86_400_000) : null
     const signe = Math.sign(ttc)
     const regleFichier = Math.abs(nombre(brute('reglement')) ?? 0)
-    const regle = statut.startsWith('sold') ? ttc : signe * Math.min(regleFichier, Math.abs(ttc))
+    const regle = annulee ? 0 : statut.startsWith('sold') ? ttc : signe * Math.min(regleFichier, Math.abs(ttc))
     const code = texte(brute('chantier'), 50)?.toUpperCase().replace(/\s+/g, '') ?? null
     const designation = texte(brute('designationChantier'), 500) ?? texte(brute('designation'), 500)
     const activite = texte(brute('activite'), 200) ?? texte(brute('service'), 200)
@@ -148,6 +167,9 @@ export function lireFacturesVente(fichier: Buffer): { lignes: LigneFacture[]; er
     lignes.push({
       ligne: l.numero,
       numero,
+      annulee,
+      statutOrigine: texte(brute('statut'), 30),
+      etablissement: numero.startsWith('FGDP') ? ETABLISSEMENTS.peinture : ETABLISSEMENTS.couverture,
       dateFacture,
       situation: ttc < 0 ? 'Avoir' : (SITUATIONS[cle(brute('type'))] ?? 'Facture'),
       montantTTC: ttc,
@@ -168,5 +190,5 @@ export function lireFacturesVente(fichier: Buffer): { lignes: LigneFacture[]; er
       },
     })
   }
-  return { lignes, erreurs }
+  return { lignes, erreurs, colonnes }
 }

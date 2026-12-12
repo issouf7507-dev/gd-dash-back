@@ -61,6 +61,29 @@ describe('POST /api/auth/login', () => {
     expect(res.headers['set-cookie']).toBeUndefined()
   })
 
+  it('« Se souvenir de moi » : session de 30 jours, sinon cookie de navigateur de 8 h', async () => {
+    const jeton = (cookie: string) => JSON.parse(Buffer.from(/gd_session=([^;]+)/.exec(cookie)![1].split('.')[1], 'base64url').toString()) as { iat: number; exp: number; r?: boolean }
+
+    // Sans la case : pas de Max-Age (fermé avec le navigateur), jeton valable 8 h
+    const court = String((await loginAs('admin@test.local')).res.headers['set-cookie'])
+    expect(court).not.toMatch(/Max-Age|Expires/i)
+    expect(jeton(court).exp - jeton(court).iat).toBe(env.SESSION_HOURS * 3600)
+    expect(jeton(court).r).toBeUndefined()
+
+    // Avec : cookie et jeton gardés SESSION_SOUVENIR_JOURS
+    const agent = request.agent(app)
+    const res = await agent.post('/api/auth/login').send({ email: 'admin@test.local', password: PASSWORD, seSouvenir: true })
+    const long = String(res.headers['set-cookie'])
+    expect(long).toMatch(new RegExp(`Max-Age=${env.SESSION_SOUVENIR_JOURS * 24 * 3600}`))
+    expect(jeton(long).exp - jeton(long).iat).toBe(env.SESSION_SOUVENIR_JOURS * 24 * 3600)
+    expect(jeton(long).r).toBe(true)
+    expect((await agent.get('/api/auth/me')).status).toBe(200)
+
+    // La déconnexion coupe aussi une session mémorisée
+    await agent.post('/api/auth/logout').expect(200)
+    expect((await agent.get('/api/auth/me')).status).toBe(401)
+  })
+
   it('connecte aussi avec le second e-mail (ex. Gmail)', async () => {
     await prisma.utilisateur.update({ where: { id: ids.conducteur }, data: { emailSecondaire: 'coco.perso@gmail.test' } })
     try {
@@ -118,7 +141,7 @@ describe('/api/utilisateurs (Admin uniquement)', () => {
     const res = await agent.get('/api/utilisateurs/annuaire')
     expect(res.status).toBe(200)
     expect(res.body.data).toHaveLength(4)
-    expect(Object.keys(res.body.data[0]).sort()).toEqual(['actif', 'email', 'id', 'nom', 'prenom', 'role'])
+    expect(Object.keys(res.body.data[0]).sort()).toEqual(['actif', 'email', 'fonctions', 'id', 'nom', 'prenom', 'role'])
   })
 
   it('liste les utilisateurs sans exposer les hash', async () => {

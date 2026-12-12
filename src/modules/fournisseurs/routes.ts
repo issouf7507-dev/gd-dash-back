@@ -1,4 +1,5 @@
 // Fournisseurs (sous-traitants, négoces, loueurs…) : liste, saisie, import de la bibliothèque Excel.
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
 import express, { Router } from 'express'
 import { z } from 'zod'
 import { partielSansDefauts } from '../../lib/crud.ts'
@@ -9,7 +10,7 @@ import { Role } from '../../lib/labels.ts'
 import { isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { emailOptionnel } from '../../lib/email.ts'
 
@@ -30,7 +31,8 @@ export const fournisseursRouter = Router()
 fournisseursRouter.use(requireAuth)
 
 const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI)
-const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
+// Suppression définitive : habilitation « suppression » (Direction et Admin par défaut)
+const canDelete = requireDroit('suppression')
 
 const idParams = z.object({ id: z.string().min(1) })
 const texte = (max: number) => z.string().trim().max(max).transform((s) => s || null).nullable().optional()
@@ -58,9 +60,10 @@ fournisseursRouter.get('/', async (_req, res) => {
 })
 
 /** Import de la bibliothèque fournisseurs (.xlsx brut dans le corps) ; ?simulation=1 n'écrit rien. */
-fournisseursRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+fournisseursRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('fournisseurs'), async (req, res) => {
   const simulation = req.query.simulation === '1'
-  const { lignes, erreurs } = lireBibliotheque(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const { lignes, erreurs, colonnes } = lireBibliotheque(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
   const existants = await prisma.fournisseur.findMany({
     select: { id: true, code: true, nom: true, famille: true, email: true, telephone: true, adresse: true, codePostal: true, ville: true },
   })

@@ -75,13 +75,15 @@ const envoyer = (agent: ReturnType<typeof request.agent>, chemin: string) =>
 describe('lecture du fichier', () => {
   it('situation, règlement, délai et infos du chantier à créer', () => {
     const { lignes, erreurs } = lireFacturesVente(FICHIER)
-    expect(lignes.map((l) => l.numero)).toEqual(['FGD26-12004', 'FGD26-12001', 'FGD26-11100', 'AGD26-0091'])
+    expect(lignes.map((l) => l.numero)).toEqual(['FGD26-12004', 'FGD26-12001', 'FGD26-11100', 'AGD26-0091', 'FGD26-09000'])
     expect(erreurs.map((e) => e.message)).toEqual([
-      'FGD26-09000 : facture annulée, non importée',
       'FGD26-12002 : montant TTC nul ou absent',
       'FGD26-12004 déjà présente ligne 2 : ligne ignorée',
     ])
-    const [chantier, acompte, sav, avoir] = lignes
+    const [chantier, acompte, sav, avoir, annulee] = lignes
+    // Annulée dans ADCI : reprise comme annulée, sans règlement
+    expect(annulee).toMatchObject({ annulee: true, statutOrigine: 'Annulée', regle: 0 })
+    expect(chantier).toMatchObject({ annulee: false, statutOrigine: 'Validée', etablissement: 'G.D. COUVERTURE' })
     expect(chantier).toMatchObject({ situation: 'Facture', montantTTC: 1792.15, regle: 0, delaiPaiementJours: 30, chantierCode: 'CHT26-2979' })
     expect(acompte).toMatchObject({ situation: 'Acompte', regle: 100, client: 'EMILIE VAN DIJK' })
     expect(acompte.infos).toMatchObject({ designation: 'SUPPRESSION DU TUYAU DE CHAUFFAGE EN FAÇADE', chargeAffaires: 'M TRAORE', conducteur: 'HAMADY TRAORE', categorie: 'Plomberie' })
@@ -99,7 +101,7 @@ describe('POST /api/factures/import', () => {
 
   it('simulation : rien n’est écrit', async () => {
     const res = await envoyer(adci, '/api/factures/import?simulation=1').expect(200)
-    expect(res.body.data).toMatchObject({ simulation: true, total: 7, crees: 4, misAJour: 0, ignores: 3 })
+    expect(res.body.data).toMatchObject({ simulation: true, total: 7, crees: 5, misAJour: 0, ignores: 2 })
     expect(res.body.data.notes.join(' ')).toContain('aucun chantier n’est créé')
     expect(await prisma.facture.count()).toBe(0)
     expect(await prisma.chantier.count()).toBe(1)
@@ -107,7 +109,7 @@ describe('POST /api/factures/import', () => {
 
   it('import : factures créées, rattachées à leur chantier s’il existe, sans créer de chantier', async () => {
     const res = await envoyer(adci, '/api/factures/import').expect(200)
-    expect(res.body.data).toMatchObject({ simulation: false, crees: 4 })
+    expect(res.body.data).toMatchObject({ simulation: false, crees: 5 })
     expect(await prisma.chantier.count()).toBe(1)
 
     const liste = (await adci.get('/api/factures').expect(200)).body.data as Record<string, unknown>[]
@@ -121,9 +123,13 @@ describe('POST /api/factures/import', () => {
     expect(acompte.reglements.map((r) => r.montant)).toEqual([100])
     expect(f('FGD26-11100').reglements.map((r) => r.montant)).toEqual([297])
     expect(f('AGD26-0091')).toMatchObject({ montantTTC: -163.9, situation: 'Avoir', clientId: ids.atrium })
+    // L'annulée n'est pas dans la liste (ni dû, ni chiffre d'affaires) : seulement avec ?annulees=1
+    expect(f('FGD26-09000')).toBeUndefined()
+    const annulees = (await adci.get('/api/factures?annulees=1').expect(200)).body.data as Record<string, unknown>[]
+    expect(annulees).toMatchObject([{ numero: 'FGD26-09000', statut: 'Annulée', statutOrigine: 'Annulée', reglements: [] }])
   })
 
-  it('réimport : rien n’est dupliqué, le règlement est complété', async () => {
+  it('réimport : rien n’est dupliqué, le règlement est celui d’ADCI', async () => {
     const plusRegle = classeur([
       ENTETE,
       ligne({ Statut: 'Soldée', Date: 46000.04, Type: 'Acompte', 'N°Facture': 'FGD26-12001', Client: 'EMILIE VAN DIJK', Règlement: '370.68', 'Montant TTC': '370.68', Chantier: 'CHT26-2995', Échéance: 46030.04 }),
@@ -131,11 +137,13 @@ describe('POST /api/factures/import', () => {
     const res = await adci.post('/api/factures/import').set('Content-Type', 'application/octet-stream').send(plusRegle).expect(200)
     expect(res.body.data).toMatchObject({ crees: 0, misAJour: 1 })
     const reglements = await prisma.reglement.findMany({ where: { facture: { numero: 'FGD26-12001' } }, orderBy: { createdAt: 'asc' } })
-    expect(reglements.map((r) => Number(r.montant))).toEqual([100, 270.68])
-    expect(await prisma.facture.count()).toBe(4)
+    expect(reglements.map((r) => Number(r.montant))).toEqual([370.68])
+    expect(await prisma.facture.count()).toBe(5)
 
+    // Le premier fichier (plus ancien) remettrait le règlement d'alors : seule cette facture change
     const encore = await envoyer(adci, '/api/factures/import?simulation=1').expect(200)
-    expect(encore.body.data).toMatchObject({ crees: 0, misAJour: 0, inchanges: 4 })
+    expect(encore.body.data).toMatchObject({ crees: 0, misAJour: 1, inchanges: 4 })
+    expect(encore.body.data.ecarts.reglements).toEqual(['FGD26-12001'])
   })
 
   it('créer le chantier depuis la facture : il reprend ses factures, celles du même code et pas les autres SAV', async () => {
@@ -157,5 +165,49 @@ describe('POST /api/factures/import', () => {
       .expect(201)
     expect((await prisma.facture.findUniqueOrThrow({ where: { numero: 'FGD26-11100' } })).chantierId).toBe(res2.body.data.id)
     expect((await prisma.facture.findUniqueOrThrow({ where: { numero: 'AGD26-0091' } })).chantierId).toBeNull()
+  })
+})
+
+describe('ADCI fait foi à chaque import', () => {
+  it('statut, montant, type, règlement, site et annulation repris ; règlements saisis dans GKF gardés', async () => {
+    const sav2026 = await prisma.chantier.create({ data: { numero: 'SAV2026', devisNumeros: [], adresse: '21 rue Sainte-Marie', clientId: ids.atrium, categorie: Categorie.COUVERTURE, equipes: '' } })
+    const cree = (numero: string, data: Record<string, unknown> = {}) =>
+      prisma.facture.create({ data: { numero, situation: 'SOLDE', dateFacture: new Date('2026-11-06'), montantTTC: 2961.34, delaiPaiementJours: 30, statut: 'A_VALIDER', ...data } })
+    await cree('FGD26-11022')
+    await cree('FGD26-04103', { statut: 'VALIDEE', montantTTC: 38394.43, reglements: { create: { date: new Date('2026-06-01'), montant: 38394.43, mode: 'Import' } } })
+    await cree('FGD26-04049', { statut: 'VALIDEE', montantTTC: 9445.12, reglements: { create: { date: new Date('2026-06-01'), montant: 500, mode: 'Virement' } } })
+    await cree('FGD26-07034', { statut: 'VALIDEE', montantTTC: 198.13, situation: 'Facture', reglements: { create: { date: new Date('2026-08-12'), montant: 198.13, mode: 'Import' } } })
+
+    const fichier = classeur([
+      ENTETE,
+      // Validée dans ADCI, échue : émise, pas un brouillon
+      ligne({ Statut: 'Validée', Date: 46332, Type: 'Facture', 'N°Facture': 'FGD26-11022', Client: 'CRAUNOT 93260', Site: '29 AVENUE FAIDHERBE 93310 LE PRE ST GERVAIS', Règlement: '0', 'Montant TTC': '1822.67', 'Montant HT': '1656.97', Chantier: 'CHT26-2939', Échéance: 46362 }),
+      // Annulée dans ADCI : plus de règlement importé
+      ligne({ Statut: 'Annulée', Date: 46140, Type: 'Facture', 'N°Facture': 'FGD26-04103', Client: 'ATRIUM GESTION', 'Montant TTC': '38394.43', Chantier: 'CHT26-2705' }),
+      // Acompte expédié, 0 réglé dans ADCI, 500 saisis dans GKF : non modifié, signalé
+      ligne({ Statut: 'Expédiée', Date: 46129, Type: 'Acompte', 'N°Facture': 'FGD26-04049', Client: 'CRAUNOT', Règlement: '0', 'Montant TTC': '9445.12', Chantier: 'CHT26-2801' }),
+      // Réglée dans GKF par un import, 0 réglé dans ADCI ; chantier SAV26 = SAV2026 ; le site de la facture est gardé
+      ligne({ Statut: 'Expédiée', Date: 46216, Type: 'Facture', 'N°Facture': 'FGD26-07034', Client: 'Philippe POSTIC', Site: '39 RUE SAINTE CROIX DE LA BRETONNERIE 75004 PARIS', Règlement: '0', 'Montant TTC': '198.13', Chantier: 'SAV26' }),
+      // Nouvelle facture SAV26 : rattachée au chantier SAV2026
+      ligne({ Statut: 'Validée', Date: 46216, Type: 'Facture', 'N°Facture': 'FGDP26-11001', Client: 'Philippe POSTIC', Règlement: '0', 'Montant TTC': '120', Chantier: 'SAV26' }),
+    ])
+    const res = await adci.post('/api/factures/import?nouveaux=0').set('Content-Type', 'application/octet-stream').send(fichier).expect(200)
+    expect(res.body.data.ecarts).toMatchObject({
+      annulees: ['FGD26-04103'],
+      statuts: ['FGD26-11022'],
+      montants: ['FGD26-11022'],
+      reglements: ['FGD26-04103', 'FGD26-07034'],
+      types: ['FGD26-11022', 'FGD26-04103', 'FGD26-04049'],
+      conflits: ['FGD26-04049'],
+    })
+    const liste = (await adci.get('/api/factures').expect(200)).body.data as Record<string, unknown>[]
+    const f = (numero: string) => liste.find((x) => x.numero === numero) as Record<string, unknown> & { reglements: { montant: number; mode: string }[] }
+    expect(f('FGD26-11022')).toMatchObject({ statut: 'Validée', statutOrigine: 'Validée', montantTTC: 1822.67, montantHT: 1656.97, situation: 'Facture', site: '29 AVENUE FAIDHERBE 93310 LE PRE ST GERVAIS' })
+    expect(f('FGD26-04103')).toBeUndefined()
+    expect(await prisma.reglement.count({ where: { facture: { numero: 'FGD26-04103' } } })).toBe(0)
+    expect(f('FGD26-04049')).toMatchObject({ situation: 'Acompte', statutOrigine: 'Expédiée' })
+    expect(f('FGD26-04049').reglements).toMatchObject([{ montant: 500, mode: 'Virement' }])
+    expect(f('FGD26-07034')).toMatchObject({ reglements: [], site: '39 RUE SAINTE CROIX DE LA BRETONNERIE 75004 PARIS' })
+    expect(f('FGDP26-11001')).toMatchObject({ chantierId: sav2026.id, etablissement: 'G.D. PEINTURE RAVALEMENT' })
   })
 })

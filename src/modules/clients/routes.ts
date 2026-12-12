@@ -1,16 +1,17 @@
 import { STATUTS_CLIENT, TYPES_CLIENT } from '@gd/shared/types'
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
 import express, { Router } from 'express'
 import { z } from 'zod'
 import { montant, partielSansDefauts } from '../../lib/crud.ts'
 import type { Client, Prisma } from '../../generated/prisma/client.ts'
 import { StatutClient, TypeClient } from '../../generated/prisma/client.ts'
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
-import { lireBibliotheque, parPaquets, planifierImport, resumeImport } from '../../lib/import-referentiel.ts'
+import { lireBibliotheque, parPaquets, planifierImport, resumeImport, nouveauxSeulement } from '../../lib/import-referentiel.ts'
 import { Role, statutClient, typeClient } from '../../lib/labels.ts'
 import { isForeignKeyViolation, isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { emailOptionnel } from '../../lib/email.ts'
 
@@ -47,7 +48,8 @@ clientsRouter.use(requireAuth)
 
 // Création / modification : direction, admin, et ADCI (qui crée les clients à l'import des devis)
 const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI)
-const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
+// Suppression définitive : habilitation « suppression » (Direction et Admin par défaut)
+const canDelete = requireDroit('suppression')
 
 const idParams = z.object({ id: z.string().min(1) })
 const pct = z.number().min(0).max(100).nullable().default(null)
@@ -141,13 +143,18 @@ clientsRouter.get('/', async (_req, res) => {
  * Import de la bibliothèque clients (.xlsx, fichier brut dans le corps).
  * ?simulation=1 : renvoie ce qui serait fait, sans rien écrire.
  */
-clientsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+clientsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('clients'), async (req, res) => {
   const simulation = req.query.simulation === '1'
-  const { lignes, erreurs } = lireBibliotheque(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const { lignes, erreurs, colonnes } = lireBibliotheque(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
   const existants = await prisma.client.findMany({
     select: { id: true, code: true, nom: true, famille: true, email: true, telephone: true, adresse: true, codePostal: true, ville: true },
   })
   const plan = planifierImport(lignes, existants, { nomUnique: true })
+  if (nouveauxSeulement(req)) {
+    plan.inchanges += plan.misesAJour.length
+    plan.misesAJour = []
+  }
   if (!simulation) {
     await parPaquets(plan.creations, 200, (paquet) =>
       prisma.client.createMany({ data: paquet.map(({ ligne: _ligne, ...f }) => ({ ...f, type: typeDepuisFamille(f.famille) })) }),

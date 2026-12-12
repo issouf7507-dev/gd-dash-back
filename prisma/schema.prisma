@@ -45,6 +45,9 @@ enum StatutADCI {
   EN_ATTENTE_VALIDATION @map("En attente validation")
   VALIDE                @map("Validé")
   ENVOYE                @map("Envoyé")
+  /// Devis accepté, acompte demandé au client et pas encore encaissé
+  EN_ATTENTE_ACOMPTE    @map("En attente d’acompte")
+  ACOMPTE_RECU          @map("Acompte reçu")
   TRANSFERE             @map("Transféré")
   A_VENIR               @map("À venir")
   ANNULE                @map("Annulé")
@@ -94,8 +97,11 @@ enum StatutChantier {
 
 /// Statut saisi. « En attente règlement », « Partiellement réglée », « En retard » et « Réglée » sont calculés.
 enum StatutFacture {
+  /// Brouillon : facture saisie, pas encore émise (libellé affiché « Brouillon »)
   A_VALIDER @map("À valider")
   VALIDEE   @map("Validée")
+  /// Annulée dans ADCI : ni règlement, ni retard, ni chiffre d'affaires
+  ANNULEE   @map("Annulée")
 }
 
 enum NiveauRelance {
@@ -146,6 +152,30 @@ enum TypeChantier {
   PETIT @map("Petit chantier")
 }
 
+enum TypeIntervention {
+  DEPANNAGE           @map("Dépannage")
+  RECHERCHE_FUITE     @map("Recherche de fuite")
+  MISE_EN_SECURITE    @map("Mise en sécurité")
+  ENTRETIEN           @map("Entretien")
+  CONSTAT_AVANT_DEVIS @map("Constat avant devis")
+  SAV                 @map("SAV")
+}
+
+enum OrigineIntervention {
+  DEMANDE         @map("Demande")
+  CONTRAT         @map("Contrat d’entretien")
+  CHANTIER        @map("Chantier")
+  CONSTAT_INTERNE @map("Constat interne")
+}
+
+/// Issue de la clôture d'une intervention
+enum IssueIntervention {
+  FACTUREE      @map("Facturée")
+  DEVIS_A_FAIRE @map("Devis à faire")
+  SANS_SUITE    @map("Sans suite")
+  SOUS_CONTRAT  @map("Sous contrat")
+}
+
 enum ValidationIntervention {
   A_VALIDER @map("À valider")
   VALIDEE   @map("Validée")
@@ -176,6 +206,14 @@ enum ThemeSuivi {
 }
 
 /// D'où vient la demande de devis
+/// Type de devis : les trois premiers mènent à des travaux (chantier), Contrat à un contrat d'entretien
+enum TypeDevis {
+  RENOVATION @map("Rénovation")
+  REPARATION @map("Réparation")
+  DEPANNAGE  @map("Dépannage")
+  CONTRAT    @map("Contrat")
+}
+
 enum OrigineDevis {
   MAIL_CLIENT        @map("Mail client")
   TELEPHONE          @map("Téléphone")
@@ -245,38 +283,49 @@ model Utilisateur {
   choixMotDePasse Boolean  @default(false)
   /// Pages ouvertes à la personne (clés de @gd/shared/acces) ; vide : celles de son rôle
   pages           Json?
+  /// Fonctions (profils) cumulées : clés de @gd/shared/profils ; vide : habilitations de son rôle
+  fonctions       Json?
+  /// Habilitations accordées ou retirées à la personne : { accordes: [], retires: [] }
+  droits          Json?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  devisConduits           Devis[]                 @relation("DevisConducteur")
-  devisCharges            Devis[]                 @relation("DevisChargeAffaires")
-  clientsCharges          Client[]                @relation("ClientChargeAffaires")
-  chantiersCharges        Chantier[]              @relation("ChantierChargeAffaires")
-  contratsCharges         Contrat[]               @relation("ContratChargeAffaires")
-  chantiersConduits       Chantier[]              @relation("ChantierConducteur")
-  chantiersValides        Chantier[]              @relation("ChantiersValides")
-  chantiersAValider       Chantier[]              @relation("ChantiersAValider")
-  validationsDemandees    Chantier[]              @relation("ValidationsChantierDemandees")
-  facturesAchatCreees     FactureAchat[]          @relation("FacturesAchatCreees")
+  devisConduits           Devis[]                     @relation("DevisConducteur")
+  devisCharges            Devis[]                     @relation("DevisChargeAffaires")
+  clientsCharges          Client[]                    @relation("ClientChargeAffaires")
+  chantiersCharges        Chantier[]                  @relation("ChantierChargeAffaires")
+  contratsCharges         Contrat[]                   @relation("ContratChargeAffaires")
+  chantiersConduits       Chantier[]                  @relation("ChantierConducteur")
+  chantiersValides        Chantier[]                  @relation("ChantiersValides")
+  chantiersAValider       Chantier[]                  @relation("ChantiersAValider")
+  validationsDemandees    Chantier[]                  @relation("ValidationsChantierDemandees")
+  facturesAchatCreees     FactureAchat[]              @relation("FacturesAchatCreees")
   commentairesTechniciens CommentaireTechnicien[]
-  heuresSaisies           HeureTechnicien[]       @relation("HeuresSaisies")
-  heuresValidees          HeureTechnicien[]       @relation("HeuresValidees")
+  heuresSaisies           HeureTechnicien[]           @relation("HeuresSaisies")
+  heuresValidees          HeureTechnicien[]           @relation("HeuresValidees")
   observations            Observation[]
   relancesEnvoyees        Relance[]
-  devisValides            Devis[]                 @relation("DevisValidePar")
+  devisValides            Devis[]                     @relation("DevisValidePar")
   suivisDevis             SuiviDevis[]
   jetons                  JetonAuth[]
   auditLogs               AuditLog[]
-  importsTraites          ImportMail[]            @relation("ImportTraitePar")
-  demandesTraitees        DemandeMail[]           @relation("DemandeTraiteePar")
-  demandesAffectees       DemandeMail[]           @relation("DemandeAffecteeA")
+  importsTraites          ImportMail[]                @relation("ImportTraitePar")
+  demandesTraitees        DemandeMail[]               @relation("DemandeTraiteePar")
+  tachesDemandees         Tache[]                     @relation("TachesDemandees")
+  tachesResponsable       Tache[]                     @relation("TachesResponsable")
+  tachesSuppleant         Tache[]                     @relation("TachesSuppleant")
+  evenementsTache         EvenementTache[]            @relation("EvenementsTache")
+  interventionsCloturees  Intervention[]              @relation("InterventionsCloturees")
+  absencesSaisies         AbsenceTechnicien[]         @relation("AbsencesSaisies")
+  demandesAffectees       DemandeMail[]               @relation("DemandeAffecteeA")
   mailsEnvoyes            MailEnvoye[]
   tickets                 Ticket[]
   messagesTickets         TicketMessage[]
   notifications           Notification[]
   exercicesGestion        ExerciceGestion[]
-  interventionsValidees   Intervention[]          @relation("InterventionsValidees")
+  interventionsValidees   Intervention[]              @relation("InterventionsValidees")
   equipes                 Equipe[]
+  correspondancesOrigine  CorrespondanceUtilisateur[]
 
   @@map("utilisateurs")
 }
@@ -345,6 +394,9 @@ model Client {
   contrats      Contrat[]
   agences       Agence[]
   contacts      Contact[]
+
+  /// Immeubles dont le client est le syndic ou le propriétaire
+  immeubles Immeuble[]
 
   @@index([groupeId])
   @@index([chargeAffairesId])
@@ -484,6 +536,7 @@ model Intervenant {
   documents           DocumentTechnicien[]
   commentairesSuivi   CommentaireTechnicien[]
   heures              HeureTechnicien[]
+  absences            AbsenceTechnicien[]
 
   @@map("intervenants")
 }
@@ -494,6 +547,8 @@ model Intervenant {
 
 model Devis {
   id                    String            @id @default(cuid())
+  /// Fichiers du Google Drive rattachés (liens)
+  fichiersDrive         FichierDrive[]
   /// Contrats d'entretien issus de ce devis
   contrats              Contrat[]
   numero                String            @unique @db.VarChar(50)
@@ -516,6 +571,8 @@ model Devis {
   chargeAffaires        Utilisateur?      @relation("DevisChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
   /// Origine de la demande (null : devis antérieur à ce champ)
   origine               OrigineDevis?
+  /// Type de devis : Rénovation, Réparation, Dépannage (travaux, chantier) ou Contrat (contrat d'entretien). Null : devis antérieur à ce champ
+  typeDevis             TypeDevis?
   /// Intervention d'où vient la demande (origine « Suite à intervention ») : son chef d'équipe est repris sur la fiche
   interventionOrigineId String?
   interventionOrigine   Intervention?     @relation("DevisIssusIntervention", fields: [interventionOrigineId], references: [id], onDelete: SetNull)
@@ -525,6 +582,11 @@ model Devis {
   heureFin              String?           @db.VarChar(5)
   statutConducteur      StatutConducteur?
   statutADCI            StatutADCI        @default(NON_TRAITE)
+  /// Statut et état tels que dans ADCI (Chiffré, Expédié, Accepté, Perdu · ENCOURS, GAGNE, OK TRAORE…), repris à chaque import
+  statutOrigine         String?           @db.VarChar(30)
+  etatOrigine           String?           @db.VarChar(50)
+  /// Établissement ADCI (G.D. COUVERTURE, G.D. PEINTURE RAVALEMENT)
+  etablissement         String?           @db.VarChar(60)
   validePar             String?           @db.VarChar(100)
   relance               RelanceDevis?
   commentaires          String            @db.Text
@@ -553,6 +615,10 @@ model Devis {
   imports       ImportMail[]
   demandes      DemandeMail[]
 
+  /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
+  immeubleId String?
+  immeuble   Immeuble? @relation(fields: [immeubleId], references: [id], onDelete: SetNull)
+
   @@index([statutADCI])
   @@index([resultat])
   @@index([datePassage])
@@ -560,11 +626,14 @@ model Devis {
   @@index([conducteurId])
   @@index([chargeAffairesId])
   @@index([interventionOrigineId])
+  @@index([immeubleId])
   @@map("devis")
 }
 
 model Intervention {
   id                String                 @id @default(cuid())
+  /// Fichiers du Google Drive rattachés (liens)
+  fichiersDrive     FichierDrive[]
   numero            String                 @unique @db.VarChar(50)
   planification     Planification          @default(A_PLANIFIER)
   categorie         Categorie
@@ -609,14 +678,30 @@ model Intervention {
   contrat           Contrat?               @relation(fields: [contratId], references: [id], onDelete: SetNull)
   /// Code contrat lu à l'import (CT-260007…) : l'intervention est rattachée au contrat créé avec ce numéro
   contratCode       String?                @db.VarChar(50)
+  /// Passage prévu du contrat (1, 2, 3…) dont l'intervention a été créée à l'enregistrement du contrat
+  passageContrat    Int?
   commentaires      String                 @db.Text
   demandes          DemandeMail[]
   factures          Facture[]
   /// Pièces jointes (photos, PDF, plans, documents)
   pieces            PieceIntervention[]
   heuresTechniciens HeureTechnicien[]
+  /// Type (durée type proposée) et origine
+  typeIntervention  TypeIntervention?
+  origine           OrigineIntervention?
+  /// Clôture : issue, motif (Sans suite), date et auteur
+  issue             IssueIntervention?
+  issueMotif        String?                @db.VarChar(500)
+  clotureLe         DateTime?
+  clotureParId      String?
+  cloturePar        Utilisateur?           @relation("InterventionsCloturees", fields: [clotureParId], references: [id], onDelete: SetNull)
+  annulationMotif   String?                @db.VarChar(500)
   createdAt         DateTime               @default(now())
   updatedAt         DateTime               @updatedAt
+
+  /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
+  immeubleId String?
+  immeuble   Immeuble? @relation(fields: [immeubleId], references: [id], onDelete: SetNull)
 
   @@index([statutADCI])
   @@index([datePassage])
@@ -625,7 +710,10 @@ model Intervention {
   @@index([devisId])
   @@index([contratId])
   @@index([contratCode])
+  @@unique([contratId, passageContrat])
   @@index([validation])
+  @@index([immeubleId])
+  @@index([issue])
   @@map("interventions")
 }
 
@@ -651,6 +739,8 @@ model PieceIntervention {
 
 model Chantier {
   id                     String                 @id @default(cuid())
+  /// Fichiers du Google Drive rattachés (liens)
+  fichiersDrive     FichierDrive[]
   numero                 String                 @unique @db.VarChar(50)
   type                   TypeChantier           @default(GROS)
   /// Libellé des travaux (ex. « Réfection de la couverture »)
@@ -710,6 +800,10 @@ model Chantier {
   demandes          DemandeMail[]
   heuresTechniciens HeureTechnicien[]
 
+  /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
+  immeubleId String?
+  immeuble   Immeuble? @relation(fields: [immeubleId], references: [id], onDelete: SetNull)
+
   @@index([statut])
   @@index([clientId])
   @@index([chargeAffairesId])
@@ -718,6 +812,7 @@ model Chantier {
   @@index([type])
   @@index([validation])
   @@index([valideurDemandeId])
+  @@index([immeubleId])
   @@map("chantiers")
 }
 
@@ -756,45 +851,57 @@ model PhotoObservation {
 // ─────────────────────────────────────────────────────────────
 
 model Facture {
-  id                 String        @id @default(cuid())
-  numero             String        @unique @db.VarChar(50)
+  id                   String         @id @default(cuid())
+  numero               String         @unique @db.VarChar(50)
   /// Null : facture importée dont le chantier n'existe pas encore (voir chantierCode et infosImport)
-  chantierId         String?
-  chantier           Chantier?     @relation(fields: [chantierId], references: [id], onDelete: Restrict)
+  chantierId           String?
+  chantier             Chantier?      @relation(fields: [chantierId], references: [id], onDelete: Restrict)
   /// Facture d'une intervention (SAV…) : le chantier devient alors facultatif
-  interventionId     String?
-  intervention       Intervention? @relation(fields: [interventionId], references: [id], onDelete: SetNull)
+  interventionId       String?
+  intervention         Intervention?  @relation(fields: [interventionId], references: [id], onDelete: SetNull)
   /// Client facturé : saisi, ou lu à l'import (sinon celui de l'intervention ou du chantier)
-  clientId           String?
-  client             Client?       @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  clientId             String?
+  client               Client?        @relation(fields: [clientId], references: [id], onDelete: Restrict)
   /// Code chantier lu dans le fichier importé (CHT26-2979, SAV26…) : la facture est rattachée au chantier créé avec ce numéro
-  chantierCode       String?       @db.VarChar(50)
+  chantierCode         String?        @db.VarChar(50)
   /// Infos de l'ancien logiciel pour préremplir le chantier à créer : désignation, site, chargé d'affaires, conducteur…
-  infosImport        Json?
+  infosImport          Json?
   /// Acompte, S1…S9, SOLDE, Travaux supplémentaires…
-  situation          String        @db.VarChar(100)
-  dateFacture        DateTime      @db.Date
-  montantTTC         Decimal       @db.Decimal(12, 2)
+  situation            String         @db.VarChar(100)
+  dateFacture          DateTime       @db.Date
+  montantTTC           Decimal        @db.Decimal(12, 2)
   /// Lu sur la facture importée (facultatif)
-  montantHT          Decimal?      @db.Decimal(12, 2)
-  delaiPaiementJours Int           @default(15)
+  montantHT            Decimal?       @db.Decimal(12, 2)
+  delaiPaiementJours   Int            @default(15)
   /// Fichier de la facture importée (PDF, Excel, CSV) : nom sur le disque, nom d'origine, type
-  fichier            String?       @db.VarChar(100)
-  fichierNom         String?       @db.VarChar(255)
-  fichierType        String?       @db.VarChar(100)
-  statut             StatutFacture @default(A_VALIDER)
-  createdAt          DateTime      @default(now())
-  updatedAt          DateTime      @updatedAt
+  fichier              String?        @db.VarChar(100)
+  fichierNom           String?        @db.VarChar(255)
+  fichierType          String?        @db.VarChar(100)
+  statut               StatutFacture  @default(A_VALIDER)
+  /// Statut tel que dans ADCI (Validée, Expédiée, Soldée, Annulée), repris à chaque import
+  statutOrigine        String?        @db.VarChar(30)
+  /// Établissement ADCI (G.D. COUVERTURE, G.D. PEINTURE RAVALEMENT)
+  etablissement        String?        @db.VarChar(60)
+  /// Dernière relance faite dans ADCI (reprise) : comptée comme une relance partie
+  relanceOrigineLe     DateTime?      @db.Date
+  relanceOrigineNiveau NiveauRelance?
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
 
   reglements Reglement[]
   relances   Relance[]
   demandes   DemandeMail[]
+
+  /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
+  immeubleId String?
+  immeuble   Immeuble? @relation(fields: [immeubleId], references: [id], onDelete: SetNull)
 
   @@index([chantierId])
   @@index([interventionId])
   @@index([clientId])
   @@index([chantierCode])
   @@index([dateFacture])
+  @@index([immeubleId])
   @@map("factures")
 }
 
@@ -838,10 +945,15 @@ model Contrat {
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
 
+  /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
+  immeubleId String?
+  immeuble   Immeuble? @relation(fields: [immeubleId], references: [id], onDelete: SetNull)
+
   @@index([clientId])
   @@index([chantierId])
   @@index([chantierCode])
   @@index([devisId])
+  @@index([immeubleId])
   @@map("contrats")
 }
 
@@ -1057,6 +1169,20 @@ model DemandeMail {
   @@map("demandes_mail")
 }
 
+/// Mail reçu supprimé (indésirable) : son Message-ID est gardé pour que la relève ne le réimporte pas
+model MailSupprime {
+  messageId     String   @id @db.VarChar(255)
+  expediteur    String   @db.VarChar(255)
+  objet         String   @db.VarChar(500)
+  recuLe        DateTime
+  /// Utilisateur qui l'a supprimé (sans lien : l'utilisateur peut être supprimé ensuite)
+  supprimeParId String?  @db.VarChar(191)
+  supprimeLe    DateTime @default(now())
+
+  @@index([supprimeLe])
+  @@map("mails_supprimes")
+}
+
 /// Mail envoyé depuis l'application (réponse à un mail reçu, ou nouveau mail), depuis GRAPH_BOITE
 model MailEnvoye {
   id          String       @id @default(cuid())
@@ -1242,6 +1368,42 @@ model ExerciceGestion {
 // Fiche technicien : habilitations, documents, suivi, feuilles d'heures
 // ─────────────────────────────────────────────────────────────
 
+enum MotifAbsence {
+  CONGES_PAYES @map("Congés payés")
+  MALADIE      @map("Maladie")
+  FORMATION    @map("Formation")
+  ECOLE        @map("École (alternance)")
+  FIN_MISSION  @map("Fin de mission (intérim)")
+  AUTRE        @map("Autre")
+}
+
+enum PeriodeAbsence {
+  JOURNEE    @map("Journée")
+  MATIN      @map("Matin")
+  APRES_MIDI @map("Après-midi")
+}
+
+/// Absence ou congé d'un technicien (salarié, intérimaire, alternant), du jour de début au jour de fin inclus, visible au planning
+model AbsenceTechnicien {
+  id            String         @id @default(cuid())
+  intervenantId String
+  intervenant   Intervenant    @relation(fields: [intervenantId], references: [id], onDelete: Cascade)
+  motif         MotifAbsence
+  debut         DateTime       @db.Date
+  fin           DateTime       @db.Date
+  /// Demi-journée possible pour une absence d'un seul jour
+  periode       PeriodeAbsence @default(JOURNEE)
+  commentaire   String?        @db.VarChar(500)
+  creeParId     String?
+  creePar       Utilisateur?   @relation("AbsencesSaisies", fields: [creeParId], references: [id], onDelete: SetNull)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([intervenantId, debut])
+  @@index([debut, fin])
+  @@map("absences_techniciens")
+}
+
 /// Habilitation (électrique, travail en hauteur, CACES…) et sa validité
 model HabilitationTechnicien {
   id             String      @id @default(cuid())
@@ -1339,4 +1501,349 @@ model EvenementAgenda {
 
   @@unique([source, sourceId])
   @@map("evenements_agenda")
+}
+
+/// Prise en compte d'un acompte de démarrage dans le CA (validation obligatoire, contre le double comptage)
+enum StatutAcompte {
+  /// Repris de l'historique (classeur) : ses quotes-parts sont visibles mais ne modifient pas le CA
+  REPRIS     @map("Repris")
+  /// Nouvel acompte importé : échéancier calculé, impact sur le CA à valider
+  A_VALIDER  @map("À valider")
+  /// Validé : ses quotes-parts prévues s'ajoutent au CA de leur mois
+  INTEGRE    @map("Intégré au CA")
+  /// Validé : déjà compté dans le CA de base, aucun impact
+  CA_DE_BASE @map("Dans le CA de base")
+}
+
+enum OrigineEcheance {
+  /// Montant réellement saisi dans l'historique : déjà dans le CA de base
+  HISTORIQUE @map("Historique")
+  /// Quote-part à venir (calculée ou reprise)
+  PREVUE     @map("Prévue")
+}
+
+/// Acompte de démarrage : son montant HT est ventilé mois par mois sur la durée des travaux
+model AcompteDemarrage {
+  id          String            @id @default(cuid())
+  /// Référence de la facture d'acompte (ex. FGD26-01022)
+  facture     String            @unique @db.VarChar(50)
+  /// N° ou libellé du chantier, tel qu'importé
+  chantier    String?           @db.VarChar(191)
+  dateFacture DateTime?         @db.Date
+  montantHT   Decimal           @db.Decimal(12, 2)
+  /// Premier mois de ventilation (1er du mois)
+  debut       DateTime?         @db.Date
+  dureeMois   Int?
+  statut      StatutAcompte
+  /// Anomalies signalées (classeur ou contrôles), en texte
+  anomalies   Json
+  /// Origine : { fichier, feuille, ligne }
+  source      Json
+  importId    String?
+  import      ImportGestion?    @relation(fields: [importId], references: [id], onDelete: SetNull)
+  valideParId String?           @db.VarChar(191)
+  valideLe    DateTime?
+  echeances   EcheanceAcompte[]
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@index([statut])
+  @@map("acomptes_demarrage")
+}
+
+/// Quote-part mensuelle d'un acompte
+model EcheanceAcompte {
+  id          String               @id @default(cuid())
+  acompteId   String
+  acompte     AcompteDemarrage     @relation(fields: [acompteId], references: [id], onDelete: Cascade)
+  /// 1er du mois
+  mois        DateTime             @db.Date
+  montant     Decimal              @db.Decimal(12, 2)
+  origine     OrigineEcheance
+  corrections CorrectionEcheance[]
+
+  @@unique([acompteId, mois])
+  @@index([mois])
+  @@map("echeances_acompte")
+}
+
+/// Correction d'une échéance : ancienne et nouvelle valeur, motif, auteur
+model CorrectionEcheance {
+  id         String          @id @default(cuid())
+  echeanceId String
+  echeance   EcheanceAcompte @relation(fields: [echeanceId], references: [id], onDelete: Cascade)
+  ancien     Decimal         @db.Decimal(12, 2)
+  nouveau    Decimal         @db.Decimal(12, 2)
+  motif      String          @db.VarChar(500)
+  parNom     String          @db.VarChar(120)
+  le         DateTime        @default(now())
+
+  @@index([echeanceId])
+  @@map("corrections_echeance")
+}
+
+enum TypeImportGestion {
+  ACOMPTES  @map("Acomptes")
+  PENNYLANE @map("Pennylane")
+}
+
+/// Fichier du Google Drive (compte de l'entreprise) rattaché à une intervention, un devis ou un chantier : seul le lien est gardé,
+/// le fichier reste dans le Drive. Une seule des trois cibles est renseignée.
+model FichierDrive {
+  id             String        @id @default(cuid())
+  interventionId String?
+  intervention   Intervention? @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+  devisId        String?
+  devis          Devis?        @relation(fields: [devisId], references: [id], onDelete: Cascade)
+  chantierId     String?
+  chantier       Chantier?     @relation(fields: [chantierId], references: [id], onDelete: Cascade)
+  /// Identifiant du fichier dans le Drive
+  fichierId      String        @db.VarChar(191)
+  nom            String        @db.VarChar(255)
+  typeMime       String        @db.VarChar(191)
+  /// Adresse d'ouverture dans le Drive
+  url            String        @db.VarChar(1000)
+  /// Icône du type de fichier fournie par Google
+  icone          String?       @db.VarChar(500)
+  parNom         String?       @db.VarChar(191)
+  createdAt      DateTime      @default(now())
+
+  @@unique([interventionId, fichierId])
+  @@unique([devisId, fichierId])
+  @@unique([chantierId, fichierId])
+  @@map("fichiers_drive")
+}
+
+/// Correspondance des colonnes d'un type d'import Excel (devis, factures…) corrigée à la main : retenue pour tout le monde
+model CorrespondanceImport {
+  /// devis, chantiers, interventions, factures, contrats, clients, fournisseurs, acomptes
+  type      String   @id @db.VarChar(40)
+  /// Champ → en-tête de colonne du fichier ; null : colonne ignorée
+  colonnes  Json
+  parNom    String?  @db.VarChar(191)
+  updatedAt DateTime @updatedAt
+
+  @@map("correspondances_import")
+}
+
+/// Fichier importé dans la gestion : son empreinte évite de l'intégrer deux fois
+model ImportGestion {
+  id         String             @id @default(cuid())
+  type       TypeImportGestion
+  fichier    String             @db.VarChar(255)
+  /// SHA-256 du fichier
+  empreinte  String             @db.Char(64)
+  /// Mois importé (Pennylane), 1er du mois
+  periode    DateTime?          @db.Date
+  lignes     Int
+  /// Totaux par poste, options de lecture
+  resume     Json
+  /// Remplacé par un import corrigé du même mois
+  remplaceLe DateTime?
+  parNom     String             @db.VarChar(120)
+  le         DateTime           @default(now())
+  acomptes   AcompteDemarrage[]
+  charges    ChargePennylane[]
+
+  @@index([type, periode])
+  @@index([empreinte])
+  @@map("imports_gestion")
+}
+
+/// Poste du tableau de bord auquel un compte de charges est rattaché
+enum PosteCharge {
+  MAIN_OEUVRE    @map("Main-d’œuvre")
+  MATERIAUX      @map("Matériaux")
+  SOUS_TRAITANCE @map("Sous-traitance")
+  AUTRES_FRAIS   @map("Autres frais")
+  FRAIS_GENERAUX @map("Frais généraux")
+  /// Hors suivi des charges (produits, bilan, comptes écartés)
+  HORS_SUIVI     @map("Hors suivi")
+}
+
+/// Ligne de charges d'un mois importée de Pennylane (montant du mois, signe des écritures conservé)
+model ChargePennylane {
+  id       String        @id @default(cuid())
+  importId String
+  import   ImportGestion @relation(fields: [importId], references: [id], onDelete: Cascade)
+  mois     DateTime      @db.Date
+  compte   String        @db.VarChar(20)
+  libelle  String        @db.VarChar(255)
+  tiers    String?       @db.VarChar(191)
+  /// Axes de ventilation présents dans le fichier : { nom: valeur }
+  axes     Json
+  montant  Decimal       @db.Decimal(12, 2)
+  poste    PosteCharge
+  /// N° de la ligne dans le fichier
+  ligne    Int
+
+  @@index([importId])
+  @@index([mois, compte])
+  @@map("charges_pennylane")
+}
+
+/// Grille de classement : compte (ou début de compte) → poste du tableau de bord
+model ClassementCompte {
+  compte    String      @id @db.VarChar(20)
+  poste     PosteCharge
+  libelle   String?     @db.VarChar(255)
+  updatedAt DateTime    @updatedAt
+
+  @@map("classement_comptes")
+}
+
+/// Secteur géographique, calculé depuis le code postal (liste réglable)
+model Secteur {
+  id           String     @id @default(cuid())
+  code         String     @unique @db.VarChar(30)
+  libelle      String     @db.VarChar(100)
+  /// Codes postaux ou débuts de code postal ; le plus long qui correspond l'emporte
+  codesPostaux Json
+  ordre        Int        @default(0)
+  immeubles    Immeuble[]
+
+  @@map("secteurs")
+}
+
+/// Immeuble : une adresse de chantier unique, avec sa fiche technique et son secteur
+model Immeuble {
+  id              String         @id @default(cuid())
+  /// Voie normalisée + code postal (« 59 boulevard pereire|75017 »)
+  cle             String         @unique @db.VarChar(255)
+  adresse         String         @db.VarChar(500)
+  codePostal      String?        @db.VarChar(10)
+  ville           String?        @db.VarChar(100)
+  latitude        Float?
+  longitude       Float?
+  /// Nom de la résidence ou de l'immeuble
+  nom             String?        @db.VarChar(191)
+  /// Syndic ou propriétaire actuel
+  clientId        String?
+  client          Client?        @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  secteurId       String?
+  secteur         Secteur?       @relation(fields: [secteurId], references: [id], onDelete: SetNull)
+  /// Secteur choisi à la main : n'est plus recalculé depuis le code postal
+  secteurManuel   Boolean        @default(false)
+  /// Digicodes, clés, badges : chiffrés, chaque affichage est journalisé
+  codesAcces      String?        @db.Text
+  gardien         String?        @db.VarChar(255)
+  accesToiture    String?        @db.Text
+  typeCouverture  String?        @db.VarChar(50)
+  dtaAmiante      String?        @db.VarChar(50)
+  notesTechniques String?        @db.Text
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  devis           Devis[]
+  interventions   Intervention[]
+  chantiers       Chantier[]
+  contrats        Contrat[]
+  factures        Facture[]
+
+  @@index([clientId])
+  @@index([secteurId])
+  @@index([codePostal])
+  @@map("immeubles")
+}
+
+/// Nom d'une personne dans ADCI (« M TRAORE », « GANDEGA Kassa ») → utilisateur GKF
+model CorrespondanceUtilisateur {
+  nomOrigine    String       @id @db.VarChar(191)
+  utilisateurId String?
+  utilisateur   Utilisateur? @relation(fields: [utilisateurId], references: [id], onDelete: SetNull)
+  /// Confirmée par l'Admin : fait foi (utilisateur vide = personne hors GKF). Sinon, proposition rapprochée par le nom.
+  confirme      Boolean      @default(false)
+  updatedAt     DateTime     @updatedAt
+
+  @@map("correspondances_utilisateurs")
+}
+
+/// Réglages de l'application modifiables par la Direction (clé → valeur JSON)
+model Reglage {
+  cle       String   @id @db.VarChar(100)
+  valeur    Json
+  updatedAt DateTime @updatedAt
+
+  @@map("reglages")
+}
+
+/// Gestionnaire de tâches (cahier des charges, section 7 bis) : chaque module y crée ses tâches.
+enum StatutTache {
+  A_QUALIFIER     @map("À qualifier")
+  A_AFFECTER      @map("À affecter")
+  AFFECTEE        @map("Affectée")
+  PRISE_EN_CHARGE @map("Prise en charge")
+  EN_COURS        @map("En cours")
+  ATTENTE_INFOS   @map("En attente d’informations")
+  ATTENTE_TIERS   @map("En attente d’un tiers")
+  BLOQUEE         @map("Bloquée")
+  A_CONTROLER     @map("À contrôler")
+  A_CORRIGER      @map("À corriger")
+  VALIDEE         @map("Validée")
+  TERMINEE        @map("Terminée")
+  ANNULEE         @map("Annulée")
+}
+
+enum PrioriteTache {
+  CRITIQUE   @map("Critique")
+  URGENTE    @map("Urgente")
+  IMPORTANTE @map("Importante")
+  NORMALE    @map("Normale")
+  FAIBLE     @map("Faible")
+}
+
+model Tache {
+  id              String           @id @default(cuid())
+  /// TCH26-00001
+  reference       String           @unique @db.VarChar(20)
+  intitule        String           @db.VarChar(200)
+  description     String           @db.Text
+  statut          StatutTache      @default(A_AFFECTER)
+  priorite        PrioriteTache    @default(NORMALE)
+  /// devis, intervention, chantier, facture, contrat, demande, autre
+  module          String           @default("autre") @db.VarChar(20)
+  dossierId       String?          @db.VarChar(50)
+  dossierNumero   String?          @db.VarChar(50)
+  demandeurId     String?
+  demandeur       Utilisateur?     @relation("TachesDemandees", fields: [demandeurId], references: [id], onDelete: SetNull)
+  responsableId   String?
+  responsable     Utilisateur?     @relation("TachesResponsable", fields: [responsableId], references: [id], onDelete: SetNull)
+  suppleantId     String?
+  suppleant       Utilisateur?     @relation("TachesSuppleant", fields: [suppleantId], references: [id], onDelete: SetNull)
+  /// Associés : ids d'utilisateurs
+  associes        Json?
+  debutPrevu      DateTime?        @db.Date
+  echeance        DateTime?        @db.Date
+  dureeEstimeeMin Int?
+  /// Motif du blocage en cours (statut Bloquée)
+  blocageMotif    String?          @db.VarChar(60)
+  /// Règle de création automatique (ex. intervention.affectation) : une seule tâche ouverte par règle et dossier
+  regle           String?          @db.VarChar(60)
+  affecteeLe      DateTime?
+  termineeLe      DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  evenements      EvenementTache[]
+
+  @@index([responsableId, statut])
+  @@index([regle, dossierId])
+  @@index([statut])
+  @@map("taches")
+}
+
+/// Historique d'une tâche : création, affectation, statut, priorité, échéance, commentaire, blocage…
+model EvenementTache {
+  id        String       @id @default(cuid())
+  tacheId   String
+  tache     Tache        @relation(fields: [tacheId], references: [id], onDelete: Cascade)
+  userId    String?
+  user      Utilisateur? @relation("EvenementsTache", fields: [userId], references: [id], onDelete: SetNull)
+  /// creation, affectation, statut, priorite, echeance, commentaire, blocage, modification
+  type      String       @db.VarChar(20)
+  avant     String?      @db.VarChar(200)
+  apres     String?      @db.VarChar(200)
+  texte     String?      @db.Text
+  createdAt DateTime     @default(now())
+
+  @@index([tacheId, createdAt])
+  @@map("evenements_taches")
 }

@@ -4,6 +4,7 @@ import {
   type Categorie as CategorieLabel,
   type Planification as PlanificationLabel,
   type OrigineDevis as OrigineDevisLabel,
+  type TypeDevis as TypeDevisLabel,
   type StatutADCI as StatutADCILabel,
   type StatutConducteur as StatutConducteurLabel,
   type TypeClient as TypeClientLabel,
@@ -26,6 +27,7 @@ import {
   RelanceDevis,
   ResultatDevis,
   OrigineDevis,
+  TypeDevis,
   Role,
   StatutClient,
   FonctionContact,
@@ -45,6 +47,18 @@ import {
   ThemeSuivi,
 } from '../generated/prisma/client.ts'
 import type { NatureHeure as NatureHeureLabel, ThemeSuivi as ThemeSuiviLabel } from '@gd/shared/techniciens'
+import type { PrioriteTache as PrioriteTacheLabel, StatutTache as StatutTacheLabel } from '@gd/shared/taches'
+import type { PrioriteTache as PrioriteTacheCle, StatutTache as StatutTacheCle } from '../generated/prisma/client.ts'
+import type {
+  IssueIntervention as IssueInterventionLabel,
+  OrigineIntervention as OrigineInterventionLabel,
+  TypeIntervention as TypeInterventionLabel,
+} from '@gd/shared/interventions'
+import type {
+  IssueIntervention as IssueInterventionCle,
+  OrigineIntervention as OrigineInterventionCle,
+  TypeIntervention as TypeInterventionCle,
+} from '../generated/prisma/client.ts'
 
 export const ROLE_LABELS: Record<Role, RoleLabel> = {
   DIRECTION: 'Direction',
@@ -87,6 +101,8 @@ export const statutADCI = mapping<StatutADCI, StatutADCILabel>({
   EN_ATTENTE_VALIDATION: 'En attente validation',
   VALIDE: 'Validé',
   ENVOYE: 'Envoyé',
+  EN_ATTENTE_ACOMPTE: 'En attente d’acompte',
+  ACOMPTE_RECU: 'Acompte reçu',
   TRANSFERE: 'Transféré',
   A_VENIR: 'À venir',
   ANNULE: 'Annulé',
@@ -100,6 +116,12 @@ export const origineDevis = mapping<OrigineDevis, OrigineDevisLabel>({
   TELEPHONE: 'Téléphone',
   VISITE_COMMERCIALE: 'Visite commerciale',
   SUITE_INTERVENTION: 'Suite à intervention',
+})
+export const typeDevis = mapping<TypeDevis, TypeDevisLabel>({
+  RENOVATION: 'Rénovation',
+  REPARATION: 'Réparation',
+  DEPANNAGE: 'Dépannage',
+  CONTRAT: 'Contrat',
 })
 export const resultatDevis = mapping<ResultatDevis, 'En attente' | 'Accepté' | 'Refusé' | 'Sans suite'>({
   EN_ATTENTE: 'En attente',
@@ -186,9 +208,66 @@ export const statutChantier = mapping<StatutChantier, StatutChantierLabel>({
   ANNULE: 'Annulé',
   CLOTURE: 'Clôturé',
 })
-export const statutFacture = mapping<StatutFacture, StatutFactureSaisi>({ A_VALIDER: 'À valider', VALIDEE: 'Validée' })
+export const statutFacture = mapping<StatutFacture, StatutFactureSaisi>({ A_VALIDER: 'Brouillon', VALIDEE: 'Validée', ANNULEE: 'Annulée' })
 export const niveauRelance = mapping<NiveauRelance, NiveauRelanceLabel>({ R1: 'R1', R2: 'R2', R3: 'R3', MD: 'MD' })
 export const destinataireRelance = mapping<DestinataireRelance, Relance['destinataire']>({
   CLIENT: 'client',
   CHARGE_AFFAIRES: "chargé d'affaires",
 })
+
+export const statutTache = mapping<StatutTacheCle, StatutTacheLabel>({
+  A_QUALIFIER: 'À qualifier',
+  A_AFFECTER: 'À affecter',
+  AFFECTEE: 'Affectée',
+  PRISE_EN_CHARGE: 'Prise en charge',
+  EN_COURS: 'En cours',
+  ATTENTE_INFOS: 'En attente d’informations',
+  ATTENTE_TIERS: 'En attente d’un tiers',
+  BLOQUEE: 'Bloquée',
+  A_CONTROLER: 'À contrôler',
+  A_CORRIGER: 'À corriger',
+  VALIDEE: 'Validée',
+  TERMINEE: 'Terminée',
+  ANNULEE: 'Annulée',
+})
+export const prioriteTache = mapping<PrioriteTacheCle, PrioriteTacheLabel>({
+  CRITIQUE: 'Critique',
+  URGENTE: 'Urgente',
+  IMPORTANTE: 'Importante',
+  NORMALE: 'Normale',
+  FAIBLE: 'Faible',
+})
+
+export const typeIntervention = mapping<TypeInterventionCle, TypeInterventionLabel>({
+  DEPANNAGE: 'Dépannage',
+  RECHERCHE_FUITE: 'Recherche de fuite',
+  MISE_EN_SECURITE: 'Mise en sécurité',
+  ENTRETIEN: 'Entretien',
+  CONSTAT_AVANT_DEVIS: 'Constat avant devis',
+  SAV: 'SAV',
+})
+export const origineIntervention = mapping<OrigineInterventionCle, OrigineInterventionLabel>({
+  DEMANDE: 'Demande',
+  CONTRAT: 'Contrat d’entretien',
+  CHANTIER: 'Chantier',
+  CONSTAT_INTERNE: 'Constat interne',
+})
+export const issueIntervention = mapping<IssueInterventionCle, IssueInterventionLabel>({
+  FACTUREE: 'Facturée',
+  DEVIS_A_FAIRE: 'Devis à faire',
+  SANS_SUITE: 'Sans suite',
+  SOUS_CONTRAT: 'Sous contrat',
+})
+
+import type { MotifAbsence as MotifAbsenceLabel, PeriodeAbsence as PeriodeAbsenceLabel } from '@gd/shared/absences'
+import type { MotifAbsence as MotifAbsenceCle, PeriodeAbsence as PeriodeAbsenceCle } from '../generated/prisma/client.ts'
+
+export const motifAbsence = mapping<MotifAbsenceCle, MotifAbsenceLabel>({
+  CONGES_PAYES: 'Congés payés',
+  MALADIE: 'Maladie',
+  FORMATION: 'Formation',
+  ECOLE: 'École (alternance)',
+  FIN_MISSION: 'Fin de mission (intérim)',
+  AUTRE: 'Autre',
+})
+export const periodeAbsence = mapping<PeriodeAbsenceCle, PeriodeAbsenceLabel>({ JOURNEE: 'Journée', MATIN: 'Matin', APRES_MIDI: 'Après-midi' })

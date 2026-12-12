@@ -1,5 +1,5 @@
 import type { Devis, Prisma, SuiviDevis } from '../../generated/prisma/client.ts'
-import { categorie, origineDevis, planification, relanceDevis, resultatDevis, statutADCI, statutConducteur, typeSuiviDevis } from '../../lib/labels.ts'
+import { categorie, origineDevis, typeDevis, planification, relanceDevis, resultatDevis, statutADCI, statutConducteur, typeSuiviDevis } from '../../lib/labels.ts'
 import { siteDto } from '../../lib/site.ts'
 
 const isoDate = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null)
@@ -28,6 +28,7 @@ export function toDevisDto(d: Devis & { suivi?: Suivi[] }) {
   return {
     id: d.id,
     numero: d.numero,
+    immeubleId: d.immeubleId,
     dateReception: isoDate(d.dateReception),
     planification: planification.label(d.planification),
     categorie: categorie.label(d.categorie),
@@ -38,12 +39,17 @@ export function toDevisDto(d: Devis & { suivi?: Suivi[] }) {
     conducteurId: d.conducteurId,
     chargeAffairesId: d.chargeAffairesId,
     origine: d.origine ? origineDevis.label(d.origine) : null,
+    typeDevis: d.typeDevis ? typeDevis.label(d.typeDevis) : null,
     interventionOrigineId: d.interventionOrigineId,
     datePassage: isoDate(d.datePassage),
     heureDebut: d.heureDebut,
     heureFin: d.heureFin,
     statutConducteur: d.statutConducteur ? statutConducteur.label(d.statutConducteur) : null,
     statutADCI: statutADCI.label(d.statutADCI),
+    /** Statut et état tels que dans ADCI (Chiffré, Expédié, Accepté, Perdu · ENCOURS, GAGNE…) */
+    statutOrigine: d.statutOrigine,
+    etatOrigine: d.etatOrigine,
+    etablissement: d.etablissement,
     validePar: d.validePar,
     relance: d.relance ? relanceDevis.label(d.relance) : null,
     commentaires: d.commentaires,

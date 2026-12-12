@@ -1,4 +1,6 @@
 import { dansPerimetre } from '../../lib/perimetre.ts'
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
+import { devisLieIntervention } from '../../lib/interventions-cycle.ts'
 import express, { Router } from 'express'
 import { z } from 'zod'
 import { partielSansDefauts } from '../../lib/crud.ts'
@@ -10,24 +12,26 @@ import { logger } from '../../lib/logger.ts'
 import { isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { AVEC_SUIVI, toDevisDto } from './dto.ts'
 import { devisSchema, toDate, toDevisCreate, toDevisData, verifierPlage, type DevisInput } from './schema.ts'
 import { prevenirAffectesDevis, prevenirSuiviDevis } from './affectation.ts'
 import { avance, lireDevis } from './import.ts'
-import { alignerPlanification, doitEtreSansObjet } from './planification.ts'
-import { CLIENT_A_COMPLETER, cle as cleImport, trouverPersonne } from '../chantiers/import.ts'
+import { alignerPlanification, doitEtreSansObjet, STATUTS_ACOMPTE, statutApresReponse } from './planification.ts'
+import { CLIENT_A_COMPLETER, cle as cleImport } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
-import { parPaquets } from '../../lib/import-referentiel.ts'
+import { parPaquets, nouveauxSeulement } from '../../lib/import-referentiel.ts'
 import { categorie as categorieLabel } from '../../lib/labels.ts'
 import { email } from '../../lib/email.ts'
+import { resolveurPersonnes } from '../../lib/correspondances.ts'
 
 export const devisRouter = Router()
 devisRouter.use(requireAuth)
 
 const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.CONDUCTEUR, Role.ADCI)
-const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
+// Suppression définitive : habilitation « suppression » (Direction et Admin par défaut)
+const canDelete = requireDroit('suppression')
 /** Validation interne d'un devis avant son envoi au client : Direction et Admin */
 const VALIDATEURS: Role[] = [Role.DIRECTION, Role.ADMIN]
 const estValidateur = (role: Role) => VALIDATEURS.includes(role)
@@ -47,6 +51,8 @@ const charger = async (id: string) => {
  * un devis n'est envoyé au client qu'une fois validé, sauf par elles) et chaque étape est notée dans l'historique.
  * Renvoie les champs à mettre à jour avec le statut.
  */
+const ACOMPTE_SANS_ACCORD = 'L’étape d’acompte suppose un devis accepté par le client : renseignez d’abord sa réponse « Accepté »'
+
 async function transition(
   actuel: { statutADCI: StatutADCI; envoyeLe: Date | null },
   nouveau: StatutADCI,
@@ -74,6 +80,9 @@ async function transition(
     return { statutADCI: nouveau, envoyeLe: envoyeLe ?? actuel.envoyeLe ?? aujourdhui(), ...noter(TypeSuiviDevis.ENVOYE) }
   }
   if (nouveau === StatutADCI.EN_ATTENTE_VALIDATION) return { statutADCI: nouveau, ...noter(TypeSuiviDevis.DEMANDE_VALIDATION) }
+  // Étapes de l'acompte : après l'envoi au client (sauf Direction et Admin, pour une reprise d'historique)
+  if (STATUTS_ACOMPTE.includes(nouveau) && !([StatutADCI.ENVOYE, StatutADCI.TRANSFERE, ...STATUTS_ACOMPTE] as StatutADCI[]).includes(actuel.statutADCI) && !estValidateur(user.role))
+    throw new ConflictError('Le devis doit avoir été envoyé au client avant l’étape d’acompte')
   return { statutADCI: nouveau }
 }
 
@@ -98,13 +107,16 @@ devisRouter.get('/', async (_req, res) => {
  * Devis nouveaux : créés avec leur étape et la réponse du client. Devis déjà présents (même numéro) : seulement complétés,
  * sans jamais faire reculer leur étape ni effacer ce qui a été saisi dans l'application.
  */
-devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('devis'), async (req, res) => {
   const simulation = req.query.simulation === '1'
-  const { lignes, erreurs } = lireDevis(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
-  const [existants, clients, personnes, chantiers] = await Promise.all([
-    prisma.devis.findMany({ select: { id: true, numero: true, statutADCI: true, resultat: true, montantHT: true, conducteurId: true, valideLe: true, envoyeLe: true } }),
+  const nouveaux = nouveauxSeulement(req)
+  const { lignes, erreurs, colonnes } = lireDevis(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
+  const [existants, clients, chantiers] = await Promise.all([
+    prisma.devis.findMany({
+      select: { id: true, numero: true, statutADCI: true, resultat: true, montantHT: true, conducteurId: true, chargeAffairesId: true, valideLe: true, envoyeLe: true, statutOrigine: true, etatOrigine: true, etablissement: true },
+    }),
     prisma.client.findMany({ select: { id: true, nom: true } }),
-    prisma.utilisateur.findMany({ select: { id: true, prenom: true, nom: true } }),
     prisma.chantier.findMany({ select: { id: true, numero: true, devisNumeros: true } }),
   ])
   const parNumero = new Map(existants.map((d) => [d.numero.toUpperCase(), d]))
@@ -112,16 +124,21 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
   const nomClient = (l: (typeof lignes)[number]) => l.client ?? CLIENT_A_COMPLETER
 
   const nouveauxClients = new Map<string, string>()
-  const inconnus = new Set<string>()
+  const { personne, inconnus, enregistrer } = await resolveurPersonnes()
   const creations: (Prisma.DevisCreateManyInput & { ligne: number; nomClient: string })[] = []
   const misesAJour: { id: string; data: Prisma.DevisUncheckedUpdateInput }[] = []
   let inchanges = 0
   for (const l of lignes) {
-    const conducteurId = trouverPersonne(l.conducteur, personnes)
-    if (l.conducteur && !conducteurId) inconnus.add(l.conducteur)
+    const conducteurId = personne(l.conducteur)
+    const chargeAffairesId = personne(l.chargeAffaires)
     const existant = parNumero.get(l.numero.toUpperCase())
     if (existant) {
       const data: Prisma.DevisUncheckedUpdateInput = {}
+      // Le statut ADCI réel est toujours repris (affiché à côté de l'étape GKF)
+      if (existant.statutOrigine !== l.statutOrigine) data.statutOrigine = l.statutOrigine
+      if (existant.etatOrigine !== l.etatOrigine) data.etatOrigine = l.etatOrigine
+      if (existant.etablissement !== l.etablissement) data.etablissement = l.etablissement
+      if (!existant.chargeAffairesId && chargeAffairesId) data.chargeAffairesId = chargeAffairesId
       if (avance(existant.statutADCI, l.statutADCI)) {
         data.statutADCI = l.statutADCI
         if (l.valideLe && !existant.valideLe) data.valideLe = l.valideLe
@@ -130,7 +147,7 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
       if (existant.resultat === 'EN_ATTENTE' && l.resultat !== 'EN_ATTENTE') Object.assign(data, { resultat: l.resultat, resultatLe: l.resultatLe })
       if (existant.montantHT === null && l.montantHT !== null) data.montantHT = l.montantHT
       if (!existant.conducteurId && conducteurId) data.conducteurId = conducteurId
-      if (Object.keys(data).length) misesAJour.push({ id: existant.id, data })
+      if (Object.keys(data).length && !nouveaux) misesAJour.push({ id: existant.id, data })
       else inchanges++
       continue
     }
@@ -149,6 +166,10 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
       descriptif: l.descriptif,
       commentaires: l.commentaires,
       conducteurId,
+      chargeAffairesId,
+      statutOrigine: l.statutOrigine,
+      etatOrigine: l.etatOrigine,
+      etablissement: l.etablissement,
       montantHT: l.montantHT,
       statutADCI: l.statutADCI,
       resultat: l.resultat,
@@ -161,12 +182,15 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
   // Devis rattachés aux chantiers de l'ancien logiciel déjà présents (colonne Chantier)
   const chantierParNumero = new Map(chantiers.map((c) => [c.numero.toUpperCase(), c]))
   const liens = new Map<string, string[]>()
+  const crees = new Set(creations.map((c) => c.numero.toUpperCase()))
   for (const l of lignes) {
+    if (nouveaux && !crees.has(l.numero.toUpperCase())) continue
     const c = l.chantier && chantierParNumero.get(l.chantier)
     if (c && !(c.devisNumeros as string[]).includes(l.numero)) liens.set(c.id, [...(liens.get(c.id) ?? (c.devisNumeros as string[])), l.numero])
   }
 
   if (!simulation) {
+    await enregistrer()
     if (nouveauxClients.size) {
       await prisma.client.createMany({ data: [...nouveauxClients.values()].map((nom) => ({ nom, type: typeDepuisFamille(null) })), skipDuplicates: true })
       for (const c of await prisma.client.findMany({ where: { nom: { in: [...nouveauxClients.values()] } }, select: { id: true, nom: true } }))
@@ -188,7 +212,8 @@ devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), 
     creations.length &&
       `Nouveaux devis : ${compte((c) => c.resultat === 'ACCEPTE')} acceptés, ${compte((c) => c.resultat === 'REFUSE')} refusés, ${compte((c) => c.statutADCI === 'ENVOYE' && c.resultat === 'EN_ATTENTE')} envoyés en attente de réponse, ${compte((c) => c.statutADCI === 'VALIDE')} validés, ${compte((c) => c.statutADCI === 'ANNULE')} annulés, ${compte((c) => c.statutADCI === 'NON_TRAITE' || c.statutADCI === 'EN_ATTENTE_VALIDATION')} à traiter`,
     liens.size && `${liens.size} chantier(s) existant(s) ${simulation ? 'seront reliés' : 'ont été reliés'} à leurs devis`,
-    inconnus.size && `Personnes non retrouvées parmi les utilisateurs (laissées vides) : ${[...inconnus].slice(0, 15).join(', ')}`,
+    inconnus.size &&
+      `Personnes non retrouvées parmi les utilisateurs (laissées vides, à associer dans Reprise des données › Correspondance des noms) : ${[...inconnus].slice(0, 15).join(', ')}`,
     'Statuts repris de l’ancien logiciel : Accepté / GAGNE → accepté, Perdu → refusé, « Annuler » → annulé, Expédié → envoyé, Chiffré « OK … » → validé, autres → à traiter.',
   ].filter((n): n is string => !!n)
 
@@ -226,11 +251,12 @@ devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, re
   // Un devis créé directement « Validé » ou « Envoyé » suit les mêmes règles qu'un changement de statut
   const statut = statutADCI.key(input.statutADCI)
   if (statut === StatutADCI.VALIDE && !estValidateur(res.locals.user!.role)) throw new ForbiddenError('Seules la Direction et l’Admin peuvent valider un devis')
-  if (statut === StatutADCI.ENVOYE && !estValidateur(res.locals.user!.role))
+  if ((statut === StatutADCI.ENVOYE || STATUTS_ACOMPTE.includes(statut)) && !estValidateur(res.locals.user!.role))
     throw new ConflictError('Le devis doit être validé par la Direction avant d’être envoyé au client')
+  if (STATUTS_ACOMPTE.includes(statut) && input.resultat !== 'Accepté') throw new ConflictError(ACOMPTE_SANS_ACCORD)
   // Devis demandé depuis une intervention : origine « Suite à intervention » si elle n'est pas donnée
   const data = toDevisCreate(input.interventionOrigineId && !input.origine ? { ...input, origine: 'Suite à intervention' } : input)
-  if (statut === StatutADCI.ENVOYE) data.envoyeLe = toDate(input.envoyeLe) ?? aujourdhui()
+  if (statut === StatutADCI.ENVOYE || STATUTS_ACOMPTE.includes(statut)) data.envoyeLe = toDate(input.envoyeLe) ?? aujourdhui()
   const etat = {
     planification: data.planification ?? Planification.A_PLANIFIER,
     datePassage: (data.datePassage as Date | null | undefined) ?? null,
@@ -241,6 +267,7 @@ devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, re
   const d = await prisma.devis.create({ data, include: AVEC_SUIVI }).catch(mapError)
   await prevenirAffectesDevis(d, res.locals.user!)
   await prevenirSuiviDevis(d, res.locals.user!, { utilisateurs: input.notifier, intervenants: input.notifierIntervenants, emails: input.notifierEmails }, input.messageNotification, true)
+  await devisLieIntervention(d.interventionOrigineId)
   ok(res, toDevisDto(d), { status: 201 })
 })
 
@@ -252,6 +279,7 @@ devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSa
   const body = { ...(res.locals.body as Partial<DevisInput>) }
   verifierPlage({ heureDebut: body.heureDebut === undefined ? actuel.heureDebut : body.heureDebut, heureFin: body.heureFin === undefined ? actuel.heureFin : body.heureFin })
   const statut = body.statutADCI === undefined ? {} : await transition(actuel, statutADCI.key(body.statutADCI), res.locals.user!, { envoyeLe: toDate(body.envoyeLe) ?? undefined })
+  const statutChoisi = body.statutADCI === undefined ? null : statutADCI.key(body.statutADCI)
   delete body.statutADCI
   // Le nom du valideur est fixé par la validation dans l'application
   if ('validePar' in statut) delete body.validePar
@@ -262,10 +290,16 @@ devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSa
     if (body.resultatLe === null) delete body.resultatLe
     delete body.motifRefus
   }
+  // Acompte : seulement sur un devis accepté ; la réponse du client fait suivre le statut s'il n'a pas été choisi
+  const resultatFinal = body.resultat === undefined ? actuel.resultat : resultatDevis.key(body.resultat)
+  if (statutChoisi && STATUTS_ACOMPTE.includes(statutChoisi) && resultatFinal !== ResultatDevis.ACCEPTE) throw new ConflictError(ACOMPTE_SANS_ACCORD)
+  const suivant = !statutChoisi && body.resultat !== undefined ? statutApresReponse(actuel.statutADCI, resultatFinal) : null
+  if (suivant) Object.assign(statut, { statutADCI: suivant })
   let d = await prisma.devis.update({ where: { id }, data: { ...toDevisData(body), ...statut }, include: AVEC_SUIVI }).catch(mapError)
   if (doitEtreSansObjet(d)) d = await prisma.devis.update({ where: { id }, data: { planification: Planification.SANS_OBJET }, include: AVEC_SUIVI })
   await prevenirAffectesDevis(d, res.locals.user!, actuel)
   await prevenirSuiviDevis(d, res.locals.user!, { utilisateurs: body.notifier, intervenants: body.notifierIntervenants, emails: body.notifierEmails }, body.messageNotification, false)
+  if (body.interventionOrigineId !== undefined) await devisLieIntervention(d.interventionOrigineId)
   ok(res, toDevisDto(d))
 })
 
@@ -291,7 +325,8 @@ devisRouter.post('/:id/etape', canWrite, validate({ params: idParams, body: etap
   const { action, commentaire = null, date } = res.locals.body as z.infer<typeof etapeSchema>
   const user = res.locals.user!
   const d = await charger(id)
-  const dejaEnvoye = d.statutADCI === StatutADCI.ENVOYE || d.statutADCI === StatutADCI.ANNULE
+  const envoye = d.statutADCI === StatutADCI.ENVOYE || STATUTS_ACOMPTE.includes(d.statutADCI)
+  const dejaEnvoye = envoye || d.statutADCI === StatutADCI.ANNULE
   let data: Prisma.DevisUpdateInput
   if (action === 'refuser') {
     if (!estValidateur(user.role)) throw new ForbiddenError('Seules la Direction et l’Admin peuvent refuser un devis')
@@ -305,7 +340,7 @@ devisRouter.post('/:id/etape', canWrite, validate({ params: idParams, body: etap
     if (action === 'demander' && (dejaEnvoye || d.statutADCI === StatutADCI.VALIDE)) throw new ConflictError('Ce devis est déjà validé ou envoyé')
     if (action === 'demander' && d.statutADCI === StatutADCI.EN_ATTENTE_VALIDATION) throw new ConflictError('La validation est déjà demandée')
     if (action === 'valider' && dejaEnvoye) throw new ConflictError('Ce devis est déjà envoyé')
-    if (action === 'envoyer' && d.statutADCI === StatutADCI.ENVOYE) throw new ConflictError('Ce devis est déjà envoyé')
+    if (action === 'envoyer' && envoye) throw new ConflictError('Ce devis est déjà envoyé')
     data = await transition(d, ETAPES[action], user, { commentaire, envoyeLe: date ? new Date(`${date}T00:00:00Z`) : undefined })
   }
   let maj = await prisma.devis.update({ where: { id }, data, include: AVEC_SUIVI })

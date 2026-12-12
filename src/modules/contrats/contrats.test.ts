@@ -193,4 +193,41 @@ describe('/api/contrats', () => {
     await prisma.contrat.deleteMany({ where: { id: { in: [c.id, s.id] } } })
     await prisma.chantier.deleteMany({ where: { id: { in: [a.id, b.id] } } })
   })
+
+  it('crée une intervention par passage prévu, sans doublon, et lui reporte la date tant qu’elle n’est pas affectée', async () => {
+    const yy = String(new Date().getFullYear()).slice(2)
+    const passages = [
+      { datePrevue: '2027-03-01', montantHT: 100 },
+      { datePrevue: '2027-06-01', montantHT: 100 },
+      { datePrevue: null, montantHT: 100.5 },
+    ]
+    const r = await adci.post('/api/contrats').send({ numero: 'CT-279001', adresse: '5 rue Entretien', clientId: ids.ifnor, metier: 'Plomberie', passages }).expect(201)
+    expect(r.body.data.interventions).toMatchObject({ creees: 3, sansClient: false })
+    const liste = () => prisma.intervention.findMany({ where: { contratId: r.body.data.id }, orderBy: { passageContrat: 'asc' } })
+    let l = await liste()
+    expect(l.map((i) => i.passageContrat)).toEqual([1, 2, 3])
+    expect(l[0]).toMatchObject({ adresse: '5 rue Entretien', clientId: ids.ifnor, categorie: Categorie.PLOMBERIE, planification: 'EN_ATTENTE', validation: 'VALIDEE', origine: 'CONTRAT' })
+    expect(l[0].numero).toMatch(new RegExp(`^INT${yy}-\\d{4}$`))
+    expect(new Set(l.map((i) => i.numero)).size).toBe(3)
+    expect(l[2]).toMatchObject({ datePassage: null, planification: 'A_PLANIFIER' })
+    expect(l[2].descriptif).toContain('Passage 3/3 du contrat d’entretien CT-279001')
+
+    // Passage 1 affecté à un technicien : sa date ne bouge plus ; passage 2 redaté : l'intervention suit ; un 4e passage : une intervention de plus
+    const tech = await prisma.intervenant.create({ data: { nom: 'Tech Contrat', specialites: [] } })
+    await prisma.intervention.update({ where: { id: l[0].id }, data: { technicienId: tech.id } })
+    const p2 = [{ ...passages[0], datePrevue: '2027-03-15' }, { ...passages[1], datePrevue: '2027-06-20' }, passages[2], { datePrevue: '2027-12-01', montantHT: 100 }]
+    const m = await adci.patch(`/api/contrats/${r.body.data.id}`).send({ passages: p2 }).expect(200)
+    expect(m.body.data.interventions).toMatchObject({ creees: 1, misesAJour: 1 })
+    l = await liste()
+    expect(l).toHaveLength(4)
+    expect(l[0].datePassage?.toISOString().slice(0, 10)).toBe('2027-03-01')
+    expect(l[1].datePassage?.toISOString().slice(0, 10)).toBe('2027-06-20')
+
+    // Sans client : rien n'est créé, et on le dit
+    const s = await adci.post('/api/contrats').send({ numero: 'CT-279002', passages: [{ datePrevue: '2027-01-10', montantHT: null }] }).expect(201)
+    expect(s.body.data.interventions).toMatchObject({ creees: 0, sansClient: true })
+    await prisma.intervention.deleteMany({ where: { contratId: { in: [r.body.data.id, s.body.data.id] } } })
+    await prisma.intervenant.delete({ where: { id: tech.id } })
+    await prisma.contrat.deleteMany({ where: { id: { in: [r.body.data.id, s.body.data.id] } } })
+  })
 })

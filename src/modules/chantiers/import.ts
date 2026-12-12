@@ -7,8 +7,8 @@
 // - adresse manquante : « À compléter » ; client manquant : client « À COMPLÉTER » ;
 // - client inconnu : créé ; chargé d'affaires et conducteur rapprochés des utilisateurs par leur nom.
 // Un chantier déjà en base (même numéro) est seulement complété : client, catégorie et statut ne sont pas modifiés.
+import { detecterColonnes, type ColonnesImport, type Correspondance, type DefColonnes } from '../../lib/correspondance.ts'
 import { Categorie, StatutChantier } from '../../generated/prisma/client.ts'
-import { ValidationError } from '../../lib/app-error.ts'
 import type { ErreurImport } from '../../lib/import-referentiel.ts'
 import { lireXlsx } from '../../lib/xlsx.ts'
 
@@ -48,6 +48,29 @@ const ENTETES = {
 } as const
 type Colonne = keyof typeof ENTETES
 
+/** Colonnes pour la correspondance : libellés affichés, champs indispensables */
+const DEF_COLONNES: DefColonnes<Colonne> = {
+  synonymes: ENTETES,
+  libelles: {
+    numero: 'Code chantier',
+    designation: 'Désignation',
+    client: 'Client',
+    chargeAffaires: "Chargé d'affaires",
+    conducteur: 'Conducteur de travaux',
+    adresse: 'Adresse',
+    codePostal: 'Code postal',
+    ville: 'Commune',
+    dateDebut: 'Date de début',
+    dateFin: 'Date de fin',
+    montant: 'Montant',
+    activite: 'Activité',
+    etape: 'Étape',
+  },
+  obligatoires: ['numero'],
+  requis: (t) => t.numero !== undefined && (t.client !== undefined || t.designation !== undefined),
+  introuvable: 'Colonnes « Code » et « Client » (ou « Désignation ») introuvables dans la première feuille du fichier',
+}
+
 export interface LigneChantier {
   ligne: number
   numero: string
@@ -80,13 +103,17 @@ export function dateExcel(v: string | undefined): Date | null {
   if (!s) return null
   if (/^\d+(\.\d+)?$/.test(s)) {
     const n = Math.floor(Number(s))
-    return n > 0 ? new Date(Date.UTC(1899, 11, 30) + n * 86_400_000) : null
+    // Numéro de série Excel : en dessous de 1900 (« 1 », « 0 »), une date vide
+    return n > 366 ? new Date(Date.UTC(1899, 11, 30) + n * 86_400_000) : null
   }
   // JJ/MM/AAAA ou JJ/MM/AA (« 16/10/25 00:00 » : années 2000)
   const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\b/.exec(s)
-  if (m) return new Date(Date.UTC(m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]), Number(m[2]) - 1, Number(m[1])))
+  if (m) {
+    const an = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3])
+    return an >= 1900 ? new Date(Date.UTC(an, Number(m[2]) - 1, Number(m[1]))) : null
+  }
   const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s)
-  return iso ? new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))) : null
+  return iso && Number(iso[1]) >= 1900 ? new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))) : null
 }
 
 function montant(v: string | undefined): number | null {
@@ -130,24 +157,9 @@ export function statutDepuis(etape: string | null, debut: Date | null, fin: Date
 const NUMERO_CHANTIER = /^CHTP?\d{2}-\d+$/i
 
 /** Lignes du classeur : l'en-tête (avec une colonne Code) est cherché dans les 10 premières lignes. */
-export function lireChantiers(fichier: Buffer, aujourdhui = new Date()): { lignes: LigneChantier[]; erreurs: ErreurImport[] } {
+export function lireChantiers(fichier: Buffer, aujourdhui = new Date(), correspondance: Correspondance = {}): { lignes: LigneChantier[]; erreurs: ErreurImport[]; colonnes: ColonnesImport } {
   const brut = lireXlsx(fichier)
-  let indexEntete = -1
-  let col: Partial<Record<Colonne, number>> = {}
-  for (const [i, l] of brut.slice(0, 10).entries()) {
-    const trouve: Partial<Record<Colonne, number>> = {}
-    l.cellules.forEach((c, j) => {
-      const k = cle(c)
-      const champ = (Object.keys(ENTETES) as Colonne[]).find((ch) => (ENTETES[ch] as readonly string[]).includes(k))
-      if (champ && trouve[champ] === undefined) trouve[champ] = j
-    })
-    if (trouve.numero !== undefined && (trouve.client !== undefined || trouve.designation !== undefined)) {
-      indexEntete = i
-      col = trouve
-      break
-    }
-  }
-  if (indexEntete < 0) throw new ValidationError(undefined, 'Colonnes « Code » et « Client » (ou « Désignation ») introuvables dans la première feuille du fichier')
+  const { indexEntete, col, colonnes } = detecterColonnes(brut, DEF_COLONNES, correspondance)
 
   const lignes: LigneChantier[] = []
   const erreurs: ErreurImport[] = []
@@ -198,7 +210,7 @@ export function lireChantiers(fichier: Buffer, aujourdhui = new Date()): { ligne
       statut: statutDepuis(texte(brute('etape'), 50), dateDebut, dateFin, aujourdhui),
     })
   }
-  return { lignes, erreurs }
+  return { lignes, erreurs, colonnes }
 }
 
 export interface Personne {

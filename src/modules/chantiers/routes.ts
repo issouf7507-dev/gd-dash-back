@@ -1,4 +1,5 @@
 import { dansPerimetre } from '../../lib/perimetre.ts'
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
 import { CATEGORIES, STATUTS_CHANTIER, TYPES_CHANTIER } from '@gd/shared/types'
 import { POSTES_SAISIS, prevuDepuisBudget, syntheseBudget, type BudgetChantier } from '@gd/shared/budget'
 import express, { Router } from 'express'
@@ -13,21 +14,23 @@ import { categorie, Role, statutChantier, typeChantier, validationIntervention }
 import { isForeignKeyViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { dossierPhotos, ecrirePhoto, effacerPhotos, PHOTOS_MAX_PAR_OBSERVATION, TAILLE_MAX_PHOTO, typeImage } from './photos.ts'
 import { siteDto, siteSchema } from '../../lib/site.ts'
 import { heure, verifierPlage } from '../devis/schema.ts'
-import { parPaquets } from '../../lib/import-referentiel.ts'
+import { parPaquets, nouveauxSeulement } from '../../lib/import-referentiel.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { avecEquipe, changeValidation, demanderValidation, devisValide, informerDecision, VALIDEURS, validationCreation, valideChantier, verifierValideur, type ChantierAvecEquipe } from './validation.ts'
-import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle as cleImport, lireChantiers, trouverPersonne } from './import.ts'
+import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle as cleImport, lireChantiers } from './import.ts'
+import { resolveurPersonnes } from '../../lib/correspondances.ts'
 
 const nombre = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
 
 export const toChantierDto = (c: ChantierAvecEquipe) => ({
   id: c.id,
   numero: c.numero,
+  immeubleId: c.immeubleId,
   type: typeChantier.label(c.type),
   designation: c.designation,
   devisNumeros: c.devisNumeros as string[],
@@ -80,7 +83,8 @@ const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES)
 const canImport = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES, Role.ADCI)
 // Le journal est aussi tenu par les conducteurs de travaux
 const canWriteJournal = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES, Role.CONDUCTEUR)
-const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
+// Suppression définitive : habilitation « suppression » (Direction et Admin par défaut)
+const canDelete = requireDroit('suppression')
 const idParams = z.object({ id: z.string().min(1) })
 const date = z.iso.date().nullable()
 const euros = z.number().nonnegative().max(9_999_999_999).nullable()
@@ -214,13 +218,14 @@ chantiersRouter.get('/', async (_req, res) => {
  * Import de la bibliothèque chantiers de l'ancien logiciel (.xlsx, fichier brut dans le corps).
  * ?simulation=1 : renvoie ce qui serait fait, sans rien écrire.
  */
-chantiersRouter.post('/import', canImport, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+chantiersRouter.post('/import', canImport, express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('chantiers'), async (req, res) => {
   const simulation = req.query.simulation === '1'
-  const { lignes, erreurs } = lireChantiers(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
-  const [existants, clients, personnes] = await Promise.all([
+  const nouveaux = nouveauxSeulement(req)
+  const { lignes, erreurs, colonnes } = lireChantiers(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), new Date(), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
+  const [existants, clients] = await Promise.all([
     prisma.chantier.findMany({ select: { id: true, numero: true, designation: true, adresse: true, chargeAffairesId: true, conducteurId: true, dateDebut: true, dateFin: true, montantMarcheHT: true, budget: true } }),
     prisma.client.findMany({ select: { id: true, nom: true } }),
-    prisma.utilisateur.findMany({ select: { id: true, prenom: true, nom: true } }),
   ])
   const parNumero = new Map(existants.map((c) => [c.numero.toUpperCase(), c]))
   const clientParCle = new Map(clients.map((c) => [cleImport(c.nom), c]))
@@ -234,12 +239,7 @@ chantiersRouter.post('/import', canImport, express.raw({ type: () => true, limit
   }
 
   // Noms de personnes non retrouvés parmi les utilisateurs
-  const inconnus = new Set<string>()
-  const personne = (nom: string | null) => {
-    const id = trouverPersonne(nom, personnes)
-    if (nom && !id) inconnus.add(nom)
-    return id
-  }
+  const { personne, inconnus, enregistrer } = await resolveurPersonnes()
 
   const creations: (Prisma.ChantierCreateManyInput & { ligne: number; nomClient: string })[] = []
   const misesAJour: { id: string; data: Prisma.ChantierUncheckedUpdateInput }[] = []
@@ -259,7 +259,7 @@ chantiersRouter.post('/import', canImport, express.raw({ type: () => true, limit
       if (l.dateFin && !memeJour(l.dateFin, existant.dateFin)) data.dateFin = l.dateFin
       // Le montant du marché vient de la grille budgétaire quand elle existe
       if (l.montantMarcheHT !== null && !existant.budget && l.montantMarcheHT !== existant.montantMarcheHT?.toNumber()) data.montantMarcheHT = l.montantMarcheHT
-      if (Object.keys(data).length) misesAJour.push({ id: existant.id, data })
+      if (Object.keys(data).length && !nouveaux) misesAJour.push({ id: existant.id, data })
       else inchanges++
       continue
     }
@@ -288,6 +288,7 @@ chantiersRouter.post('/import', canImport, express.raw({ type: () => true, limit
   }
 
   if (!simulation) {
+    await enregistrer()
     if (nouveauxClients.size) {
       await prisma.client.createMany({ data: [...nouveauxClients.values()].map((nom) => ({ nom, type: typeDepuisFamille(null) })), skipDuplicates: true })
       for (const c of await prisma.client.findMany({ where: { nom: { in: [...nouveauxClients.values()] } }, select: { id: true, nom: true } }))

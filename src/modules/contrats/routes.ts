@@ -1,4 +1,6 @@
 // Contrats d'entretien : saisis ou importés de l'ancien logiciel, rattachés à un chantier quand il existe.
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
+import { interventionsDuContrat } from './interventions.ts'
 import { dansPerimetre } from '../../lib/perimetre.ts'
 import express, { Router } from 'express'
 import { z } from 'zod'
@@ -10,11 +12,12 @@ import { parPaquets } from '../../lib/import-referentiel.ts'
 import { Role } from '../../lib/labels.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
-import { cle, trouverPersonne } from '../chantiers/import.ts'
+import { cle } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { lireContrats } from './import.ts'
+import { resolveurPersonnes } from '../../lib/correspondances.ts'
 
 type ContratComplet = Contrat & { passages: ContratPassage[] }
 const avecPassages = { passages: { orderBy: { ordre: 'asc' } } } satisfies Prisma.ContratInclude
@@ -26,6 +29,7 @@ const plusRecente = (...d: (Date | null | undefined)[]) =>
 export const toContratDto = (c: ContratComplet, derniereIntervention: Date | null = null) => ({
   id: c.id,
   numero: c.numero,
+  immeubleId: c.immeubleId,
   etat: c.etat,
   adresse: c.adresse,
   dateDemarrage: isoDate(c.dateDemarrage),
@@ -73,7 +77,8 @@ export const contratsRouter = Router()
 contratsRouter.use(requireAuth)
 
 const canWrite = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES, Role.ADCI)
-const canDelete = requireRole(Role.DIRECTION, Role.ADMIN)
+// Suppression définitive : habilitation « suppression » (Direction et Admin par défaut)
+const canDelete = requireDroit('suppression')
 const idParams = z.object({ id: z.string().min(1) })
 const texte = (max: number) => z.string().trim().max(max).nullable().transform((s) => s || null)
 
@@ -133,6 +138,13 @@ contratsRouter.get('/', async (_req, res) => {
   ok(res, liste.map((c) => toContratDto(c, dernieres.get(c.id) ?? null)))
 })
 
+// Fiche d'un contrat (même périmètre que la liste)
+contratsRouter.get('/:id', validate({ params: idParams }), async (_req, res) => {
+  const id = res.locals.params.id as string
+  if (!(await prisma.contrat.count({ where: { id, ...dansPerimetre(res.locals.user, 'contrats') } }))) throw new NotFoundError('Contrat introuvable')
+  ok(res, await dto(id))
+})
+
 /** Interventions importées qui citent ces contrats (code contrat) et n'y sont pas encore rattachées */
 async function rattacherInterventions(contrats: { id: string; numero: string }[]) {
   for (const c of contrats) await prisma.intervention.updateMany({ where: { contratId: null, contratCode: c.numero.toUpperCase() }, data: { contratId: c.id } })
@@ -150,7 +162,9 @@ contratsRouter.post('/', canWrite, validate({ body: schema }), async (_req, res)
     })
     .catch(mapError)
   await rattacherInterventions([c])
-  ok(res, await dto(c.id), { status: 201 })
+  // Une intervention par passage prévu
+  const interventions = await interventionsDuContrat(c.id)
+  ok(res, { ...(await dto(c.id)), interventions }, { status: 201 })
 })
 
 contratsRouter.patch('/:id', canWrite, validate({ params: idParams, body: modificationSchema }), async (_req, res) => {
@@ -165,7 +179,9 @@ contratsRouter.patch('/:id', canWrite, validate({ params: idParams, body: modifi
       if (v.passages) await ecrirePassages(db, id, v.passages)
     })
     .catch(mapError)
-  ok(res, await dto(id))
+  // Passages ajoutés ou redatés : leurs interventions
+  const interventions = await interventionsDuContrat(id)
+  ok(res, { ...(await dto(id)), interventions })
 })
 
 const idsSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) })
@@ -180,14 +196,14 @@ contratsRouter.post('/supprimer', canDelete, validate({ body: idsSchema }), asyn
  * Contrats déjà présents (même numéro) : seulement complétés (une cellule vide n'efface rien), et rattachés
  * au chantier s'il existe désormais. Aucun chantier n'est créé ; les clients absents le sont.
  */
-contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('contrats'), async (req, res) => {
   const simulation = req.query.simulation === '1'
-  const { lignes, erreurs } = lireContrats(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
-  const [existants, chantiers, clients, personnes] = await Promise.all([
+  const { lignes, erreurs, colonnes } = lireContrats(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
+  const [existants, chantiers, clients] = await Promise.all([
     prisma.contrat.findMany(),
     prisma.chantier.findMany({ select: { id: true, numero: true, adresse: true, codePostal: true, ville: true } }),
     prisma.client.findMany({ select: { id: true, nom: true } }),
-    prisma.utilisateur.findMany({ select: { id: true, prenom: true, nom: true } }),
   ])
   const parNumero = new Map(existants.map((c) => [c.numero.toUpperCase(), c]))
   const chantierParCode = new Map(chantiers.map((c) => [c.numero.toUpperCase(), c.id]))
@@ -196,12 +212,7 @@ contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
 
   const nouveauxClients = new Map<string, string>()
   for (const l of lignes) if (l.client && !clientParCle.has(cle(l.client)) && !nouveauxClients.has(cle(l.client))) nouveauxClients.set(cle(l.client), l.client)
-  const inconnus = new Set<string>()
-  const personne = (nom: string | null) => {
-    const id = trouverPersonne(nom, personnes)
-    if (nom && !id) inconnus.add(nom)
-    return id
-  }
+  const { personne, inconnus, enregistrer } = await resolveurPersonnes()
 
   type Plan = { ligne: (typeof lignes)[number]; chargeAffairesId: string | null; chantierId: string | null }
   const creations: Plan[] = []
@@ -234,6 +245,7 @@ contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: 
   }
 
   if (!simulation) {
+    await enregistrer()
     if (nouveauxClients.size) {
       await prisma.client.createMany({ data: [...nouveauxClients.values()].map((nom) => ({ nom, type: typeDepuisFamille(null) })), skipDuplicates: true })
       for (const c of await prisma.client.findMany({ where: { nom: { in: [...nouveauxClients.values()] } }, select: { id: true, nom: true } }))

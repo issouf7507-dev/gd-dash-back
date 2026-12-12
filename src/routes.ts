@@ -20,7 +20,14 @@ import { intervenantsRouter } from './modules/intervenants/routes.ts'
 import { interventionsRouter } from './modules/interventions/routes.ts'
 import { utilisateursRouter } from './modules/utilisateurs/routes.ts'
 import { agendaRouter, synchroApresEcriture } from './modules/agenda/routes.ts'
+import { driveRouter } from './modules/drive/routes.ts'
 import { numerosRouter } from './modules/numeros/routes.ts'
+import { repriseRouter } from './modules/reprise/routes.ts'
+import { reglagesRouter } from './modules/reglages/routes.ts'
+import { tachesRouter } from './modules/taches/routes.ts'
+import { immeublesApresEcriture } from './modules/immeubles/auto.ts'
+import { immeublesRouter } from './modules/immeubles/routes.ts'
+import { absencesRouter } from './modules/absences/routes.ts'
 
 /** Toutes les routes de l'API, montées sous /api */
 export const apiRouter = Router()
@@ -29,18 +36,23 @@ apiRouter.use('/health', healthRouter)
 // Google Agenda : toute écriture réussie sur ce qui y figure (interventions, chantiers, visites de devis, et leurs clients ou techniciens)
 // déclenche la synchronisation
 apiRouter.use(['/interventions', '/chantiers', '/devis', '/demandes-devis', '/imports-devis', '/clients', '/intervenants'], synchroApresEcriture)
+// Immeubles : après toute écriture réussie sur un dossier (ou un import), rattachement à l'immeuble de son adresse
+apiRouter.use(['/devis', '/interventions', '/chantiers', '/contrats', '/factures', '/imports-devis', '/demandes-devis', '/reprise'], immeublesApresEcriture)
 apiRouter.use('/agenda', agendaRouter)
+apiRouter.use('/drive', driveRouter)
 apiRouter.use('/auth', authRouter)
 apiRouter.use('/utilisateurs', utilisateursRouter)
 apiRouter.use('/clients', clientsGroupesRouter, clientContactsRouter, clientsRouter)
 apiRouter.use('/contacts', contactsRouter)
 apiRouter.use('/fournisseurs', fournisseursRouter)
+apiRouter.use('/immeubles', immeublesRouter)
 apiRouter.use('/gestion', gestionRouter)
 apiRouter.use('/devis', devisRouter)
 apiRouter.use('/imports-devis', importsDevisRouter)
 apiRouter.use('/demandes-devis', demandesDevisRouter)
 apiRouter.use('/equipes', equipesRouter)
 apiRouter.use('/intervenants', intervenantsRouter)
+apiRouter.use('/absences', absencesRouter)
 apiRouter.use('/interventions', interventionsRouter)
 apiRouter.use('/chantiers', chantiersRouter)
 apiRouter.use('/observations', observationsRouter)
@@ -53,3 +65,6 @@ apiRouter.use('/reglements', reglementsRouter)
 apiRouter.use('/tickets', ticketsRouter)
 apiRouter.use('/notifications', notificationsRouter)
 apiRouter.use('/numeros', numerosRouter)
+apiRouter.use('/reprise', repriseRouter)
+apiRouter.use('/reglages', reglagesRouter)
+apiRouter.use('/taches', tachesRouter)

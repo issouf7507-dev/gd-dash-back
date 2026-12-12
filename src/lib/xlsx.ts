@@ -90,7 +90,7 @@ function lireLignes(feuille: string, partages: string[]): LigneTableur[] {
       const ref = /\br="([A-Z]+\d+)"/.exec(attrs)?.[1]
       const type = /\bt="([^"]+)"/.exec(attrs)?.[1]
       const corps = c[2] ?? ''
-      const v = /<v>([\s\S]*?)<\/v>/.exec(corps)?.[1]
+      const v = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(corps)?.[1]
       let valeur = ''
       if (type === 's') valeur = partages[Number(v)] ?? ''
       else if (type === 'inlineStr') valeur = texte(corps)
@@ -111,11 +111,18 @@ export function lireClasseur(buf: Buffer): FeuilleTableur[] {
   if (!classeur) throw invalide('classeur introuvable dans l’archive')
   const relations = lire('xl/_rels/workbook.xml.rels') ?? ''
   const partages = [...(lire('xl/sharedStrings.xml') ?? '').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => texte(m[1]))
+  // Relations : attributs dans n'importe quel ordre (Excel écrit Id avant Target, Pennylane l'inverse)
+  const cibles = new Map<string, string>()
+  for (const r of relations.matchAll(/<Relationship\b([^>]*)>/g)) {
+    const id = /\bId="([^"]+)"/.exec(r[1])?.[1]
+    const target = /\bTarget="([^"]+)"/.exec(r[1])?.[1]
+    if (id && target) cibles.set(id, decoder(target))
+  }
   const feuilles: FeuilleTableur[] = []
   for (const s of classeur.matchAll(/<sheet\b([^>]*)\/?>/g)) {
     const nom = decoder(/\bname="([^"]*)"/.exec(s[1])?.[1] ?? '')
     const rid = /\br:id="([^"]+)"/.exec(s[1])?.[1]
-    const cible = rid && new RegExp(`<Relationship\\b[^>]*Id="${rid}"[^>]*Target="([^"]+)"`).exec(relations)?.[1]
+    const cible = rid && cibles.get(rid)
     if (!cible) continue
     const xml = lire(cible.startsWith('/') ? cible.slice(1) : `xl/${cible}`)
     if (xml) feuilles.push({ nom, lignes: lireLignes(xml, partages) })
