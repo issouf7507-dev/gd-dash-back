@@ -239,19 +239,42 @@ acomptesRouter.get('/modele', (_req, res) => {
  * Une facture déjà présente n'est jamais recréée : réimporter le même fichier n'ajoute rien.
  */
 acomptesRouter.post('/import', express.raw({ type: () => true, limit: '25mb' }), avecCorrespondance('acomptes'), async (req, res) => {
-  const simulation = req.query.simulation === '1'
-  const nomFichier = (decodeURIComponent(req.get('x-nom-fichier') ?? '') || String(req.query.fichier ?? 'acomptes.xlsx')).slice(0, 255)
   const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)
   if (!buf.length) throw new ValidationError(undefined, 'Fichier vide')
-  const empreinte = createHash('sha256').update(buf).digest('hex')
   const lecture = lireAcomptes(buf, contexteImport(res).correspondance)
   contexteImport(res).colonnes = lecture.colonnes
+  const dureeDefaut = Number(req.query.duree)
+  const r = await importerAcomptes({
+    buf,
+    lecture,
+    simulation: req.query.simulation === '1',
+    nomFichier: (decodeURIComponent(req.get('x-nom-fichier') ?? '') || String(req.query.fichier ?? 'acomptes.xlsx')).slice(0, 255),
+    dureeDefaut: Number.isInteger(dureeDefaut) && dureeDefaut >= 1 && dureeDefaut <= 120 ? dureeDefaut : null,
+    user: res.locals.user!,
+  })
+  ok(res, r)
+})
+
+/**
+ * Import d'acomptes déjà lus : aperçu (simulation) ou création des nouveaux, avec leur échéancier.
+ * Une facture déjà présente n'est jamais recréée : réimporter le même fichier n'ajoute rien.
+ * Sert aussi à l'import du classeur « Tableau de bord », qui contient les feuilles d'acomptes.
+ */
+export async function importerAcomptes(o: {
+  buf: Buffer
+  lecture: LectureAcomptes
+  simulation: boolean
+  nomFichier: string
+  dureeDefaut: number | null
+  user: Utilisateur
+}) {
+  const { lecture, simulation, nomFichier } = o
+  const empreinte = createHash('sha256').update(o.buf).digest('hex')
   const courant = moisCourant()
   const existantes = new Set(
     (await prisma.acompteDemarrage.findMany({ where: { facture: { in: lecture.acomptes.map((a) => a.facture) } }, select: { facture: true } })).map((a) => a.facture),
   )
-  const dureeDefaut = Number(req.query.duree)
-  const { plan, erreurs } = planifierAcomptes(lecture, existantes, courant, Number.isInteger(dureeDefaut) && dureeDefaut >= 1 && dureeDefaut <= 120 ? dureeDefaut : null)
+  const { plan, erreurs } = planifierAcomptes(lecture, existantes, courant, o.dureeDefaut)
   const dejaImporte = await prisma.importGestion.findFirst({ where: { type: TypeImportGestion.ACOMPTES, empreinte }, orderBy: { le: 'desc' }, select: { le: true, parNom: true } })
   const nouveaux = plan.filter((p) => !p.existe)
   const somme = (l: number[]) => Math.round(l.reduce((s, v) => s + v, 0) * 100) / 100
@@ -276,7 +299,7 @@ acomptesRouter.post('/import', express.raw({ type: () => true, limit: '25mb' }),
 
   let importId: string | null = null
   if (!simulation && nouveaux.length) {
-    const user = res.locals.user!
+    const user = o.user
     importId = await prisma.$transaction(
       async (tx) => {
         const imp = await tx.importGestion.create({
@@ -305,7 +328,7 @@ acomptesRouter.post('/import', express.raw({ type: () => true, limit: '25mb' }),
     )
   }
 
-  ok(res, {
+  return {
     simulation,
     fichier: nomFichier,
     importId,
@@ -326,8 +349,8 @@ acomptesRouter.post('/import', express.raw({ type: () => true, limit: '25mb' }),
       echeances: p.echeances.map((e) => ({ mois: e.mois, montant: e.montant, origine: ORIGINES[e.origine] })),
       ...situation(p),
     })),
-  })
-})
+  }
+}
 
 const idParams = z.object({ id: z.string().min(1) })
 
@@ -419,11 +442,25 @@ acomptesRouter.put(
     const { debut, duree } = res.locals.body as { debut: Mois; duree: number }
     const a = await prisma.acompteDemarrage.findUnique({ where: { id: res.locals.params.id } })
     if (!a) throw new NotFoundError('Acompte introuvable')
-    if (a.statut !== StatutAcompte.A_VALIDER) throw new ConflictError('Période modifiable seulement avant validation : remettez l’acompte « À valider » d’abord')
+    if (a.statut !== StatutAcompte.A_VALIDER && a.statut !== StatutAcompte.REPRIS)
+      throw new ConflictError('Période modifiable seulement avant la prise en compte dans le CA : remettez l’acompte en attente d’abord')
+    // Les corrections tracées seraient perdues avec l'échéancier : on les garde
+    if (await prisma.correctionEcheance.count({ where: { echeance: { acompteId: a.id } } }))
+      throw new ConflictError('L’échéancier a des corrections tracées : modifiez-le échéance par échéance')
+    const repris = a.statut === StatutAcompte.REPRIS
+    const courant = moisCourant()
     const lignes = echeancier(Number(a.montantHT), debut, duree)
     await prisma.$transaction([
       prisma.echeanceAcompte.deleteMany({ where: { acompteId: a.id } }),
-      prisma.echeanceAcompte.createMany({ data: lignes.map((l) => ({ acompteId: a.id, mois: dateMois(l.mois), montant: l.montant, origine: OrigineEcheance.PREVUE })) }),
+      prisma.echeanceAcompte.createMany({
+        // Repris : les mois passés sont de l'historique (déjà dans le CA de base), comme à l'import
+        data: lignes.map((l) => ({
+          acompteId: a.id,
+          mois: dateMois(l.mois),
+          montant: l.montant,
+          origine: repris && l.mois < courant ? OrigineEcheance.HISTORIQUE : OrigineEcheance.PREVUE,
+        })),
+      }),
       prisma.acompteDemarrage.update({ where: { id: a.id }, data: { debut: dateMois(debut), dureeMois: duree } }),
     ])
     ok(res, toDto(await prisma.acompteDemarrage.findUniqueOrThrow({ where: { id: a.id }, include: avecEcheances }), moisCourant()))

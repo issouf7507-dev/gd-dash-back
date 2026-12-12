@@ -36,19 +36,21 @@ export interface LectureAcomptes {
   colonnes: ColonnesImport
 }
 
-type Champ = 'facture' | 'chantier' | 'dateFacture' | 'montant' | 'debut' | 'duree' | 'anomalie' | 'mois' | 'quotePart'
+type Champ = 'facture' | 'chantier' | 'dateFacture' | 'montant' | 'debut' | 'duree' | 'anomalie' | 'mois' | 'quotePart' | 'typeLigne' | 'ajustement'
 
 /** En-têtes acceptés pour chaque champ (comparés par `cle`) */
 export const ENTETES_ACOMPTES: Record<Champ, string[]> = {
   facture: ['facture', 'nfacture', 'nofacture', 'numfacture', 'numerofacture', 'numerodefacture', 'reffacture', 'referencefacture', 'factureacompte', 'nfactureacompte'],
   chantier: ['chantier', 'nchantier', 'nochantier', 'numerochantier', 'affaire', 'naffaire', 'codechantier', 'dossier'],
   dateFacture: ['datefacture', 'datedefacture', 'date', 'datefactureacompte'],
-  montant: ['montantht', 'montant', 'acompteht', 'montantacompteht', 'montantacompte', 'montantdorigine', 'montantorigineht', 'montantaventiler', 'ht'],
+  montant: ['montantht', 'montant', 'acompteht', 'montantacompteht', 'montantacompte', 'montantdorigine', 'montantorigineht', 'montantaventiler', 'montanthtaventiler', 'ht'],
   debut: ['debutventilation', 'datedebutventilation', 'moisdebut', 'debut', 'datedebut', 'debuttravaux', 'travauxapartirde', 'apartirde', 'premiermois'],
   duree: ['duree', 'dureemois', 'dureeenmois', 'dureedeventilation', 'nbmois', 'nombredemois', 'dureetravaux'],
   anomalie: ['anomalie', 'anomalies', 'commentaire', 'commentaires', 'observation', 'observations', 'remarque', 'controle', 'averifier'],
   mois: ['mois', 'periode', 'moisdeventilation', 'moisventilation', 'moisdereprise'],
   quotePart: ['quotepart', 'quotepartht', 'montantmensuel', 'ventilation', 'montantventile', 'montantdumois', 'quotepartmensuelle'],
+  typeLigne: ['typedeligne', 'typeligne', 'naturedeligne'],
+  ajustement: ['ajustement', 'ajustementht', 'ajustementsht'],
 }
 
 /** Colonnes pour la correspondance (la reprise lit aussi des colonnes par mois, reconnues à leur en-tête de mois) */
@@ -64,6 +66,8 @@ const DEF_COLONNES: DefColonnes<Champ> = {
     anomalie: 'Commentaire / anomalie',
     mois: 'Mois (reprise, une ligne par mois)',
     quotePart: 'Quote-part (reprise)',
+    typeLigne: 'Type de ligne (reprise)',
+    ajustement: 'Ajustement HT (reprise)',
   },
   obligatoires: ['facture', 'montant'],
   requis: (t) => t.facture !== undefined,
@@ -172,17 +176,34 @@ export function lireAcomptes(buf: Buffer, correspondance: Correspondance = {}): 
   const parFacture = new Map<string, AcompteLu>()
   const erreurs: LectureAcomptes['erreurs'] = []
   const doublons = new Map<string, LectureAcomptes['doublons'][number]>()
+  // Un même mois d'une facture peut figurer dans plusieurs feuilles (« Échéancier auto » et « Détail reprise »
+  // du classeur Tableau de bord) : la première feuille qui le donne fait foi, les suivantes ne s'y ajoutent pas.
+  const origineMois = new Map<string, string>()
+  const ajouterMois = (a: AcompteLu, mois: Mois, montant: number, feuille: string, cumul = false) => {
+    const k = `${a.facture}|${mois}`
+    if (!cumul) {
+      const deja = origineMois.get(k)
+      if (deja !== undefined && deja !== feuille) return
+      origineMois.set(k, feuille)
+    }
+    const existant = a.mensuels.find((m) => m.mois === mois)
+    if (existant) existant.montant = Math.round((existant.montant + montant) * 100) / 100
+    else a.mensuels.push({ mois, montant })
+  }
 
   for (const { f, c } of lues) {
     const vues = new Map<string, number>()
     const cell = (cellules: string[], champ: Champ) => (c.champs[champ] === undefined ? undefined : cellules[c.champs[champ]!])
     // Une ligne par mois (« Détail ») : facture + mois + quote-part
-    const parLigneDeMois = c.champs.mois !== undefined && (c.champs.quotePart !== undefined || c.champs.montant !== undefined) && !c.mois.length
+    const parLigneDeMois =
+      c.champs.mois !== undefined && (c.champs.quotePart !== undefined || c.champs.montant !== undefined || c.champs.ajustement !== undefined) && !c.mois.length
     for (const l of f.lignes.slice(c.entete + 1)) {
       const facture = texte(cell(l.cellules, 'facture'), 50)?.toUpperCase() ?? null
-      if (!facture) continue
-      // Lignes de total en bas de tableau
-      if (/^total/i.test(facture)) continue
+      // Lignes de total ou de note en bas de tableau : une référence de facture porte un chiffre et tient en trois mots au plus
+      if (!facture || /^total/i.test(facture) || !/\d/.test(facture) || facture.split(' ').length > 3) continue
+      // Détail de reprise : seules les quotes-parts ventilées ou prévues comptent (pas les émissions ni les archives)
+      const typeLigne = cle(cell(l.cellules, 'typeLigne') ?? '')
+      if (typeLigne && !/^(ventile|prevu)/.test(typeLigne)) continue
       let a = parFacture.get(facture)
       if (!a) {
         a = { facture, chantier: null, dateFacture: null, montantHT: null, debut: null, duree: null, mensuels: [], anomalies: [], source: { feuille: f.nom, ligne: l.numero } }
@@ -191,14 +212,14 @@ export function lireAcomptes(buf: Buffer, correspondance: Correspondance = {}): 
 
       if (parLigneDeMois) {
         const mois = moisDebut(cell(l.cellules, 'mois'))
-        const montant = nombre(cell(l.cellules, c.champs.quotePart !== undefined ? 'quotePart' : 'montant'))
+        const ajustement = c.champs.quotePart === undefined && c.champs.montant === undefined
+        const montant = nombre(cell(l.cellules, c.champs.quotePart !== undefined ? 'quotePart' : ajustement ? 'ajustement' : 'montant'))
         if (!mois || montant == null) {
-          erreurs.push({ feuille: f.nom, ligne: l.numero, message: `${facture} : mois ou quote-part illisible` })
+          erreurs.push({ feuille: f.nom, ligne: l.numero, message: `${facture} : mois ou ${ajustement ? 'ajustement' : 'quote-part'} illisible` })
           continue
         }
-        const existant = a.mensuels.find((m) => m.mois === mois)
-        if (existant) existant.montant = Math.round((existant.montant + montant) * 100) / 100
-        else a.mensuels.push({ mois, montant })
+        // Un ajustement déplace une quote-part : il s'ajoute à ce qui a été lu ailleurs
+        if (montant !== 0) ajouterMois(a, mois, montant, f.nom, ajustement)
         a.chantier ??= texte(cell(l.cellules, 'chantier'), 191)
         continue
       }
@@ -219,13 +240,12 @@ export function lireAcomptes(buf: Buffer, correspondance: Correspondance = {}): 
       const duree = nombre(cell(l.cellules, 'duree'))
       a.duree ??= duree != null && Number.isInteger(duree) && duree > 0 && duree <= 120 ? duree : null
       const anomalie = texte(cell(l.cellules, 'anomalie'), 300)
-      if (anomalie && !a.anomalies.includes(anomalie)) a.anomalies.push(anomalie)
+      // Colonne « Contrôle » du classeur : « Soldé sur la reprise » / « OK » disent que tout va bien
+      if (anomalie && !/^(ok|soldesurlareprise|solde|conforme|rien)$/.test(cle(anomalie)) && !a.anomalies.includes(anomalie)) a.anomalies.push(anomalie)
       for (const { col, mois } of c.mois) {
         const v = nombre(l.cellules[col])
         if (v == null || v === 0) continue
-        const existant = a.mensuels.find((m) => m.mois === mois)
-        if (existant) existant.montant = Math.round((existant.montant + v) * 100) / 100
-        else a.mensuels.push({ mois, montant: v })
+        ajouterMois(a, mois, v, f.nom)
       }
     }
   }

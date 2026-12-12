@@ -211,6 +211,70 @@ describe('acomptes de démarrage', () => {
     expect(corrige.solde).toBe(50)
     await direction.delete(`/api/gestion/acomptes/${repris.id}`).expect(409)
   })
+
+  it('classeur Tableau de bord : acomptes repris à l’import, chaque quote-part comptée une fois', async () => {
+    const titre = (t: string) => [t]
+    const fichier = xlsx({
+      Prévisions: [['Cellules à saisir ----->', null, ANNEE]],
+      Suivi: [['Cellules à saisir ----->', null, ANNEE]],
+      'Acomptes auto': [
+        titre('Acomptes de démarrage à ventiler'),
+        [],
+        ['N° facture', 'Chantier', 'Date de facture', 'Début travaux', 'Durée (mois)', 'Montant HT à ventiler', 'Contrôle'],
+        ['FGD30-01001', 'CHT30-0001', null, null, 3, 1200, null],
+        ['FGD30-01002', 'CHT30-0002', null, null, 2, 900, 'Antériorité à vérifier'],
+      ],
+      'Échéancier auto': [
+        ['N° facture', 'Chantier', 'Début travaux', 'Durée', 'Montant HT', `janv.-${ANNEE % 100}`, `févr.-${ANNEE % 100}`, `mars-${ANNEE % 100}`],
+        ['FGD30-01001', 'CHT30-0001', null, 3, 1200, 400, 400, 400],
+        ['FGD30-01002', 'CHT30-0002', null, 2, 900, 0, 0, 450],
+      ],
+      'Ajustements acomptes': [
+        ['N° facture', 'Chantier', 'Mois', 'Ajustement HT', 'Motif'],
+        ['FGD30-01001', 'CHT30-0001', `févr.-${ANNEE % 100}`, -100, 'Décalage'],
+        ['FGD30-01001', 'CHT30-0001', `mars-${ANNEE % 100}`, 100, 'Décalage'],
+      ],
+      'Détail reprise acomptes': [
+        ['Facture', 'Chantier', 'Mois', 'Montant HT', 'Type de ligne'],
+        ['FGD30-01001', 'CHT30-0001', `déc.-${(ANNEE - 1) % 100}`, 1200, 'Émission'],
+        ['FGD30-01001', 'CHT30-0001', `janv.-${ANNEE % 100}`, 400, 'Ventilé'],
+        ['FGD30-01002', 'CHT30-0002', `déc.-${(ANNEE - 1) % 100}`, 450, 'Ventilé'],
+        ['FGD30-01002', 'CHT30-0002', `mars-${ANNEE % 100}`, 450, 'Prévu'],
+        ['FGD30-01002', 'CHT30-0002', `déc.-${(ANNEE - 1) % 100}`, 900, 'Émission archive'],
+        ['Évitez toute double saisie'],
+      ],
+    })
+    const envoi = (q: string) => direction.post(`/api/gestion/import${q}`).set('Content-Type', 'application/octet-stream').set('X-Nom-Fichier', 'TDB.xlsx').send(fichier)
+    const avant = await prisma.acompteDemarrage.count()
+    const sim = (await envoi('?simulation=1').expect(200)).body.data
+    expect(sim).toMatchObject({ annee: ANNEE, acomptes: { aCreer: 2, ignores: 0, doublons: 0, totaux: { montantHT: 2100 } } })
+    expect(sim.acomptes.totaux.historique + sim.acomptes.totaux.prevu).toBe(2100)
+    expect(await prisma.acompteDemarrage.count()).toBe(avant)
+
+    await envoi('').expect(200)
+    const a1 = await prisma.acompteDemarrage.findUniqueOrThrow({ where: { facture: 'FGD30-01001' }, include: { echeances: { orderBy: { mois: 'asc' } } } })
+    expect(a1).toMatchObject({ statut: 'REPRIS', chantier: 'CHT30-0001', dureeMois: 3 })
+    expect(a1.echeances.map((e) => Number(e.montant))).toEqual([400, 300, 500])
+    const a2 = await prisma.acompteDemarrage.findUniqueOrThrow({ where: { facture: 'FGD30-01002' }, include: { echeances: { orderBy: { mois: 'asc' } } } })
+    expect(a2.echeances.map((e) => [e.mois.toISOString().slice(0, 7), Number(e.montant)])).toEqual([
+      [`${ANNEE - 1}-12`, 450],
+      [`${ANNEE}-03`, 450],
+    ])
+    expect(a2.anomalies).toEqual(['Antériorité à vérifier'])
+    // Repris : démarrage et nombre de mois d'amortissement saisis dans la fiche, mois passés en historique
+    const p2 = (await direction.put(`/api/gestion/acomptes/${a2.id}/periode`).send({ debut: '2020-11', duree: 2 }).expect(200)).body.data
+    expect(p2).toMatchObject({ statut: 'Repris', debut: '2020-11', duree: 2 })
+    expect(p2.echeances.map((e: { mois: string; montant: number; origine: string }) => [e.mois, e.montant, e.origine])).toEqual([
+      ['2020-11', 450, 'Historique'],
+      ['2020-12', 450, 'Historique'],
+    ])
+    // Réimport : rien de recréé
+    expect((await envoi('').expect(200)).body.data.acomptes).toMatchObject({ aCreer: 0, dejaPresents: 2 })
+    // Classeur sans feuilles d'acomptes : pas de bloc acomptes
+    const sans = xlsx({ Prévisions: [['Cellules à saisir ----->', null, ANNEE]], Suivi: [['Cellules à saisir ----->', null, ANNEE]] })
+    expect((await direction.post('/api/gestion/import?simulation=1').set('Content-Type', 'application/octet-stream').send(sans).expect(200)).body.data.acomptes).toBeNull()
+    await prisma.exerciceGestion.deleteMany({ where: { annee: ANNEE } })
+  })
 })
 
 describe('import Pennylane', () => {

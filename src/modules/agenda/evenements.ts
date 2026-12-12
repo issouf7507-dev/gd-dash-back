@@ -22,6 +22,35 @@ export interface EvenementGoogle {
   colorId: string
   source: { title: string; url: string }
   extendedProperties: { private: { gd: SourceAgenda; gdId: string } }
+  /** Fichiers du Drive rattachés (« Joindre depuis le Drive ») : pièces jointes de l'événement, absentes s'il n'y en a pas */
+  attachments?: PieceJointeGoogle[]
+}
+
+export interface PieceJointeGoogle {
+  fileUrl: string
+  title: string
+  mimeType: string
+  fileId: string
+  iconLink?: string
+}
+
+/** Google accepte 25 pièces jointes au plus par événement */
+export const MAX_PIECES_JOINTES = 25
+
+/** Fichiers du Drive → pièces jointes Google (ordre de rattachement, 25 au plus) */
+export function piecesJointes(fichiers: { fichierId: string; nom: string; typeMime: string; url: string; icone: string | null }[]): PieceJointeGoogle[] {
+  return fichiers.slice(0, MAX_PIECES_JOINTES).map((f) => ({
+    fileUrl: f.url,
+    title: f.nom,
+    mimeType: f.typeMime,
+    fileId: f.fichierId,
+    ...(f.icone && { iconLink: f.icone }),
+  }))
+}
+
+/** Ajoute les pièces jointes à l'événement s'il y en a (sans fichier, l'événement reste identique : pas de réécriture) */
+export function avecPiecesJointes(e: EvenementGoogle, fichiers: Parameters<typeof piecesJointes>[0]): EvenementGoogle {
+  return fichiers.length ? { ...e, attachments: piecesJointes(fichiers) } : e
 }
 
 /**
