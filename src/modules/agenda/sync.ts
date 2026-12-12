@@ -11,7 +11,7 @@ import { erreurGoogle, jetonGoogle, lireCompteService } from '../../lib/google.t
 import { categorie, planification, statutChantier, typeChantier, validationIntervention } from '../../lib/labels.ts'
 import { logger } from '../../lib/logger.ts'
 import { prisma } from '../../lib/prisma.ts'
-import { empreinte, evenementChantier, evenementDevis, evenementIntervention, type EvenementGoogle, type SourceAgenda } from './evenements.ts'
+import { avecPiecesJointes, empreinte, evenementChantier, evenementDevis, evenementIntervention, type EvenementGoogle, type SourceAgenda } from './evenements.ts'
 
 const API = 'https://www.googleapis.com/calendar/v3'
 const SCOPE = 'https://www.googleapis.com/auth/calendar.events'
@@ -74,13 +74,18 @@ async function appel(cfg: ConfigAgenda, method: string, chemin: string, corps?: 
 
 const evenements = (agendaId: string) => `/calendars/${encodeURIComponent(agendaId)}/events`
 
+/** Pièces jointes (fichiers du Drive) : Google les ignore sans ce paramètre */
+const PJ = '?supportsAttachments=true'
+
 /** Crée ou remplace l'événement (même identifiant : un événement supprimé chez Google est restauré) */
 async function ecrire(cfg: ConfigAgenda, agendaId: string, e: EvenementGoogle) {
-  let r = await appel(cfg, 'PUT', `${evenements(agendaId)}/${e.id}`, e)
+  // Sans pièce jointe, on l'écrit vide : un fichier retiré dans l'application disparaît aussi de l'agenda
+  const corps = { ...e, attachments: e.attachments ?? [] }
+  let r = await appel(cfg, 'PUT', `${evenements(agendaId)}/${e.id}${PJ}`, corps)
   if (r.status === 404) {
-    r = await appel(cfg, 'POST', evenements(agendaId), e)
+    r = await appel(cfg, 'POST', `${evenements(agendaId)}${PJ}`, corps)
     // Identifiant déjà connu de Google (événement supprimé puis recréé) : on le remplace
-    if (r.status === 409) r = await appel(cfg, 'PUT', `${evenements(agendaId)}/${e.id}`, e)
+    if (r.status === 409) r = await appel(cfg, 'PUT', `${evenements(agendaId)}/${e.id}${PJ}`, corps)
   }
   if (!r.ok) throw await erreurGoogle(r)
 }
@@ -107,13 +112,19 @@ async function attendus(cfg: ConfigAgenda): Promise<Attendu[]> {
   const depuis = new Date(jour.getTime() - HORIZON_JOURS * 86_400_000)
   const interventions = await prisma.intervention.findMany({
     where: { datePassage: { gte: depuis }, planification: { not: Planification.ANNULE }, statutADCI: { not: StatutADCI.ANNULE } },
-    include: { client: { select: { nom: true } }, technicien: { select: { nom: true, pseudo: true } }, equipe: { select: { nom: true, pseudo: true } } },
+    include: {
+      client: { select: { nom: true } },
+      technicien: { select: { nom: true, pseudo: true } },
+      equipe: { select: { nom: true, pseudo: true } },
+      fichiersDrive: { orderBy: { createdAt: 'asc' }, select: { fichierId: true, nom: true, typeMime: true, url: true, icone: true } },
+    },
   })
   const liste: Attendu[] = interventions.map((i) => ({
     source: 'intervention',
     sourceId: i.id,
     agendaId: cfg.agendaInterventions,
-    evenement: evenementIntervention(
+    evenement: avecPiecesJointes(
+      evenementIntervention(
       {
         ...i,
         datePassage: i.datePassage!,
@@ -126,6 +137,8 @@ async function attendus(cfg: ConfigAgenda): Promise<Attendu[]> {
       },
       cfg.appUrl,
     ),
+      i.fichiersDrive,
+    ),
   }))
 
   // Visites de devis planifiées (date de passage), hors annulées
@@ -135,6 +148,7 @@ async function attendus(cfg: ConfigAgenda): Promise<Attendu[]> {
       client: { select: { nom: true } },
       conducteur: { select: { prenom: true, nom: true } },
       chargeAffaires: { select: { prenom: true, nom: true } },
+      fichiersDrive: { orderBy: { createdAt: 'asc' }, select: { fichierId: true, nom: true, typeMime: true, url: true, icone: true } },
     },
   })
   const nom = (u: { prenom: string; nom: string } | null) => (u ? `${u.prenom} ${u.nom}`.trim() : null)
@@ -143,7 +157,8 @@ async function attendus(cfg: ConfigAgenda): Promise<Attendu[]> {
       source: 'devis',
       sourceId: d.id,
       agendaId: cfg.agendaDevis || cfg.agendaInterventions,
-      evenement: evenementDevis(
+      evenement: avecPiecesJointes(
+        evenementDevis(
         {
           ...d,
           datePassage: d.datePassage!,
@@ -155,6 +170,8 @@ async function attendus(cfg: ConfigAgenda): Promise<Attendu[]> {
         },
         cfg.appUrl,
       ),
+        d.fichiersDrive,
+      ),
     })
   if (!cfg.agendaChantiers) return liste
 
@@ -165,14 +182,20 @@ async function attendus(cfg: ConfigAgenda): Promise<Attendu[]> {
       statut: { not: StatutChantier.ANNULE },
       OR: [{ dateFin: { gte: depuis } }, { dateFin: null, dateDebut: { gte: depuis } }],
     },
-    include: { client: { select: { nom: true } }, technicien: { select: { nom: true, pseudo: true } }, equipe: { select: { nom: true, pseudo: true } } },
+    include: {
+      client: { select: { nom: true } },
+      technicien: { select: { nom: true, pseudo: true } },
+      equipe: { select: { nom: true, pseudo: true } },
+      fichiersDrive: { orderBy: { createdAt: 'asc' }, select: { fichierId: true, nom: true, typeMime: true, url: true, icone: true } },
+    },
   })
   for (const c of chantiers)
     liste.push({
       source: 'chantier',
       sourceId: c.id,
       agendaId: cfg.agendaChantiers,
-      evenement: evenementChantier(
+      evenement: avecPiecesJointes(
+        evenementChantier(
         {
           ...c,
           dateDebut: c.dateDebut!,
@@ -186,6 +209,8 @@ async function attendus(cfg: ConfigAgenda): Promise<Attendu[]> {
           equipe: nomsEquipe(c.equipe),
         },
         cfg.appUrl,
+      ),
+        c.fichiersDrive,
       ),
     })
   return liste
