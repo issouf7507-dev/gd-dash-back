@@ -1,4 +1,5 @@
 // Contrats d'entretien : saisis ou importés de l'ancien logiciel, rattachés à un chantier quand il existe.
+import { interventionsDuContrat } from './interventions.ts'
 import { dansPerimetre } from '../../lib/perimetre.ts'
 import express, { Router } from 'express'
 import { z } from 'zod'
@@ -160,7 +161,9 @@ contratsRouter.post('/', canWrite, validate({ body: schema }), async (_req, res)
     })
     .catch(mapError)
   await rattacherInterventions([c])
-  ok(res, await dto(c.id), { status: 201 })
+  // Une intervention par passage prévu
+  const interventions = await interventionsDuContrat(c.id)
+  ok(res, { ...(await dto(c.id)), interventions }, { status: 201 })
 })
 
 contratsRouter.patch('/:id', canWrite, validate({ params: idParams, body: modificationSchema }), async (_req, res) => {
@@ -175,7 +178,9 @@ contratsRouter.patch('/:id', canWrite, validate({ params: idParams, body: modifi
       if (v.passages) await ecrirePassages(db, id, v.passages)
     })
     .catch(mapError)
-  ok(res, await dto(id))
+  // Passages ajoutés ou redatés : leurs interventions
+  const interventions = await interventionsDuContrat(id)
+  ok(res, { ...(await dto(id)), interventions })
 })
 
 const idsSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) })
