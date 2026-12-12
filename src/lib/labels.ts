@@ -4,6 +4,7 @@ import {
   type Categorie as CategorieLabel,
   type Planification as PlanificationLabel,
   type OrigineDevis as OrigineDevisLabel,
+  type TypeDevis as TypeDevisLabel,
   type StatutADCI as StatutADCILabel,
   type StatutConducteur as StatutConducteurLabel,
   type TypeClient as TypeClientLabel,
@@ -26,6 +27,7 @@ import {
   RelanceDevis,
   ResultatDevis,
   OrigineDevis,
+  TypeDevis,
   Role,
   StatutClient,
   FonctionContact,
@@ -114,6 +116,12 @@ export const origineDevis = mapping<OrigineDevis, OrigineDevisLabel>({
   TELEPHONE: 'Téléphone',
   VISITE_COMMERCIALE: 'Visite commerciale',
   SUITE_INTERVENTION: 'Suite à intervention',
+})
+export const typeDevis = mapping<TypeDevis, TypeDevisLabel>({
+  RENOVATION: 'Rénovation',
+  REPARATION: 'Réparation',
+  DEPANNAGE: 'Dépannage',
+  CONTRAT: 'Contrat',
 })
 export const resultatDevis = mapping<ResultatDevis, 'En attente' | 'Accepté' | 'Refusé' | 'Sans suite'>({
   EN_ATTENTE: 'En attente',

@@ -119,6 +119,13 @@ describe('acompte d’un devis accepté', () => {
     await adci.post('/api/devis').send({ ...base, numero: 'DGD26-0131', resultat: 'Accepté' }).expect(409)
     await direction.post('/api/devis').send({ ...base, numero: 'DGD26-0132' }).expect(409)
     await direction.post('/api/devis').send({ ...base, numero: 'DGD26-0133', resultat: 'Accepté' }).expect(201)
+
+    // Type de devis : enregistré, relu, modifiable, valeur inconnue refusée ; sans type (ancien devis) : null
+    const t = (await adci.post('/api/devis').send({ ...base, statutADCI: 'Non traité', numero: 'DGD26-0134', typeDevis: 'Contrat' }).expect(201)).body.data
+    expect(t.typeDevis).toBe('Contrat')
+    expect((await adci.patch(`/api/devis/${t.id}`).send({ typeDevis: 'Rénovation' }).expect(200)).body.data.typeDevis).toBe('Rénovation')
+    await adci.patch(`/api/devis/${t.id}`).send({ typeDevis: 'Chantier' }).expect(400)
+    expect((await adci.post('/api/devis').send({ ...base, statutADCI: 'Non traité', numero: 'DGD26-0135' }).expect(201)).body.data.typeDevis).toBeNull()
   })
 })
 
