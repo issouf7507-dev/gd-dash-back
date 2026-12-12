@@ -711,7 +711,7 @@ describe('relève et traitement', () => {
 
   it('reporte sur le devis l’accord ou le refus du client lu dans son mail, sans remplacer une saisie à la main', async () => {
     const devis = await prisma.devis.create({
-      data: { numero: 'DGD26-0850', categorie: 'COUVERTURE', clientId: 'c-foncia', adresse: '58 rue du Faubourg Saint-Denis 75010 Paris', descriptif: '', commentaires: '' },
+      data: { numero: 'DGD26-0850', statutADCI: 'ENVOYE', categorie: 'COUVERTURE', clientId: 'c-foncia', adresse: '58 rue du Faubourg Saint-Denis 75010 Paris', descriptif: '', commentaires: '' },
     })
     const mail = (objet: string, corps: string, recuLe: string) =>
       prisma.demandeMail.create({
@@ -720,7 +720,8 @@ describe('relève et traitement', () => {
     const accord = await mail('accord 58 rue du Faubourg St Denis', 'Nous avons l’accord sur votre devis n° DGD26-0850.', '2026-10-20')
     expect(await appliquerResultatDevis(accord.id)).toBe('DGD26-0850')
     let d = (await adci.get(`/api/devis/${devis.id}`).expect(200)).body.data
-    expect(d).toMatchObject({ resultat: 'Accepté', resultatLe: '2026-10-20', resultatMailId: accord.id })
+    // Devis envoyé et accepté : il attend son acompte
+    expect(d).toMatchObject({ resultat: 'Accepté', resultatLe: '2026-10-20', resultatMailId: accord.id, statutADCI: 'En attente d’acompte' })
     // Le formulaire renvoie la même réponse : le lien au mail est gardé
     d = (await adci.patch(`/api/devis/${devis.id}`).send({ resultat: 'Accepté', commentaires: 'RAS' }).expect(200)).body.data
     expect(d).toMatchObject({ resultat: 'Accepté', resultatMailId: accord.id })
@@ -728,7 +729,7 @@ describe('relève et traitement', () => {
     const refus = await mail('Re: DGD26-0850', 'Finalement, nous ne donnerons pas suite à ce devis.', '2026-10-25')
     await appliquerResultatDevis(refus.id)
     d = (await adci.get(`/api/devis/${devis.id}`).expect(200)).body.data
-    expect(d).toMatchObject({ resultat: 'Refusé', resultatLe: '2026-10-25', motifRefus: 'Finalement, nous ne donnerons pas suite à ce devis.' })
+    expect(d).toMatchObject({ resultat: 'Refusé', statutADCI: 'Envoyé', resultatLe: '2026-10-25', motifRefus: 'Finalement, nous ne donnerons pas suite à ce devis.' })
     // Saisie à la main : prioritaire sur les mails
     d = (await adci.patch(`/api/devis/${devis.id}`).send({ resultat: 'Accepté', resultatLe: '2026-11-02' }).expect(200)).body.data
     expect(d).toMatchObject({ resultat: 'Accepté', resultatLe: '2026-11-02', motifRefus: null, resultatMailId: null })

@@ -26,6 +26,7 @@ import { reglagesRouter } from './modules/reglages/routes.ts'
 import { tachesRouter } from './modules/taches/routes.ts'
 import { immeublesApresEcriture } from './modules/immeubles/auto.ts'
 import { immeublesRouter } from './modules/immeubles/routes.ts'
+import { absencesRouter } from './modules/absences/routes.ts'
 
 /** Toutes les routes de l'API, montées sous /api */
 export const apiRouter = Router()
@@ -49,6 +50,7 @@ apiRouter.use('/imports-devis', importsDevisRouter)
 apiRouter.use('/demandes-devis', demandesDevisRouter)
 apiRouter.use('/equipes', equipesRouter)
 apiRouter.use('/intervenants', intervenantsRouter)
+apiRouter.use('/absences', absencesRouter)
 apiRouter.use('/interventions', interventionsRouter)
 apiRouter.use('/chantiers', chantiersRouter)
 apiRouter.use('/observations', observationsRouter)

@@ -196,6 +196,9 @@ const ORDRE: Record<StatutADCI, number> = {
   EN_ATTENTE_VALIDATION: 1,
   VALIDE: 2,
   ENVOYE: 3,
+  // Acompte suivi dans l'application : un réimport « Accepté » (Envoyé) ne le fait pas reculer
+  EN_ATTENTE_ACOMPTE: 3,
+  ACOMPTE_RECU: 3,
   TRANSFERE: 3,
   ANNULE: 4,
   FACTURE: 4,
