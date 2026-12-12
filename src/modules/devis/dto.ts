@@ -1,5 +1,5 @@
 import type { Devis, Prisma, SuiviDevis } from '../../generated/prisma/client.ts'
-import { categorie, origineDevis, planification, relanceDevis, resultatDevis, statutADCI, statutConducteur, typeSuiviDevis } from '../../lib/labels.ts'
+import { categorie, origineDevis, typeDevis, planification, relanceDevis, resultatDevis, statutADCI, statutConducteur, typeSuiviDevis } from '../../lib/labels.ts'
 import { siteDto } from '../../lib/site.ts'
 
 const isoDate = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null)
@@ -39,6 +39,7 @@ export function toDevisDto(d: Devis & { suivi?: Suivi[] }) {
     conducteurId: d.conducteurId,
     chargeAffairesId: d.chargeAffairesId,
     origine: d.origine ? origineDevis.label(d.origine) : null,
+    typeDevis: d.typeDevis ? typeDevis.label(d.typeDevis) : null,
     interventionOrigineId: d.interventionOrigineId,
     datePassage: isoDate(d.datePassage),
     heureDebut: d.heureDebut,

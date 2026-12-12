@@ -222,6 +222,7 @@ export const defautsDevis: DevisInput = {
   conducteurId: null,
   chargeAffairesId: null,
   origine: null,
+  typeDevis: null,
   interventionOrigineId: null,
   datePassage: null,
   heureDebut: null,

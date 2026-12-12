@@ -206,6 +206,14 @@ enum ThemeSuivi {
 }
 
 /// D'où vient la demande de devis
+/// Type de devis : les trois premiers mènent à des travaux (chantier), Contrat à un contrat d'entretien
+enum TypeDevis {
+  RENOVATION @map("Rénovation")
+  REPARATION @map("Réparation")
+  DEPANNAGE  @map("Dépannage")
+  CONTRAT    @map("Contrat")
+}
+
 enum OrigineDevis {
   MAIL_CLIENT        @map("Mail client")
   TELEPHONE          @map("Téléphone")
@@ -561,6 +569,8 @@ model Devis {
   chargeAffaires        Utilisateur?      @relation("DevisChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
   /// Origine de la demande (null : devis antérieur à ce champ)
   origine               OrigineDevis?
+  /// Type de devis : Rénovation, Réparation, Dépannage (travaux, chantier) ou Contrat (contrat d'entretien). Null : devis antérieur à ce champ
+  typeDevis             TypeDevis?
   /// Intervention d'où vient la demande (origine « Suite à intervention ») : son chef d'équipe est repris sur la fiche
   interventionOrigineId String?
   interventionOrigine   Intervention?     @relation("DevisIssusIntervention", fields: [interventionOrigineId], references: [id], onDelete: SetNull)
@@ -664,6 +674,8 @@ model Intervention {
   contrat           Contrat?               @relation(fields: [contratId], references: [id], onDelete: SetNull)
   /// Code contrat lu à l'import (CT-260007…) : l'intervention est rattachée au contrat créé avec ce numéro
   contratCode       String?                @db.VarChar(50)
+  /// Passage prévu du contrat (1, 2, 3…) dont l'intervention a été créée à l'enregistrement du contrat
+  passageContrat    Int?
   commentaires      String                 @db.Text
   demandes          DemandeMail[]
   factures          Facture[]
@@ -694,6 +706,7 @@ model Intervention {
   @@index([devisId])
   @@index([contratId])
   @@index([contratCode])
+  @@unique([contratId, passageContrat])
   @@index([validation])
   @@index([immeubleId])
   @@index([issue])
