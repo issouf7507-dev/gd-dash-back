@@ -99,6 +99,8 @@ export const statutADCI = mapping<StatutADCI, StatutADCILabel>({
   EN_ATTENTE_VALIDATION: 'En attente validation',
   VALIDE: 'Validé',
   ENVOYE: 'Envoyé',
+  EN_ATTENTE_ACOMPTE: 'En attente d’acompte',
+  ACOMPTE_RECU: 'Acompte reçu',
   TRANSFERE: 'Transféré',
   A_VENIR: 'À venir',
   ANNULE: 'Annulé',
@@ -248,3 +250,16 @@ export const issueIntervention = mapping<IssueInterventionCle, IssueIntervention
   SANS_SUITE: 'Sans suite',
   SOUS_CONTRAT: 'Sous contrat',
 })
+
+import type { MotifAbsence as MotifAbsenceLabel, PeriodeAbsence as PeriodeAbsenceLabel } from '@gd/shared/absences'
+import type { MotifAbsence as MotifAbsenceCle, PeriodeAbsence as PeriodeAbsenceCle } from '../generated/prisma/client.ts'
+
+export const motifAbsence = mapping<MotifAbsenceCle, MotifAbsenceLabel>({
+  CONGES_PAYES: 'Congés payés',
+  MALADIE: 'Maladie',
+  FORMATION: 'Formation',
+  ECOLE: 'École (alternance)',
+  FIN_MISSION: 'Fin de mission (intérim)',
+  AUTRE: 'Autre',
+})
+export const periodeAbsence = mapping<PeriodeAbsenceCle, PeriodeAbsenceLabel>({ JOURNEE: 'Journée', MATIN: 'Matin', APRES_MIDI: 'Après-midi' })

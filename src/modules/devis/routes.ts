@@ -17,7 +17,7 @@ import { AVEC_SUIVI, toDevisDto } from './dto.ts'
 import { devisSchema, toDate, toDevisCreate, toDevisData, verifierPlage, type DevisInput } from './schema.ts'
 import { prevenirAffectesDevis, prevenirSuiviDevis } from './affectation.ts'
 import { avance, lireDevis } from './import.ts'
-import { alignerPlanification, doitEtreSansObjet } from './planification.ts'
+import { alignerPlanification, doitEtreSansObjet, STATUTS_ACOMPTE, statutApresReponse } from './planification.ts'
 import { CLIENT_A_COMPLETER, cle as cleImport } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { parPaquets, nouveauxSeulement } from '../../lib/import-referentiel.ts'
@@ -50,6 +50,8 @@ const charger = async (id: string) => {
  * un devis n'est envoyé au client qu'une fois validé, sauf par elles) et chaque étape est notée dans l'historique.
  * Renvoie les champs à mettre à jour avec le statut.
  */
+const ACOMPTE_SANS_ACCORD = 'L’étape d’acompte suppose un devis accepté par le client : renseignez d’abord sa réponse « Accepté »'
+
 async function transition(
   actuel: { statutADCI: StatutADCI; envoyeLe: Date | null },
   nouveau: StatutADCI,
@@ -77,6 +79,9 @@ async function transition(
     return { statutADCI: nouveau, envoyeLe: envoyeLe ?? actuel.envoyeLe ?? aujourdhui(), ...noter(TypeSuiviDevis.ENVOYE) }
   }
   if (nouveau === StatutADCI.EN_ATTENTE_VALIDATION) return { statutADCI: nouveau, ...noter(TypeSuiviDevis.DEMANDE_VALIDATION) }
+  // Étapes de l'acompte : après l'envoi au client (sauf Direction et Admin, pour une reprise d'historique)
+  if (STATUTS_ACOMPTE.includes(nouveau) && !([StatutADCI.ENVOYE, StatutADCI.TRANSFERE, ...STATUTS_ACOMPTE] as StatutADCI[]).includes(actuel.statutADCI) && !estValidateur(user.role))
+    throw new ConflictError('Le devis doit avoir été envoyé au client avant l’étape d’acompte')
   return { statutADCI: nouveau }
 }
 
@@ -244,11 +249,12 @@ devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, re
   // Un devis créé directement « Validé » ou « Envoyé » suit les mêmes règles qu'un changement de statut
   const statut = statutADCI.key(input.statutADCI)
   if (statut === StatutADCI.VALIDE && !estValidateur(res.locals.user!.role)) throw new ForbiddenError('Seules la Direction et l’Admin peuvent valider un devis')
-  if (statut === StatutADCI.ENVOYE && !estValidateur(res.locals.user!.role))
+  if ((statut === StatutADCI.ENVOYE || STATUTS_ACOMPTE.includes(statut)) && !estValidateur(res.locals.user!.role))
     throw new ConflictError('Le devis doit être validé par la Direction avant d’être envoyé au client')
+  if (STATUTS_ACOMPTE.includes(statut) && input.resultat !== 'Accepté') throw new ConflictError(ACOMPTE_SANS_ACCORD)
   // Devis demandé depuis une intervention : origine « Suite à intervention » si elle n'est pas donnée
   const data = toDevisCreate(input.interventionOrigineId && !input.origine ? { ...input, origine: 'Suite à intervention' } : input)
-  if (statut === StatutADCI.ENVOYE) data.envoyeLe = toDate(input.envoyeLe) ?? aujourdhui()
+  if (statut === StatutADCI.ENVOYE || STATUTS_ACOMPTE.includes(statut)) data.envoyeLe = toDate(input.envoyeLe) ?? aujourdhui()
   const etat = {
     planification: data.planification ?? Planification.A_PLANIFIER,
     datePassage: (data.datePassage as Date | null | undefined) ?? null,
@@ -271,6 +277,7 @@ devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSa
   const body = { ...(res.locals.body as Partial<DevisInput>) }
   verifierPlage({ heureDebut: body.heureDebut === undefined ? actuel.heureDebut : body.heureDebut, heureFin: body.heureFin === undefined ? actuel.heureFin : body.heureFin })
   const statut = body.statutADCI === undefined ? {} : await transition(actuel, statutADCI.key(body.statutADCI), res.locals.user!, { envoyeLe: toDate(body.envoyeLe) ?? undefined })
+  const statutChoisi = body.statutADCI === undefined ? null : statutADCI.key(body.statutADCI)
   delete body.statutADCI
   // Le nom du valideur est fixé par la validation dans l'application
   if ('validePar' in statut) delete body.validePar
@@ -281,6 +288,11 @@ devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSa
     if (body.resultatLe === null) delete body.resultatLe
     delete body.motifRefus
   }
+  // Acompte : seulement sur un devis accepté ; la réponse du client fait suivre le statut s'il n'a pas été choisi
+  const resultatFinal = body.resultat === undefined ? actuel.resultat : resultatDevis.key(body.resultat)
+  if (statutChoisi && STATUTS_ACOMPTE.includes(statutChoisi) && resultatFinal !== ResultatDevis.ACCEPTE) throw new ConflictError(ACOMPTE_SANS_ACCORD)
+  const suivant = !statutChoisi && body.resultat !== undefined ? statutApresReponse(actuel.statutADCI, resultatFinal) : null
+  if (suivant) Object.assign(statut, { statutADCI: suivant })
   let d = await prisma.devis.update({ where: { id }, data: { ...toDevisData(body), ...statut }, include: AVEC_SUIVI }).catch(mapError)
   if (doitEtreSansObjet(d)) d = await prisma.devis.update({ where: { id }, data: { planification: Planification.SANS_OBJET }, include: AVEC_SUIVI })
   await prevenirAffectesDevis(d, res.locals.user!, actuel)
@@ -311,7 +323,8 @@ devisRouter.post('/:id/etape', canWrite, validate({ params: idParams, body: etap
   const { action, commentaire = null, date } = res.locals.body as z.infer<typeof etapeSchema>
   const user = res.locals.user!
   const d = await charger(id)
-  const dejaEnvoye = d.statutADCI === StatutADCI.ENVOYE || d.statutADCI === StatutADCI.ANNULE
+  const envoye = d.statutADCI === StatutADCI.ENVOYE || STATUTS_ACOMPTE.includes(d.statutADCI)
+  const dejaEnvoye = envoye || d.statutADCI === StatutADCI.ANNULE
   let data: Prisma.DevisUpdateInput
   if (action === 'refuser') {
     if (!estValidateur(user.role)) throw new ForbiddenError('Seules la Direction et l’Admin peuvent refuser un devis')
@@ -325,7 +338,7 @@ devisRouter.post('/:id/etape', canWrite, validate({ params: idParams, body: etap
     if (action === 'demander' && (dejaEnvoye || d.statutADCI === StatutADCI.VALIDE)) throw new ConflictError('Ce devis est déjà validé ou envoyé')
     if (action === 'demander' && d.statutADCI === StatutADCI.EN_ATTENTE_VALIDATION) throw new ConflictError('La validation est déjà demandée')
     if (action === 'valider' && dejaEnvoye) throw new ConflictError('Ce devis est déjà envoyé')
-    if (action === 'envoyer' && d.statutADCI === StatutADCI.ENVOYE) throw new ConflictError('Ce devis est déjà envoyé')
+    if (action === 'envoyer' && envoye) throw new ConflictError('Ce devis est déjà envoyé')
     data = await transition(d, ETAPES[action], user, { commentaire, envoyeLe: date ? new Date(`${date}T00:00:00Z`) : undefined })
   }
   let maj = await prisma.devis.update({ where: { id }, data, include: AVEC_SUIVI })

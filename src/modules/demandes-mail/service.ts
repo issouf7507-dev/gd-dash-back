@@ -10,7 +10,7 @@ import { ConflictError } from '../../lib/app-error.ts'
 import { logger } from '../../lib/logger.ts'
 import { isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
-import { alignerPlanification } from '../devis/planification.ts'
+import { alignerPlanification, statutApresReponse } from '../devis/planification.ts'
 import { toDevisCreate, type DevisInput } from '../devis/schema.ts'
 import { boiteDemande } from '../../lib/labels.ts'
 import { toChantierData, type ChantierInput } from '../chantiers/routes.ts'
@@ -655,15 +655,19 @@ export async function appliquerResultatDevis(id: string): Promise<string | null>
   if (!devisId) return null
   const devis = await prisma.devis.findUniqueOrThrow({
     where: { id: devisId },
-    select: { numero: true, resultat: true, resultatMailId: true, resultatMail: { select: { recuLe: true } } },
+    select: { numero: true, statutADCI: true, resultat: true, resultatMailId: true, resultatMail: { select: { recuLe: true } } },
   })
   if (devis.resultatMailId === m.id) return null
   const saisieALaMain = devis.resultat !== ResultatDevis.EN_ATTENTE && !devis.resultatMailId
   if (saisieALaMain || (devis.resultatMail && devis.resultatMail.recuLe > m.recuLe)) return null
+  const resultat = lu.resultat === 'Accepté' ? ResultatDevis.ACCEPTE : ResultatDevis.REFUSE
+  // Accord du client sur un devis envoyé : en attente d'acompte
+  const statutADCI = statutApresReponse(devis.statutADCI, resultat)
   await prisma.devis.update({
     where: { id: devisId },
     data: {
-      resultat: lu.resultat === 'Accepté' ? ResultatDevis.ACCEPTE : ResultatDevis.REFUSE,
+      ...(statutADCI && { statutADCI }),
+      resultat,
       resultatLe: new Date(`${m.recuLe.toISOString().slice(0, 10)}T00:00:00Z`),
       motifRefus: lu.motif,
       resultatMailId: m.id,

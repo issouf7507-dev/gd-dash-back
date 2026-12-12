@@ -1,5 +1,6 @@
 import { CATEGORIES, TYPES_INTERVENANT, type Categorie } from '@gd/shared/types'
 import { alertes, coutHoraire, MODES_TARIF, NATURES_HEURE, THEMES_SUIVI, venteHoraire, type ContratTechnicien, type ModeTarif } from '@gd/shared/techniciens'
+import { profilEmploi } from '@gd/shared/absences'
 import { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
@@ -51,6 +52,8 @@ export const toIntervenantDto = (t: AvecHabilitations, gestionnaire = false, cou
   pseudo: t.pseudo,
   email: t.email,
   poste: t.poste,
+  /** Intérim ou alternant (lu sur le poste ou le contrat) : visible de tous, sans le détail du contrat */
+  profil: profilEmploi({ poste: t.poste, contrat: { contrat: t.contrat } }),
   societe: t.societe,
   dateEntree: isoDate(t.dateEntree),
   vehiculeType: t.vehiculeType,

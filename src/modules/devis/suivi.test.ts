@@ -89,6 +89,39 @@ describe('circuit de validation des devis', () => {
   })
 })
 
+describe('acompte d’un devis accepté', () => {
+  it('accord → en attente d’acompte, puis acompte reçu ; refusé sans accord ; retour à Envoyé si la réponse change', async () => {
+    const id = await nouveauDevis('DGD26-0130')
+    const patch = (agent: typeof adci, body: object) => agent.patch(`/api/devis/${id}`).send(body)
+    // Pas d'étape d'acompte avant l'envoi, ni sans accord du client
+    await patch(adci, { statutADCI: 'En attente d’acompte' }).expect(409)
+    await patch(direction, { statutADCI: 'Envoyé' }).expect(200)
+    await patch(adci, { statutADCI: 'Acompte reçu' }).expect(409)
+
+    // Le client accepte : le devis attend son acompte
+    expect((await patch(adci, { resultat: 'Accepté' }).expect(200)).body.data.statutADCI).toBe('En attente d’acompte')
+    expect((await patch(adci, { statutADCI: 'Acompte reçu' }).expect(200)).body.data.statutADCI).toBe('Acompte reçu')
+    // Un réimport ADCI « Accepté » (Envoyé) ne le fait pas reculer : vérifié par l'ordre des étapes
+    const { avance } = await import('./import.ts')
+    expect(avance('ACOMPTE_RECU', 'ENVOYE')).toBe(false)
+    expect(avance('EN_ATTENTE_ACOMPTE', 'FACTURE')).toBe(true)
+
+    // Déjà envoyé : ni nouvelle demande de validation ni nouvel envoi
+    await adci.post(`/api/devis/${id}/etape`).send({ action: 'demander' }).expect(409)
+    await direction.post(`/api/devis/${id}/etape`).send({ action: 'envoyer' }).expect(409)
+    // Réponse corrigée en « Refusé » : l'étape d'acompte est retirée
+    expect((await patch(adci, { resultat: 'Refusé' }).expect(200)).body.data.statutADCI).toBe('Envoyé')
+    // Statut choisi explicitement avec la réponse : respecté
+    expect((await patch(adci, { resultat: 'Accepté', statutADCI: 'Acompte reçu' }).expect(200)).body.data.statutADCI).toBe('Acompte reçu')
+
+    // Création directe à l'étape d'acompte : Direction et devis accepté seulement
+    const base = { clientId, adresse: 'Paris', descriptif: 'x', categorie: 'Couverture', statutADCI: 'Acompte reçu' }
+    await adci.post('/api/devis').send({ ...base, numero: 'DGD26-0131', resultat: 'Accepté' }).expect(409)
+    await direction.post('/api/devis').send({ ...base, numero: 'DGD26-0132' }).expect(409)
+    await direction.post('/api/devis').send({ ...base, numero: 'DGD26-0133', resultat: 'Accepté' }).expect(201)
+  })
+})
+
 describe('relances des devis envoyés', () => {
   it('note la relance dans l’historique, refuse un devis pas encore envoyé', async () => {
     const id = await nouveauDevis('DGD26-0103')

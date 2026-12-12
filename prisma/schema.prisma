@@ -45,6 +45,9 @@ enum StatutADCI {
   EN_ATTENTE_VALIDATION @map("En attente validation")
   VALIDE                @map("Validé")
   ENVOYE                @map("Envoyé")
+  /// Devis accepté, acompte demandé au client et pas encore encaissé
+  EN_ATTENTE_ACOMPTE    @map("En attente d’acompte")
+  ACOMPTE_RECU          @map("Acompte reçu")
   TRANSFERE             @map("Transféré")
   A_VENIR               @map("À venir")
   ANNULE                @map("Annulé")
@@ -305,6 +308,7 @@ model Utilisateur {
   tachesSuppleant         Tache[]                     @relation("TachesSuppleant")
   evenementsTache         EvenementTache[]            @relation("EvenementsTache")
   interventionsCloturees  Intervention[]              @relation("InterventionsCloturees")
+  absencesSaisies         AbsenceTechnicien[]         @relation("AbsencesSaisies")
   demandesAffectees       DemandeMail[]               @relation("DemandeAffecteeA")
   mailsEnvoyes            MailEnvoye[]
   tickets                 Ticket[]
@@ -524,6 +528,7 @@ model Intervenant {
   documents           DocumentTechnicien[]
   commentairesSuivi   CommentaireTechnicien[]
   heures              HeureTechnicien[]
+  absences            AbsenceTechnicien[]
 
   @@map("intervenants")
 }
@@ -1343,6 +1348,42 @@ model ExerciceGestion {
 // ─────────────────────────────────────────────────────────────
 // Fiche technicien : habilitations, documents, suivi, feuilles d'heures
 // ─────────────────────────────────────────────────────────────
+
+enum MotifAbsence {
+  CONGES_PAYES @map("Congés payés")
+  MALADIE      @map("Maladie")
+  FORMATION    @map("Formation")
+  ECOLE        @map("École (alternance)")
+  FIN_MISSION  @map("Fin de mission (intérim)")
+  AUTRE        @map("Autre")
+}
+
+enum PeriodeAbsence {
+  JOURNEE    @map("Journée")
+  MATIN      @map("Matin")
+  APRES_MIDI @map("Après-midi")
+}
+
+/// Absence ou congé d'un technicien (salarié, intérimaire, alternant), du jour de début au jour de fin inclus, visible au planning
+model AbsenceTechnicien {
+  id            String         @id @default(cuid())
+  intervenantId String
+  intervenant   Intervenant    @relation(fields: [intervenantId], references: [id], onDelete: Cascade)
+  motif         MotifAbsence
+  debut         DateTime       @db.Date
+  fin           DateTime       @db.Date
+  /// Demi-journée possible pour une absence d'un seul jour
+  periode       PeriodeAbsence @default(JOURNEE)
+  commentaire   String?        @db.VarChar(500)
+  creeParId     String?
+  creePar       Utilisateur?   @relation("AbsencesSaisies", fields: [creeParId], references: [id], onDelete: SetNull)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([intervenantId, debut])
+  @@index([debut, fin])
+  @@map("absences_techniciens")
+}
 
 /// Habilitation (électrique, travail en hauteur, CACES…) et sa validité
 model HabilitationTechnicien {

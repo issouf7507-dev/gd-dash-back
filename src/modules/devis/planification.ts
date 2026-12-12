@@ -3,7 +3,7 @@
 import { Planification, Prisma, ResultatDevis, StatutADCI } from '../../generated/prisma/client.ts'
 import { prisma } from '../../lib/prisma.ts'
 
-const TRAITES: StatutADCI[] = [StatutADCI.ENVOYE, StatutADCI.TRANSFERE, StatutADCI.ANNULE, StatutADCI.FACTURE, StatutADCI.TERMINE]
+const TRAITES: StatutADCI[] = [StatutADCI.ENVOYE, StatutADCI.EN_ATTENTE_ACOMPTE, StatutADCI.ACOMPTE_RECU, StatutADCI.TRANSFERE, StatutADCI.ANNULE, StatutADCI.FACTURE, StatutADCI.TERMINE]
 
 type EtatDevis = { planification: Planification; datePassage: Date | null; statutADCI: StatutADCI; resultat: ResultatDevis }
 
@@ -23,4 +23,18 @@ export async function alignerPlanification(ids?: string[]): Promise<number> {
   if (ids && !ids.length) return 0
   const { count } = await prisma.devis.updateMany({ where: { ...OU_SANS_OBJET, ...(ids && { id: { in: ids } }) }, data: { planification: Planification.SANS_OBJET } })
   return count
+}
+
+/** Étapes de l'acompte : n'existent que pour un devis accepté par le client */
+export const STATUTS_ACOMPTE: StatutADCI[] = [StatutADCI.EN_ATTENTE_ACOMPTE, StatutADCI.ACOMPTE_RECU]
+
+/**
+ * Statut qui suit la réponse du client, sur un devis dont le statut n'a pas été choisi dans la même saisie :
+ * accepté alors qu'il était « Envoyé » → « En attente d'acompte » ; réponse retirée ou changée → retour à « Envoyé ».
+ * Renvoie le nouveau statut, ou null s'il ne change pas.
+ */
+export function statutApresReponse(statut: StatutADCI, resultat: ResultatDevis): StatutADCI | null {
+  if (resultat === ResultatDevis.ACCEPTE && statut === StatutADCI.ENVOYE) return StatutADCI.EN_ATTENTE_ACOMPTE
+  if (resultat !== ResultatDevis.ACCEPTE && STATUTS_ACOMPTE.includes(statut)) return StatutADCI.ENVOYE
+  return null
 }
