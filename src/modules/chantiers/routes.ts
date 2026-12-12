@@ -1,4 +1,5 @@
 import { dansPerimetre } from '../../lib/perimetre.ts'
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
 import { CATEGORIES, STATUTS_CHANTIER, TYPES_CHANTIER } from '@gd/shared/types'
 import { POSTES_SAISIS, prevuDepuisBudget, syntheseBudget, type BudgetChantier } from '@gd/shared/budget'
 import express, { Router } from 'express'
@@ -217,10 +218,11 @@ chantiersRouter.get('/', async (_req, res) => {
  * Import de la bibliothèque chantiers de l'ancien logiciel (.xlsx, fichier brut dans le corps).
  * ?simulation=1 : renvoie ce qui serait fait, sans rien écrire.
  */
-chantiersRouter.post('/import', canImport, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+chantiersRouter.post('/import', canImport, express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('chantiers'), async (req, res) => {
   const simulation = req.query.simulation === '1'
   const nouveaux = nouveauxSeulement(req)
-  const { lignes, erreurs } = lireChantiers(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const { lignes, erreurs, colonnes } = lireChantiers(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), new Date(), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
   const [existants, clients] = await Promise.all([
     prisma.chantier.findMany({ select: { id: true, numero: true, designation: true, adresse: true, chargeAffairesId: true, conducteurId: true, dateDebut: true, dateFin: true, montantMarcheHT: true, budget: true } }),
     prisma.client.findMany({ select: { id: true, nom: true } }),

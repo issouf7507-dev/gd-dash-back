@@ -126,6 +126,53 @@ describe('acomptes de démarrage', () => {
     expect((await direction.get(`/api/gestion/acomptes/impact?annee=${ANNEE + 1}`).expect(200)).body.data.integre.slice(0, 2)).toEqual([1000, 1000])
   })
 
+  it('export ADCI sans durée : refusé sans réglage, durée par défaut sinon (début = mois de la facture)', async () => {
+    const fichier = xlsx({
+      Export: [
+        ['', 'Statut', 'Type', 'N°Facture', 'Désignation', 'Date', 'Site', 'Client', 'Service', 'Montant HT', 'Montant TTC', 'Règlement', 'Chantier', 'Activité'],
+        ['', 'Soldée', 'Acompte', 'FGD32-00001', 'Réparation', new Date(Date.UTC(ANNEE + 1, 2, 15)), 'Paris', 'FODEGI', 'COUVERTURE', 900, 990, 990, 'CHT32-0001', 'COUVERTURE REPARATION'],
+        ['', 'Validée', 'Acompte', 'FGD32-00002', 'Rénovation', new Date(Date.UTC(ANNEE + 1, 3, 2)), 'Paris', 'CORRAZE', 'COUVERTURE', 300, 330, 0, 'CHT32-0002', 'COUVERTURE RENOVATION'],
+      ],
+    })
+    const sans = (await envoyer('/api/gestion/acomptes/import?simulation=1&fichier=export.xlsx', fichier).expect(200)).body.data
+    expect(sans).toMatchObject({ mode: 'nouveaux', aCreer: 0, ignores: 2 })
+    const avec = (await envoyer('/api/gestion/acomptes/import?simulation=1&duree=3&fichier=export.xlsx', fichier).expect(200)).body.data
+    expect(avec).toMatchObject({ aCreer: 2, ignores: 0, dureeParDefaut: 2, totaux: { montantHT: 1200 } })
+    expect(avec.apercu[0].echeances.map((e: { mois: string; montant: number }) => [e.mois, e.montant])).toEqual([
+      [`${ANNEE + 1}-03`, 300],
+      [`${ANNEE + 1}-04`, 300],
+      [`${ANNEE + 1}-05`, 300],
+    ])
+    // Durée hors bornes : ignorée
+    expect((await envoyer('/api/gestion/acomptes/import?simulation=1&duree=0&fichier=export.xlsx', fichier).expect(200)).body.data.ignores).toBe(2)
+  })
+
+  it('période saisie après import : échéancier recalculé, CA réparti sur la période une fois validé', async () => {
+    const fichier = xlsx({
+      Export: [
+        ['', 'Statut', 'Type', 'N°Facture', 'Date', 'Montant HT', 'Chantier'],
+        ['', 'Validée', 'Acompte', 'FGD33-00001', new Date(Date.UTC(ANNEE + 2, 0, 10)), 900, 'CHT33-0001'],
+      ],
+    })
+    await envoyer('/api/gestion/acomptes/import?duree=1&fichier=periode.xlsx', fichier).expect(200)
+    const a = await prisma.acompteDemarrage.findUniqueOrThrow({ where: { facture: 'FGD33-00001' } })
+    // Démarrage en mars sur 3 mois
+    const maj = (await direction.put(`/api/gestion/acomptes/${a.id}/periode`).send({ debut: `${ANNEE + 2}-03`, duree: 3 }).expect(200)).body.data
+    expect(maj).toMatchObject({ debut: `${ANNEE + 2}-03`, duree: 3, solde: 0 })
+    expect(maj.echeances.map((e: { mois: string; montant: number }) => [e.mois, e.montant])).toEqual([
+      [`${ANNEE + 2}-03`, 300],
+      [`${ANNEE + 2}-04`, 300],
+      [`${ANNEE + 2}-05`, 300],
+    ])
+    const impact = async () => (await direction.get(`/api/gestion/acomptes/impact?annee=${ANNEE + 2}`).expect(200)).body.data
+    expect((await impact()).integre.slice(0, 6)).toEqual([0, 0, 0, 0, 0, 0])
+    await direction.post(`/api/gestion/acomptes/${a.id}/valider`).send({ decision: 'Intégré au CA' }).expect(200)
+    expect((await impact()).integre.slice(0, 6)).toEqual([0, 0, 300, 300, 300, 0])
+    // Validé : période figée
+    await direction.put(`/api/gestion/acomptes/${a.id}/periode`).send({ debut: `${ANNEE + 2}-04`, duree: 2 }).expect(409)
+    await direction.put(`/api/gestion/acomptes/${a.id}/periode`).send({ debut: '2033-13', duree: 2 }).expect(400)
+  })
+
   it('reprise : statut Repris, quotes-parts historiques sans impact, correction tracée', async () => {
     const fichier = xlsx({
       'Acomptes auto': [

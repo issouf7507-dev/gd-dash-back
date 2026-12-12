@@ -10,7 +10,7 @@
 // - établissement : G.D. PEINTURE RAVALEMENT pour les numéros FGDP…, sinon G.D. COUVERTURE ;
 // - aucun chantier n'est créé : le code chantier (CHT…, SAV…) et les infos utiles sont gardés sur la facture
 //   pour la rattacher au chantier existant, ou le créer plus tard depuis la facture.
-import { ValidationError } from '../../lib/app-error.ts'
+import { detecterColonnes, type ColonnesImport, type Correspondance, type DefColonnes } from '../../lib/correspondance.ts'
 import type { ErreurImport } from '../../lib/import-referentiel.ts'
 import { lireXlsx } from '../../lib/xlsx.ts'
 import { categorie } from '../../lib/labels.ts'
@@ -37,6 +37,34 @@ const ENTETES = {
   activite: ['activite'],
 } as const
 type Colonne = keyof typeof ENTETES
+
+/** Colonnes pour la correspondance : libellés affichés, champs indispensables */
+const DEF_COLONNES: DefColonnes<Colonne> = {
+  synonymes: ENTETES,
+  libelles: {
+    numero: 'N° de facture',
+    statut: 'Statut',
+    date: 'Date',
+    type: 'Type (Facture, Acompte, Avoir)',
+    client: 'Client',
+    site: 'Site (adresse)',
+    designation: 'Désignation',
+    chargeAffaires: "Chargé d'affaires",
+    conducteur: 'Conducteur de travaux',
+    designationChantier: 'Désignation du chantier',
+    service: 'Service (métier)',
+    montantHT: 'Montant HT',
+    reglement: 'Réglé',
+    montantTTC: 'Montant TTC',
+    chantier: 'Chantier',
+    echeance: 'Échéance',
+    reference: 'Référence / objet',
+    activite: 'Activité',
+  },
+  obligatoires: ['numero', 'montantTTC'],
+  requis: (t) => t.numero !== undefined && t.montantTTC !== undefined,
+  introuvable: 'Colonnes « N°Facture » et « Montant TTC » introuvables dans la première feuille du fichier',
+}
 
 /** Ce qui sert à préremplir le chantier à créer depuis la facture */
 export interface InfosImport {
@@ -91,24 +119,9 @@ function nombre(v: string | undefined): number | null {
 const SITUATIONS: Record<string, string> = { facture: 'Facture', acompte: 'Acompte', avoir: 'Avoir' }
 
 /** Lignes du classeur : l'en-tête (avec une colonne N°Facture) est cherché dans les 10 premières lignes. */
-export function lireFacturesVente(fichier: Buffer): { lignes: LigneFacture[]; erreurs: ErreurImport[] } {
+export function lireFacturesVente(fichier: Buffer, correspondance: Correspondance = {}): { lignes: LigneFacture[]; erreurs: ErreurImport[]; colonnes: ColonnesImport } {
   const brut = lireXlsx(fichier)
-  let indexEntete = -1
-  let col: Partial<Record<Colonne, number>> = {}
-  for (const [i, l] of brut.slice(0, 10).entries()) {
-    const trouve: Partial<Record<Colonne, number>> = {}
-    l.cellules.forEach((c, j) => {
-      const k = cle(c)
-      const champ = (Object.keys(ENTETES) as Colonne[]).find((ch) => (ENTETES[ch] as readonly string[]).includes(k))
-      if (champ && trouve[champ] === undefined) trouve[champ] = j
-    })
-    if (trouve.numero !== undefined && trouve.montantTTC !== undefined) {
-      indexEntete = i
-      col = trouve
-      break
-    }
-  }
-  if (indexEntete < 0) throw new ValidationError(undefined, 'Colonnes « N°Facture » et « Montant TTC » introuvables dans la première feuille du fichier')
+  const { indexEntete, col, colonnes } = detecterColonnes(brut, DEF_COLONNES, correspondance)
 
   const lignes: LigneFacture[] = []
   const erreurs: ErreurImport[] = []
@@ -177,5 +190,5 @@ export function lireFacturesVente(fichier: Buffer): { lignes: LigneFacture[]; er
       },
     })
   }
-  return { lignes, erreurs }
+  return { lignes, erreurs, colonnes }
 }

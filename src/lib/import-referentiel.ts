@@ -1,6 +1,6 @@
 // Import d'une bibliothèque Excel (clients, fournisseurs) : colonnes reconnues d'après l'en-tête,
 // valeurs nettoyées, puis rapprochement avec l'existant (par code, sinon par nom) pour créer ou compléter.
-import { ValidationError } from './app-error.ts'
+import { detecterColonnes, type ColonnesImport, type Correspondance, type DefColonnes } from './correspondance.ts'
 import { lireXlsx } from './xlsx.ts'
 
 export interface FicheImport {
@@ -51,6 +51,15 @@ const ENTETES: Record<Champ, string[]> = {
   ville: ['commune', 'ville', 'localite'],
 }
 
+/** Colonnes pour la correspondance */
+const DEF_COLONNES: DefColonnes<Champ> = {
+  synonymes: ENTETES,
+  libelles: { code: 'Code', nom: 'Raison sociale (nom)', famille: 'Famille', email: 'E-mail', telephone: 'Téléphone', adresse: 'Adresse', codePostal: 'Code postal', ville: 'Commune' },
+  obligatoires: ['nom'],
+  requis: (t) => t.nom !== undefined,
+  introuvable: 'Colonne « Raison sociale » (ou « Nom ») introuvable dans la première feuille du fichier',
+}
+
 const LONGUEURS: Record<Champ, number> = { code: 30, nom: 191, famille: 60, email: 191, telephone: 30, adresse: 191, codePostal: 10, ville: 100 }
 
 /** Texte sur une ligne : retours à la ligne en virgules, espaces resserrés, virgules en trop retirées */
@@ -72,24 +81,9 @@ function codePostal(v: string | undefined) {
 }
 
 /** Lignes du classeur : l'en-tête est cherché dans les 10 premières lignes. */
-export function lireBibliotheque(fichier: Buffer): { lignes: LigneImport[]; erreurs: ErreurImport[]; colonnes: Champ[] } {
+export function lireBibliotheque(fichier: Buffer, correspondance: Correspondance = {}): { lignes: LigneImport[]; erreurs: ErreurImport[]; champs: Champ[]; colonnes: ColonnesImport } {
   const brut = lireXlsx(fichier)
-  let indexEntete = -1
-  let colonnes: Partial<Record<Champ, number>> = {}
-  for (const [i, l] of brut.slice(0, 10).entries()) {
-    const trouve: Partial<Record<Champ, number>> = {}
-    l.cellules.forEach((c, j) => {
-      const k = cle(c)
-      const champ = (Object.keys(ENTETES) as Champ[]).find((ch) => ENTETES[ch].includes(k))
-      if (champ && trouve[champ] === undefined) trouve[champ] = j
-    })
-    if (trouve.nom !== undefined) {
-      indexEntete = i
-      colonnes = trouve
-      break
-    }
-  }
-  if (indexEntete < 0) throw new ValidationError(undefined, 'Colonne « Raison sociale » (ou « Nom ») introuvable dans la première feuille du fichier')
+  const { indexEntete, col: colonnes, colonnes: correspondanceLue } = detecterColonnes(brut, DEF_COLONNES, correspondance)
 
   const lignes: LigneImport[] = []
   const erreurs: ErreurImport[] = []
@@ -113,7 +107,7 @@ export function lireBibliotheque(fichier: Buffer): { lignes: LigneImport[]; erre
       ville: propre(cellule('ville'), 'ville'),
     })
   }
-  return { lignes, erreurs, colonnes: Object.keys(colonnes) as Champ[] }
+  return { lignes, erreurs, champs: Object.keys(colonnes) as Champ[], colonnes: correspondanceLue }
 }
 
 export interface PlanImport {

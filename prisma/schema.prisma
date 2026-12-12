@@ -1581,6 +1581,18 @@ enum TypeImportGestion {
   PENNYLANE @map("Pennylane")
 }
 
+/// Correspondance des colonnes d'un type d'import Excel (devis, factures…) corrigée à la main : retenue pour tout le monde
+model CorrespondanceImport {
+  /// devis, chantiers, interventions, factures, contrats, clients, fournisseurs, acomptes
+  type      String   @id @db.VarChar(40)
+  /// Champ → en-tête de colonne du fichier ; null : colonne ignorée
+  colonnes  Json
+  parNom    String?  @db.VarChar(191)
+  updatedAt DateTime @updatedAt
+
+  @@map("correspondances_import")
+}
+
 /// Fichier importé dans la gestion : son empreinte évite de l'intégrer deux fois
 model ImportGestion {
   id         String             @id @default(cuid())

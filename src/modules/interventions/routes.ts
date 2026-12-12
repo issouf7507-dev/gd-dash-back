@@ -1,4 +1,5 @@
 import { dansPerimetre } from '../../lib/perimetre.ts'
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
 import { CATEGORIES, PLANIFICATIONS, STATUTS_ADCI } from '@gd/shared/types'
 import express, { Router } from 'express'
 import path from 'node:path'
@@ -397,10 +398,11 @@ const NUMEROS_INTERVENTION = /\bINT-?\d{2}-?\d+\b/gi
  * complétées (date de passage, contrat, n° de facture) et avancées si l'ancien logiciel les a facturées,
  * clôturées ou annulées ; rien n'est effacé ni dupliqué. Aucun contrat n'est créé ; les clients absents le sont.
  */
-interventionsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+interventionsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('interventions'), async (req, res) => {
   const simulation = req.query.simulation === '1'
   const nouveaux = nouveauxSeulement(req)
-  const { lignes, erreurs } = lireInterventions(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const { lignes, erreurs, colonnes } = lireInterventions(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
   const [existantes, clients, contrats, factures] = await Promise.all([
     prisma.intervention.findMany({ select: { id: true, numero: true, statutADCI: true, planification: true, datePassage: true, contratId: true, contratCode: true, numeroFacture: true } }),
     prisma.client.findMany({ select: { id: true, nom: true, adresse: true, codePostal: true, ville: true } }),

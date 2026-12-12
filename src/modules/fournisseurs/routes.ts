@@ -1,4 +1,5 @@
 // Fournisseurs (sous-traitants, négoces, loueurs…) : liste, saisie, import de la bibliothèque Excel.
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
 import express, { Router } from 'express'
 import { z } from 'zod'
 import { partielSansDefauts } from '../../lib/crud.ts'
@@ -59,9 +60,10 @@ fournisseursRouter.get('/', async (_req, res) => {
 })
 
 /** Import de la bibliothèque fournisseurs (.xlsx brut dans le corps) ; ?simulation=1 n'écrit rien. */
-fournisseursRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+fournisseursRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('fournisseurs'), async (req, res) => {
   const simulation = req.query.simulation === '1'
-  const { lignes, erreurs } = lireBibliotheque(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const { lignes, erreurs, colonnes } = lireBibliotheque(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
   const existants = await prisma.fournisseur.findMany({
     select: { id: true, code: true, nom: true, famille: true, email: true, telephone: true, adresse: true, codePostal: true, ville: true },
   })

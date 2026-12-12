@@ -4,8 +4,8 @@
 // Statut et état de l'ancien logiciel → étape interne (statut ADCI) et réponse du client :
 //   Accepté ou GAGNE → envoyé, accepté · Perdu ou PERDU → envoyé, refusé · état « Annuler » → annulé, sans suite
 //   Expédié → envoyé · Chiffré « OK <nom> » → validé · À valider → en attente de validation · Chiffré, Brouillon → non traité
+import { detecterColonnes, type ColonnesImport, type Correspondance, type DefColonnes } from '../../lib/correspondance.ts'
 import { Categorie, ResultatDevis, StatutADCI } from '../../generated/prisma/client.ts'
-import { ValidationError } from '../../lib/app-error.ts'
 import type { ErreurImport } from '../../lib/import-referentiel.ts'
 import { lireXlsx } from '../../lib/xlsx.ts'
 import { ADRESSE_A_COMPLETER, categorieDepuis, cle, dateExcel } from '../chantiers/import.ts'
@@ -30,6 +30,33 @@ const ENTETES = {
   etablissement: ['etablissement'],
 } as const
 type Colonne = keyof typeof ENTETES
+
+/** Colonnes pour la correspondance : libellés affichés, champs indispensables */
+const DEF_COLONNES: DefColonnes<Colonne> = {
+  synonymes: ENTETES,
+  libelles: {
+    numero: 'N° de devis',
+    date: 'Date',
+    statut: 'Statut',
+    etat: 'État',
+    service: 'Service (métier)',
+    site: 'Site (adresse)',
+    designation: 'Désignation',
+    client: 'Client',
+    chargeAffaires: "Chargé d'affaires",
+    conducteur: 'Conducteur de travaux',
+    designationChantier: 'Désignation du chantier',
+    montant: 'Montant HT',
+    chantier: 'Chantier',
+    dateRemise: 'Date de remise',
+    objet: 'Objet',
+    activite: 'Activité',
+    etablissement: 'Établissement',
+  },
+  obligatoires: ['numero', 'client'],
+  requis: (t) => t.numero !== undefined && t.client !== undefined,
+  introuvable: 'Colonnes « N°Devis » et « Client » introuvables dans la première feuille du fichier',
+}
 
 export interface LigneDevis {
   ligne: number
@@ -108,24 +135,9 @@ export function etapeDepuis(statut: string, etat: string, date: Date | null, rem
 }
 
 /** Lignes du classeur : l'en-tête (avec une colonne N°Devis) est cherché dans les 10 premières lignes. */
-export function lireDevis(fichier: Buffer): { lignes: LigneDevis[]; erreurs: ErreurImport[] } {
+export function lireDevis(fichier: Buffer, correspondance: Correspondance = {}): { lignes: LigneDevis[]; erreurs: ErreurImport[]; colonnes: ColonnesImport } {
   const brut = lireXlsx(fichier)
-  let indexEntete = -1
-  let col: Partial<Record<Colonne, number>> = {}
-  for (const [i, l] of brut.slice(0, 10).entries()) {
-    const trouve: Partial<Record<Colonne, number>> = {}
-    l.cellules.forEach((c, j) => {
-      const k = cle(c)
-      const champ = (Object.keys(ENTETES) as Colonne[]).find((ch) => (ENTETES[ch] as readonly string[]).includes(k))
-      if (champ && trouve[champ] === undefined) trouve[champ] = j
-    })
-    if (trouve.numero !== undefined && trouve.client !== undefined) {
-      indexEntete = i
-      col = trouve
-      break
-    }
-  }
-  if (indexEntete < 0) throw new ValidationError(undefined, 'Colonnes « N°Devis » et « Client » introuvables dans la première feuille du fichier')
+  const { indexEntete, col, colonnes } = detecterColonnes(brut, DEF_COLONNES, correspondance)
 
   const lignes: LigneDevis[] = []
   const erreurs: ErreurImport[] = []
@@ -184,7 +196,7 @@ export function lireDevis(fichier: Buffer): { lignes: LigneDevis[]; erreurs: Err
       etablissement: texte(brute('etablissement'), 60)?.toUpperCase() ?? (/^DGDP/i.test(numero) ? 'G.D. PEINTURE RAVALEMENT' : 'G.D. COUVERTURE'),
     })
   }
-  return { lignes, erreurs }
+  return { lignes, erreurs, colonnes }
 }
 
 /** Ordre des étapes internes : un réimport ne fait jamais reculer un devis déjà avancé dans l'application */
