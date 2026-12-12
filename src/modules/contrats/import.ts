@@ -5,7 +5,7 @@
 // - lignes sans code ou en double ignorées ;
 // - aucun chantier n'est créé : le code chantier est gardé pour rattacher le contrat au chantier existant,
 //   ou le créer plus tard depuis le contrat.
-import { ValidationError } from '../../lib/app-error.ts'
+import { detecterColonnes, type ColonnesImport, type Correspondance, type DefColonnes } from '../../lib/correspondance.ts'
 import type { ErreurImport } from '../../lib/import-referentiel.ts'
 import { lireXlsx } from '../../lib/xlsx.ts'
 import { cle, dateExcel } from '../chantiers/import.ts'
@@ -24,6 +24,27 @@ const ENTETES = {
   creeLe: ['creele'],
 } as const
 type Colonne = keyof typeof ENTETES
+
+/** Colonnes pour la correspondance : libellés affichés, champs indispensables */
+const DEF_COLONNES: DefColonnes<Colonne> = {
+  synonymes: ENTETES,
+  libelles: {
+    numero: 'Code contrat',
+    etat: 'État',
+    adresse: 'Adresse',
+    dateDemarrage: 'Date de démarrage',
+    client: 'Client',
+    chargeAffaires: "Chargé d'affaires",
+    metier: 'Métier',
+    reference: 'Référence',
+    chantier: 'Chantier',
+    createur: 'Créé par',
+    creeLe: 'Créé le',
+  },
+  obligatoires: ['numero'],
+  requis: (t) => t.numero !== undefined && (t.client !== undefined || t.chantier !== undefined),
+  introuvable: 'Colonnes « Code » et « Client » (ou « Chantier ») introuvables dans la première feuille du fichier',
+}
 
 export interface LigneContrat {
   ligne: number
@@ -51,24 +72,9 @@ function texte(v: string | undefined, max: number): string | null {
 const libelle = (s: string | null) => (s && s === s.toUpperCase() ? s.charAt(0) + s.slice(1).toLowerCase() : s)
 
 /** Lignes du classeur : l'en-tête (avec une colonne Code) est cherché dans les 10 premières lignes. */
-export function lireContrats(fichier: Buffer): { lignes: LigneContrat[]; erreurs: ErreurImport[] } {
+export function lireContrats(fichier: Buffer, correspondance: Correspondance = {}): { lignes: LigneContrat[]; erreurs: ErreurImport[]; colonnes: ColonnesImport } {
   const brut = lireXlsx(fichier)
-  let indexEntete = -1
-  let col: Partial<Record<Colonne, number>> = {}
-  for (const [i, l] of brut.slice(0, 10).entries()) {
-    const trouve: Partial<Record<Colonne, number>> = {}
-    l.cellules.forEach((c, j) => {
-      const k = cle(c)
-      const champ = (Object.keys(ENTETES) as Colonne[]).find((ch) => (ENTETES[ch] as readonly string[]).includes(k))
-      if (champ && trouve[champ] === undefined) trouve[champ] = j
-    })
-    if (trouve.numero !== undefined && (trouve.client !== undefined || trouve.chantier !== undefined)) {
-      indexEntete = i
-      col = trouve
-      break
-    }
-  }
-  if (indexEntete < 0) throw new ValidationError(undefined, 'Colonnes « Code » et « Client » (ou « Chantier ») introuvables dans la première feuille du fichier')
+  const { indexEntete, col, colonnes } = detecterColonnes(brut, DEF_COLONNES, correspondance)
 
   const lignes: LigneContrat[] = []
   const erreurs: ErreurImport[] = []
@@ -102,5 +108,5 @@ export function lireContrats(fichier: Buffer): { lignes: LigneContrat[]; erreurs
       creeLe: dateExcel(brute('creeLe')),
     })
   }
-  return { lignes, erreurs }
+  return { lignes, erreurs, colonnes }
 }

@@ -1,4 +1,5 @@
 import { dansPerimetre } from '../../lib/perimetre.ts'
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
 import { devisLieIntervention } from '../../lib/interventions-cycle.ts'
 import express, { Router } from 'express'
 import { z } from 'zod'
@@ -106,10 +107,11 @@ devisRouter.get('/', async (_req, res) => {
  * Devis nouveaux : créés avec leur étape et la réponse du client. Devis déjà présents (même numéro) : seulement complétés,
  * sans jamais faire reculer leur étape ni effacer ce qui a été saisi dans l'application.
  */
-devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+devisRouter.post('/import', requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI), express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('devis'), async (req, res) => {
   const simulation = req.query.simulation === '1'
   const nouveaux = nouveauxSeulement(req)
-  const { lignes, erreurs } = lireDevis(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const { lignes, erreurs, colonnes } = lireDevis(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
   const [existants, clients, chantiers] = await Promise.all([
     prisma.devis.findMany({
       select: { id: true, numero: true, statutADCI: true, resultat: true, montantHT: true, conducteurId: true, chargeAffairesId: true, valideLe: true, envoyeLe: true, statutOrigine: true, etatOrigine: true, etablissement: true },

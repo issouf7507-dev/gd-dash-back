@@ -1,5 +1,6 @@
 // Gestion › Acomptes (API /gestion/acomptes) : registre des acomptes de démarrage, échéancier de ventilation,
 // corrections tracées, et validation de leur prise en compte dans le CA (contre le double comptage).
+import { avecCorrespondance, contexteImport } from '../../../lib/correspondance.ts'
 import { echeancier, moisDe, situationAcompte, type Mois, type StatutAcompte as StatutLabel } from '@gd/shared/acomptes'
 import { createHash } from 'node:crypto'
 import express, { Router } from 'express'
@@ -237,13 +238,14 @@ acomptesRouter.get('/modele', (_req, res) => {
  * Import (fichier brut, ?fichier=nom). ?simulation=1 : aperçu sans rien écrire.
  * Une facture déjà présente n'est jamais recréée : réimporter le même fichier n'ajoute rien.
  */
-acomptesRouter.post('/import', express.raw({ type: () => true, limit: '25mb' }), async (req, res) => {
+acomptesRouter.post('/import', express.raw({ type: () => true, limit: '25mb' }), avecCorrespondance('acomptes'), async (req, res) => {
   const simulation = req.query.simulation === '1'
   const nomFichier = (decodeURIComponent(req.get('x-nom-fichier') ?? '') || String(req.query.fichier ?? 'acomptes.xlsx')).slice(0, 255)
   const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)
   if (!buf.length) throw new ValidationError(undefined, 'Fichier vide')
   const empreinte = createHash('sha256').update(buf).digest('hex')
-  const lecture = lireAcomptes(buf)
+  const lecture = lireAcomptes(buf, contexteImport(res).correspondance)
+  contexteImport(res).colonnes = lecture.colonnes
   const courant = moisCourant()
   const existantes = new Set(
     (await prisma.acompteDemarrage.findMany({ where: { facture: { in: lecture.acomptes.map((a) => a.facture) } }, select: { facture: true } })).map((a) => a.facture),

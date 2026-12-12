@@ -1,4 +1,5 @@
 import { STATUTS_CLIENT, TYPES_CLIENT } from '@gd/shared/types'
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
 import express, { Router } from 'express'
 import { z } from 'zod'
 import { montant, partielSansDefauts } from '../../lib/crud.ts'
@@ -142,9 +143,10 @@ clientsRouter.get('/', async (_req, res) => {
  * Import de la bibliothèque clients (.xlsx, fichier brut dans le corps).
  * ?simulation=1 : renvoie ce qui serait fait, sans rien écrire.
  */
-clientsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+clientsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('clients'), async (req, res) => {
   const simulation = req.query.simulation === '1'
-  const { lignes, erreurs } = lireBibliotheque(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const { lignes, erreurs, colonnes } = lireBibliotheque(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
   const existants = await prisma.client.findMany({
     select: { id: true, code: true, nom: true, famille: true, email: true, telephone: true, adresse: true, codePostal: true, ville: true },
   })

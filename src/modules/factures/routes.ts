@@ -1,4 +1,5 @@
 import { cloturerFacturee } from '../../lib/interventions-cycle.ts'
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
 import { dansPerimetre } from '../../lib/perimetre.ts'
 import { STATUTS_FACTURE_SAISIS } from '@gd/shared/types'
 import express, { Router } from 'express'
@@ -258,10 +259,11 @@ const memeMontant = (a: unknown, b: number | null) => b === null || Math.abs(Num
  * sont créées. Factures nouvelles : rattachées à leur chantier s'il existe (même numéro), sinon gardées avec le code
  * chantier et les infos pour le créer.
  */
-facturesRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+facturesRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('factures'), async (req, res) => {
   const simulation = req.query.simulation === '1'
   const nouveaux = nouveauxSeulement(req)
-  const { lignes, erreurs } = lireFacturesVente(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const { lignes, erreurs, colonnes } = lireFacturesVente(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
   const [existantes, chantiers, clients] = await Promise.all([
     prisma.facture.findMany({
       select: {
