@@ -261,6 +261,13 @@ describe('acomptes de démarrage', () => {
       [`${ANNEE}-03`, 450],
     ])
     expect(a2.anomalies).toEqual(['Antériorité à vérifier'])
+    // Repris : démarrage et nombre de mois d'amortissement saisis dans la fiche, mois passés en historique
+    const p2 = (await direction.put(`/api/gestion/acomptes/${a2.id}/periode`).send({ debut: '2020-11', duree: 2 }).expect(200)).body.data
+    expect(p2).toMatchObject({ statut: 'Repris', debut: '2020-11', duree: 2 })
+    expect(p2.echeances.map((e: { mois: string; montant: number; origine: string }) => [e.mois, e.montant, e.origine])).toEqual([
+      ['2020-11', 450, 'Historique'],
+      ['2020-12', 450, 'Historique'],
+    ])
     // Réimport : rien de recréé
     expect((await envoi('').expect(200)).body.data.acomptes).toMatchObject({ aCreer: 0, dejaPresents: 2 })
     // Classeur sans feuilles d'acomptes : pas de bloc acomptes

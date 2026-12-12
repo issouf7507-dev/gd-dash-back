@@ -442,11 +442,25 @@ acomptesRouter.put(
     const { debut, duree } = res.locals.body as { debut: Mois; duree: number }
     const a = await prisma.acompteDemarrage.findUnique({ where: { id: res.locals.params.id } })
     if (!a) throw new NotFoundError('Acompte introuvable')
-    if (a.statut !== StatutAcompte.A_VALIDER) throw new ConflictError('Période modifiable seulement avant validation : remettez l’acompte « À valider » d’abord')
+    if (a.statut !== StatutAcompte.A_VALIDER && a.statut !== StatutAcompte.REPRIS)
+      throw new ConflictError('Période modifiable seulement avant la prise en compte dans le CA : remettez l’acompte en attente d’abord')
+    // Les corrections tracées seraient perdues avec l'échéancier : on les garde
+    if (await prisma.correctionEcheance.count({ where: { echeance: { acompteId: a.id } } }))
+      throw new ConflictError('L’échéancier a des corrections tracées : modifiez-le échéance par échéance')
+    const repris = a.statut === StatutAcompte.REPRIS
+    const courant = moisCourant()
     const lignes = echeancier(Number(a.montantHT), debut, duree)
     await prisma.$transaction([
       prisma.echeanceAcompte.deleteMany({ where: { acompteId: a.id } }),
-      prisma.echeanceAcompte.createMany({ data: lignes.map((l) => ({ acompteId: a.id, mois: dateMois(l.mois), montant: l.montant, origine: OrigineEcheance.PREVUE })) }),
+      prisma.echeanceAcompte.createMany({
+        // Repris : les mois passés sont de l'historique (déjà dans le CA de base), comme à l'import
+        data: lignes.map((l) => ({
+          acompteId: a.id,
+          mois: dateMois(l.mois),
+          montant: l.montant,
+          origine: repris && l.mois < courant ? OrigineEcheance.HISTORIQUE : OrigineEcheance.PREVUE,
+        })),
+      }),
       prisma.acompteDemarrage.update({ where: { id: a.id }, data: { debut: dateMois(debut), dureeMois: duree } }),
     ])
     ok(res, toDto(await prisma.acompteDemarrage.findUniqueOrThrow({ where: { id: a.id }, include: avecEcheances }), moisCourant()))
