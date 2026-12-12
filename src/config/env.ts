@@ -96,6 +96,15 @@ const schema = z.object({
   GOOGLE_AGENDA_DEVIS: z.string().default(''),
   /** Intervalle (minutes) de la synchronisation de rattrapage ; chaque enregistrement la déclenche aussi tout de suite */
   AGENDA_INTERVALLE_MIN: z.coerce.number().int().min(1).max(1440).default(10),
+  /**
+   * « Joindre depuis le Drive » (sélecteur Google Picker, dans le navigateur) : ID client OAuth (type Application Web),
+   * clé d'API (restreinte à l'API Picker et au domaine du front), numéro du projet Google Cloud. Vide : bouton désactivé.
+   */
+  GOOGLE_DRIVE_CLIENT_ID: z.string().default(''),
+  GOOGLE_DRIVE_CLE_API: z.string().default(''),
+  GOOGLE_DRIVE_PROJET: z.string().default(''),
+  /** Compte Google proposé à la connexion (le Drive de l'entreprise) */
+  GOOGLE_DRIVE_COMPTE: z.string().default(''),
 })
 
 const parsed = schema.safeParse(process.env)

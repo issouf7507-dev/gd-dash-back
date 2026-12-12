@@ -547,6 +547,8 @@ model Intervenant {
 
 model Devis {
   id                    String            @id @default(cuid())
+  /// Fichiers du Google Drive rattachés (liens)
+  fichiersDrive         FichierDrive[]
   /// Contrats d'entretien issus de ce devis
   contrats              Contrat[]
   numero                String            @unique @db.VarChar(50)
@@ -630,6 +632,8 @@ model Devis {
 
 model Intervention {
   id                String                 @id @default(cuid())
+  /// Fichiers du Google Drive rattachés (liens)
+  fichiersDrive     FichierDrive[]
   numero            String                 @unique @db.VarChar(50)
   planification     Planification          @default(A_PLANIFIER)
   categorie         Categorie
@@ -735,6 +739,8 @@ model PieceIntervention {
 
 model Chantier {
   id                     String                 @id @default(cuid())
+  /// Fichiers du Google Drive rattachés (liens)
+  fichiersDrive     FichierDrive[]
   numero                 String                 @unique @db.VarChar(50)
   type                   TypeChantier           @default(GROS)
   /// Libellé des travaux (ex. « Réfection de la couverture »)
@@ -1579,6 +1585,33 @@ model CorrectionEcheance {
 enum TypeImportGestion {
   ACOMPTES  @map("Acomptes")
   PENNYLANE @map("Pennylane")
+}
+
+/// Fichier du Google Drive (compte de l'entreprise) rattaché à une intervention, un devis ou un chantier : seul le lien est gardé,
+/// le fichier reste dans le Drive. Une seule des trois cibles est renseignée.
+model FichierDrive {
+  id             String        @id @default(cuid())
+  interventionId String?
+  intervention   Intervention? @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+  devisId        String?
+  devis          Devis?        @relation(fields: [devisId], references: [id], onDelete: Cascade)
+  chantierId     String?
+  chantier       Chantier?     @relation(fields: [chantierId], references: [id], onDelete: Cascade)
+  /// Identifiant du fichier dans le Drive
+  fichierId      String        @db.VarChar(191)
+  nom            String        @db.VarChar(255)
+  typeMime       String        @db.VarChar(191)
+  /// Adresse d'ouverture dans le Drive
+  url            String        @db.VarChar(1000)
+  /// Icône du type de fichier fournie par Google
+  icone          String?       @db.VarChar(500)
+  parNom         String?       @db.VarChar(191)
+  createdAt      DateTime      @default(now())
+
+  @@unique([interventionId, fichierId])
+  @@unique([devisId, fichierId])
+  @@unique([chantierId, fichierId])
+  @@map("fichiers_drive")
 }
 
 /// Correspondance des colonnes d'un type d'import Excel (devis, factures…) corrigée à la main : retenue pour tout le monde

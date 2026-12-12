@@ -20,6 +20,7 @@ import { intervenantsRouter } from './modules/intervenants/routes.ts'
 import { interventionsRouter } from './modules/interventions/routes.ts'
 import { utilisateursRouter } from './modules/utilisateurs/routes.ts'
 import { agendaRouter, synchroApresEcriture } from './modules/agenda/routes.ts'
+import { driveRouter } from './modules/drive/routes.ts'
 import { numerosRouter } from './modules/numeros/routes.ts'
 import { repriseRouter } from './modules/reprise/routes.ts'
 import { reglagesRouter } from './modules/reglages/routes.ts'
@@ -38,6 +39,7 @@ apiRouter.use(['/interventions', '/chantiers', '/devis', '/demandes-devis', '/im
 // Immeubles : après toute écriture réussie sur un dossier (ou un import), rattachement à l'immeuble de son adresse
 apiRouter.use(['/devis', '/interventions', '/chantiers', '/contrats', '/factures', '/imports-devis', '/demandes-devis', '/reprise'], immeublesApresEcriture)
 apiRouter.use('/agenda', agendaRouter)
+apiRouter.use('/drive', driveRouter)
 apiRouter.use('/auth', authRouter)
 apiRouter.use('/utilisateurs', utilisateursRouter)
 apiRouter.use('/clients', clientsGroupesRouter, clientContactsRouter, clientsRouter)
