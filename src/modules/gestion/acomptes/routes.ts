@@ -408,6 +408,28 @@ acomptesRouter.post(
   },
 )
 
+/**
+ * Période de ventilation d'un acompte « À valider » (date de démarrage des travaux et durée) : l'échéancier est recalculé,
+ * montant HT réparti sur les mois de la période. À la validation « Intégré au CA », chaque quote-part compte dans le CA de son mois.
+ */
+acomptesRouter.put(
+  '/:id/periode',
+  validate({ params: idParams, body: z.object({ debut: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/), duree: z.number().int().min(1).max(120) }) }),
+  async (_req, res) => {
+    const { debut, duree } = res.locals.body as { debut: Mois; duree: number }
+    const a = await prisma.acompteDemarrage.findUnique({ where: { id: res.locals.params.id } })
+    if (!a) throw new NotFoundError('Acompte introuvable')
+    if (a.statut !== StatutAcompte.A_VALIDER) throw new ConflictError('Période modifiable seulement avant validation : remettez l’acompte « À valider » d’abord')
+    const lignes = echeancier(Number(a.montantHT), debut, duree)
+    await prisma.$transaction([
+      prisma.echeanceAcompte.deleteMany({ where: { acompteId: a.id } }),
+      prisma.echeanceAcompte.createMany({ data: lignes.map((l) => ({ acompteId: a.id, mois: dateMois(l.mois), montant: l.montant, origine: OrigineEcheance.PREVUE })) }),
+      prisma.acompteDemarrage.update({ where: { id: a.id }, data: { debut: dateMois(debut), dureeMois: duree } }),
+    ])
+    ok(res, toDto(await prisma.acompteDemarrage.findUniqueOrThrow({ where: { id: a.id }, include: avecEcheances }), moisCourant()))
+  },
+)
+
 /** Suppression d'un acompte encore à valider (import erroné) */
 acomptesRouter.delete('/:id', validate({ params: idParams }), async (_req, res) => {
   const a = await prisma.acompteDemarrage.findUnique({ where: { id: res.locals.params.id }, select: { statut: true } })

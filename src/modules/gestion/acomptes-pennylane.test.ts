@@ -147,6 +147,32 @@ describe('acomptes de démarrage', () => {
     expect((await envoyer('/api/gestion/acomptes/import?simulation=1&duree=0&fichier=export.xlsx', fichier).expect(200)).body.data.ignores).toBe(2)
   })
 
+  it('période saisie après import : échéancier recalculé, CA réparti sur la période une fois validé', async () => {
+    const fichier = xlsx({
+      Export: [
+        ['', 'Statut', 'Type', 'N°Facture', 'Date', 'Montant HT', 'Chantier'],
+        ['', 'Validée', 'Acompte', 'FGD33-00001', new Date(Date.UTC(ANNEE + 2, 0, 10)), 900, 'CHT33-0001'],
+      ],
+    })
+    await envoyer('/api/gestion/acomptes/import?duree=1&fichier=periode.xlsx', fichier).expect(200)
+    const a = await prisma.acompteDemarrage.findUniqueOrThrow({ where: { facture: 'FGD33-00001' } })
+    // Démarrage en mars sur 3 mois
+    const maj = (await direction.put(`/api/gestion/acomptes/${a.id}/periode`).send({ debut: `${ANNEE + 2}-03`, duree: 3 }).expect(200)).body.data
+    expect(maj).toMatchObject({ debut: `${ANNEE + 2}-03`, duree: 3, solde: 0 })
+    expect(maj.echeances.map((e: { mois: string; montant: number }) => [e.mois, e.montant])).toEqual([
+      [`${ANNEE + 2}-03`, 300],
+      [`${ANNEE + 2}-04`, 300],
+      [`${ANNEE + 2}-05`, 300],
+    ])
+    const impact = async () => (await direction.get(`/api/gestion/acomptes/impact?annee=${ANNEE + 2}`).expect(200)).body.data
+    expect((await impact()).integre.slice(0, 6)).toEqual([0, 0, 0, 0, 0, 0])
+    await direction.post(`/api/gestion/acomptes/${a.id}/valider`).send({ decision: 'Intégré au CA' }).expect(200)
+    expect((await impact()).integre.slice(0, 6)).toEqual([0, 0, 300, 300, 300, 0])
+    // Validé : période figée
+    await direction.put(`/api/gestion/acomptes/${a.id}/periode`).send({ debut: `${ANNEE + 2}-04`, duree: 2 }).expect(409)
+    await direction.put(`/api/gestion/acomptes/${a.id}/periode`).send({ debut: '2033-13', duree: 2 }).expect(400)
+  })
+
   it('reprise : statut Repris, quotes-parts historiques sans impact, correction tracée', async () => {
     const fichier = xlsx({
       'Acomptes auto': [
