@@ -7,8 +7,8 @@
 // - adresse manquante : « À compléter » ; client manquant : client « À COMPLÉTER » ;
 // - client inconnu : créé ; chargé d'affaires et conducteur rapprochés des utilisateurs par leur nom.
 // Un chantier déjà en base (même numéro) est seulement complété : client, catégorie et statut ne sont pas modifiés.
+import { detecterColonnes, type ColonnesImport, type Correspondance, type DefColonnes } from '../../lib/correspondance.ts'
 import { Categorie, StatutChantier } from '../../generated/prisma/client.ts'
-import { ValidationError } from '../../lib/app-error.ts'
 import type { ErreurImport } from '../../lib/import-referentiel.ts'
 import { lireXlsx } from '../../lib/xlsx.ts'
 
@@ -47,6 +47,29 @@ const ENTETES = {
   etape: ['etape', 'statut', 'etat'],
 } as const
 type Colonne = keyof typeof ENTETES
+
+/** Colonnes pour la correspondance : libellés affichés, champs indispensables */
+const DEF_COLONNES: DefColonnes<Colonne> = {
+  synonymes: ENTETES,
+  libelles: {
+    numero: 'Code chantier',
+    designation: 'Désignation',
+    client: 'Client',
+    chargeAffaires: "Chargé d'affaires",
+    conducteur: 'Conducteur de travaux',
+    adresse: 'Adresse',
+    codePostal: 'Code postal',
+    ville: 'Commune',
+    dateDebut: 'Date de début',
+    dateFin: 'Date de fin',
+    montant: 'Montant',
+    activite: 'Activité',
+    etape: 'Étape',
+  },
+  obligatoires: ['numero'],
+  requis: (t) => t.numero !== undefined && (t.client !== undefined || t.designation !== undefined),
+  introuvable: 'Colonnes « Code » et « Client » (ou « Désignation ») introuvables dans la première feuille du fichier',
+}
 
 export interface LigneChantier {
   ligne: number
@@ -134,24 +157,9 @@ export function statutDepuis(etape: string | null, debut: Date | null, fin: Date
 const NUMERO_CHANTIER = /^CHTP?\d{2}-\d+$/i
 
 /** Lignes du classeur : l'en-tête (avec une colonne Code) est cherché dans les 10 premières lignes. */
-export function lireChantiers(fichier: Buffer, aujourdhui = new Date()): { lignes: LigneChantier[]; erreurs: ErreurImport[] } {
+export function lireChantiers(fichier: Buffer, aujourdhui = new Date(), correspondance: Correspondance = {}): { lignes: LigneChantier[]; erreurs: ErreurImport[]; colonnes: ColonnesImport } {
   const brut = lireXlsx(fichier)
-  let indexEntete = -1
-  let col: Partial<Record<Colonne, number>> = {}
-  for (const [i, l] of brut.slice(0, 10).entries()) {
-    const trouve: Partial<Record<Colonne, number>> = {}
-    l.cellules.forEach((c, j) => {
-      const k = cle(c)
-      const champ = (Object.keys(ENTETES) as Colonne[]).find((ch) => (ENTETES[ch] as readonly string[]).includes(k))
-      if (champ && trouve[champ] === undefined) trouve[champ] = j
-    })
-    if (trouve.numero !== undefined && (trouve.client !== undefined || trouve.designation !== undefined)) {
-      indexEntete = i
-      col = trouve
-      break
-    }
-  }
-  if (indexEntete < 0) throw new ValidationError(undefined, 'Colonnes « Code » et « Client » (ou « Désignation ») introuvables dans la première feuille du fichier')
+  const { indexEntete, col, colonnes } = detecterColonnes(brut, DEF_COLONNES, correspondance)
 
   const lignes: LigneChantier[] = []
   const erreurs: ErreurImport[] = []
@@ -202,7 +210,7 @@ export function lireChantiers(fichier: Buffer, aujourdhui = new Date()): { ligne
       statut: statutDepuis(texte(brute('etape'), 50), dateDebut, dateFin, aujourdhui),
     })
   }
-  return { lignes, erreurs }
+  return { lignes, erreurs, colonnes }
 }
 
 export interface Personne {

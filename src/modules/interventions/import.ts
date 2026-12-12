@@ -8,8 +8,8 @@
 // - catégorie déduite du métier puis du motif (Couverture par défaut) ;
 // - site absent ou générique (« Site défaut », « Adresse de Facturation ») : adresse du client, sinon « À compléter » ;
 // - aucun contrat n'est créé : le code contrat est gardé pour rattacher l'intervention au contrat existant ou à venir.
+import { detecterColonnes, type ColonnesImport, type Correspondance, type DefColonnes } from '../../lib/correspondance.ts'
 import { Categorie, Planification, StatutADCI } from '../../generated/prisma/client.ts'
-import { ValidationError } from '../../lib/app-error.ts'
 import type { ErreurImport } from '../../lib/import-referentiel.ts'
 import { lireXlsx } from '../../lib/xlsx.ts'
 import { categorieDepuis, cle, dateExcel } from '../chantiers/import.ts'
@@ -27,6 +27,26 @@ const ENTETES = {
   dernierPassage: ['dernierpassage'],
 } as const
 type Colonne = keyof typeof ENTETES
+
+/** Colonnes pour la correspondance : libellés affichés, champs indispensables */
+const DEF_COLONNES: DefColonnes<Colonne> = {
+  synonymes: ENTETES,
+  libelles: {
+    numero: 'Code intervention',
+    etat: 'État',
+    datePrevue: 'Date prévue',
+    client: 'Client',
+    site: 'Site (adresse)',
+    ville: 'Commune',
+    contrat: 'Contrat',
+    metier: 'Métier',
+    motif: 'Motif',
+    dernierPassage: 'Dernier passage',
+  },
+  obligatoires: ['numero', 'etat'],
+  requis: (t) => t.numero !== undefined && t.etat !== undefined,
+  introuvable: 'Colonnes « Code » et « Etat » introuvables dans la première feuille du fichier',
+}
 
 export interface LigneIntervention {
   ligne: number
@@ -71,24 +91,9 @@ export function etapeDepuis(etat: string | null): { planification: Planification
 }
 
 /** Lignes du classeur : l'en-tête (avec une colonne Code) est cherché dans les 10 premières lignes. */
-export function lireInterventions(fichier: Buffer): { lignes: LigneIntervention[]; erreurs: ErreurImport[] } {
+export function lireInterventions(fichier: Buffer, correspondance: Correspondance = {}): { lignes: LigneIntervention[]; erreurs: ErreurImport[]; colonnes: ColonnesImport } {
   const brut = lireXlsx(fichier)
-  let indexEntete = -1
-  let col: Partial<Record<Colonne, number>> = {}
-  for (const [i, l] of brut.slice(0, 10).entries()) {
-    const trouve: Partial<Record<Colonne, number>> = {}
-    l.cellules.forEach((c, j) => {
-      const k = cle(c)
-      const champ = (Object.keys(ENTETES) as Colonne[]).find((ch) => (ENTETES[ch] as readonly string[]).includes(k))
-      if (champ && trouve[champ] === undefined) trouve[champ] = j
-    })
-    if (trouve.numero !== undefined && trouve.etat !== undefined) {
-      indexEntete = i
-      col = trouve
-      break
-    }
-  }
-  if (indexEntete < 0) throw new ValidationError(undefined, 'Colonnes « Code » et « Etat » introuvables dans la première feuille du fichier')
+  const { indexEntete, col, colonnes } = detecterColonnes(brut, DEF_COLONNES, correspondance)
 
   const lignes: LigneIntervention[] = []
   const erreurs: ErreurImport[] = []
@@ -128,5 +133,5 @@ export function lireInterventions(fichier: Buffer): { lignes: LigneIntervention[
       descriptif: motif ?? '',
     })
   }
-  return { lignes, erreurs }
+  return { lignes, erreurs, colonnes }
 }

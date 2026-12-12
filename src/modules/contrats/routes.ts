@@ -1,4 +1,5 @@
 // Contrats d'entretien : saisis ou importés de l'ancien logiciel, rattachés à un chantier quand il existe.
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
 import { interventionsDuContrat } from './interventions.ts'
 import { dansPerimetre } from '../../lib/perimetre.ts'
 import express, { Router } from 'express'
@@ -195,9 +196,10 @@ contratsRouter.post('/supprimer', canDelete, validate({ body: idsSchema }), asyn
  * Contrats déjà présents (même numéro) : seulement complétés (une cellule vide n'efface rien), et rattachés
  * au chantier s'il existe désormais. Aucun chantier n'est créé ; les clients absents le sont.
  */
-contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+contratsRouter.post('/import', canWrite, express.raw({ type: () => true, limit: '15mb' }), avecCorrespondance('contrats'), async (req, res) => {
   const simulation = req.query.simulation === '1'
-  const { lignes, erreurs } = lireContrats(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))
+  const { lignes, erreurs, colonnes } = lireContrats(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), contexteImport(res).correspondance)
+  contexteImport(res).colonnes = colonnes
   const [existants, chantiers, clients] = await Promise.all([
     prisma.contrat.findMany(),
     prisma.chantier.findMany({ select: { id: true, numero: true, adresse: true, codePostal: true, ville: true } }),

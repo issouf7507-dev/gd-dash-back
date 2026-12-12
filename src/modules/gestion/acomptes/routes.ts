@@ -1,5 +1,6 @@
 // Gestion › Acomptes (API /gestion/acomptes) : registre des acomptes de démarrage, échéancier de ventilation,
 // corrections tracées, et validation de leur prise en compte dans le CA (contre le double comptage).
+import { avecCorrespondance, contexteImport } from '../../../lib/correspondance.ts'
 import { echeancier, moisDe, situationAcompte, type Mois, type StatutAcompte as StatutLabel } from '@gd/shared/acomptes'
 import { createHash } from 'node:crypto'
 import express, { Router } from 'express'
@@ -53,13 +54,16 @@ interface AcomptePlan {
   anomalies: string[]
   source: { feuille: string; ligne: number }
   existe: boolean
+  /** Durée prise dans le réglage de l'import, faute de durée dans le fichier */
+  dureeParDefaut?: boolean
 }
 
 /**
  * Reprise : montants mensuels saisis = historique (déjà dans le CA de base) avant le mois courant, à venir ensuite.
  * Nouveaux : échéancier calculé à partir du mois de début et de la durée.
  */
-export function planifierAcomptes(lecture: LectureAcomptes, existantes: Set<string>, courant: Mois) {
+/** dureeDefaut : durée (mois) appliquée aux nouveaux acomptes sans durée dans le fichier (export ADCI…) */
+export function planifierAcomptes(lecture: LectureAcomptes, existantes: Set<string>, courant: Mois, dureeDefaut: number | null = null) {
   const erreurs = lecture.erreurs.map((e) => ({ ...e }))
   const plan: AcomptePlan[] = []
   for (const a of lecture.acomptes) {
@@ -78,7 +82,8 @@ export function planifierAcomptes(lecture: LectureAcomptes, existantes: Set<stri
     const anomalies = [...a.anomalies]
     let echeances: EcheancePlan[] = []
     let debut = a.debut ?? (a.dateFacture ? moisDe(a.dateFacture) : null)
-    const duree = a.duree
+    let duree = a.duree
+    let dureeParDefaut = false
     if (lecture.mode === 'reprise') {
       if (a.mensuels.length) {
         echeances = a.mensuels.map((m) => ({ ...m, origine: m.mois < courant ? OrigineEcheance.HISTORIQUE : OrigineEcheance.PREVUE }))
@@ -91,6 +96,10 @@ export function planifierAcomptes(lecture: LectureAcomptes, existantes: Set<stri
       if (!debut) {
         erreurs.push({ ...a.source, message: `${a.facture} : mois de début de ventilation manquant (ni début ni date de facture)` })
         continue
+      }
+      if (!duree && dureeDefaut) {
+        duree = dureeDefaut
+        dureeParDefaut = true
       }
       if (!duree) {
         erreurs.push({ ...a.source, message: `${a.facture} : durée de ventilation (en mois) manquante` })
@@ -110,6 +119,7 @@ export function planifierAcomptes(lecture: LectureAcomptes, existantes: Set<stri
       anomalies,
       source: a.source,
       existe: existantes.has(a.facture),
+      dureeParDefaut,
     })
   }
   return { plan, erreurs }
@@ -228,24 +238,28 @@ acomptesRouter.get('/modele', (_req, res) => {
  * Import (fichier brut, ?fichier=nom). ?simulation=1 : aperçu sans rien écrire.
  * Une facture déjà présente n'est jamais recréée : réimporter le même fichier n'ajoute rien.
  */
-acomptesRouter.post('/import', express.raw({ type: () => true, limit: '25mb' }), async (req, res) => {
+acomptesRouter.post('/import', express.raw({ type: () => true, limit: '25mb' }), avecCorrespondance('acomptes'), async (req, res) => {
   const simulation = req.query.simulation === '1'
   const nomFichier = (decodeURIComponent(req.get('x-nom-fichier') ?? '') || String(req.query.fichier ?? 'acomptes.xlsx')).slice(0, 255)
   const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)
   if (!buf.length) throw new ValidationError(undefined, 'Fichier vide')
   const empreinte = createHash('sha256').update(buf).digest('hex')
-  const lecture = lireAcomptes(buf)
+  const lecture = lireAcomptes(buf, contexteImport(res).correspondance)
+  contexteImport(res).colonnes = lecture.colonnes
   const courant = moisCourant()
   const existantes = new Set(
     (await prisma.acompteDemarrage.findMany({ where: { facture: { in: lecture.acomptes.map((a) => a.facture) } }, select: { facture: true } })).map((a) => a.facture),
   )
-  const { plan, erreurs } = planifierAcomptes(lecture, existantes, courant)
+  const dureeDefaut = Number(req.query.duree)
+  const { plan, erreurs } = planifierAcomptes(lecture, existantes, courant, Number.isInteger(dureeDefaut) && dureeDefaut >= 1 && dureeDefaut <= 120 ? dureeDefaut : null)
   const dejaImporte = await prisma.importGestion.findFirst({ where: { type: TypeImportGestion.ACOMPTES, empreinte }, orderBy: { le: 'desc' }, select: { le: true, parNom: true } })
   const nouveaux = plan.filter((p) => !p.existe)
   const somme = (l: number[]) => Math.round(l.reduce((s, v) => s + v, 0) * 100) / 100
   const situation = (p: AcomptePlan) => situationAcompte(p.montantHT, p.echeances, courant)
   const resume = {
     mode: lecture.mode,
+    /** Nouveaux acomptes ventilés sur la durée par défaut */
+    dureeParDefaut: nouveaux.filter((p) => p.dureeParDefaut).length,
     feuilles: lecture.feuilles,
     lignes: lecture.acomptes.length,
     aCreer: nouveaux.length,
@@ -391,6 +405,28 @@ acomptesRouter.post(
       include: avecEcheances,
     })
     ok(res, toDto(maj, moisCourant()))
+  },
+)
+
+/**
+ * Période de ventilation d'un acompte « À valider » (date de démarrage des travaux et durée) : l'échéancier est recalculé,
+ * montant HT réparti sur les mois de la période. À la validation « Intégré au CA », chaque quote-part compte dans le CA de son mois.
+ */
+acomptesRouter.put(
+  '/:id/periode',
+  validate({ params: idParams, body: z.object({ debut: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/), duree: z.number().int().min(1).max(120) }) }),
+  async (_req, res) => {
+    const { debut, duree } = res.locals.body as { debut: Mois; duree: number }
+    const a = await prisma.acompteDemarrage.findUnique({ where: { id: res.locals.params.id } })
+    if (!a) throw new NotFoundError('Acompte introuvable')
+    if (a.statut !== StatutAcompte.A_VALIDER) throw new ConflictError('Période modifiable seulement avant validation : remettez l’acompte « À valider » d’abord')
+    const lignes = echeancier(Number(a.montantHT), debut, duree)
+    await prisma.$transaction([
+      prisma.echeanceAcompte.deleteMany({ where: { acompteId: a.id } }),
+      prisma.echeanceAcompte.createMany({ data: lignes.map((l) => ({ acompteId: a.id, mois: dateMois(l.mois), montant: l.montant, origine: OrigineEcheance.PREVUE })) }),
+      prisma.acompteDemarrage.update({ where: { id: a.id }, data: { debut: dateMois(debut), dureeMois: duree } }),
+    ])
+    ok(res, toDto(await prisma.acompteDemarrage.findUniqueOrThrow({ where: { id: a.id }, include: avecEcheances }), moisCourant()))
   },
 )
 

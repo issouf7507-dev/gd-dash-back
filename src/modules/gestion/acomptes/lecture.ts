@@ -7,6 +7,7 @@ import { moisDe, type Mois } from '@gd/shared/acomptes'
 import { ValidationError } from '../../../lib/app-error.ts'
 import { lireClasseur, type FeuilleTableur } from '../../../lib/xlsx.ts'
 import { cle, dateExcel } from '../../chantiers/import.ts'
+import { colonnesImport, synonymesAvec, type ColonnesImport, type Correspondance, type DefColonnes } from '../../../lib/correspondance.ts'
 
 export interface AcompteLu {
   facture: string
@@ -31,6 +32,8 @@ export interface LectureAcomptes {
   erreurs: { feuille: string; ligne: number; message: string }[]
   /** Facture présente plusieurs fois dans une même feuille (seule la première ligne est gardée) */
   doublons: { facture: string; feuille: string; lignes: number[] }[]
+  /** Colonnes reconnues dans la première feuille lue, pour la correspondance */
+  colonnes: ColonnesImport
 }
 
 type Champ = 'facture' | 'chantier' | 'dateFacture' | 'montant' | 'debut' | 'duree' | 'anomalie' | 'mois' | 'quotePart'
@@ -46,6 +49,25 @@ export const ENTETES_ACOMPTES: Record<Champ, string[]> = {
   anomalie: ['anomalie', 'anomalies', 'commentaire', 'commentaires', 'observation', 'observations', 'remarque', 'controle', 'averifier'],
   mois: ['mois', 'periode', 'moisdeventilation', 'moisventilation', 'moisdereprise'],
   quotePart: ['quotepart', 'quotepartht', 'montantmensuel', 'ventilation', 'montantventile', 'montantdumois', 'quotepartmensuelle'],
+}
+
+/** Colonnes pour la correspondance (la reprise lit aussi des colonnes par mois, reconnues à leur en-tête de mois) */
+const DEF_COLONNES: DefColonnes<Champ> = {
+  synonymes: ENTETES_ACOMPTES,
+  libelles: {
+    facture: 'N° de facture',
+    chantier: 'Chantier',
+    dateFacture: 'Date de facture',
+    montant: 'Montant HT',
+    debut: 'Début de ventilation',
+    duree: 'Durée (mois)',
+    anomalie: 'Commentaire / anomalie',
+    mois: 'Mois (reprise, une ligne par mois)',
+    quotePart: 'Quote-part (reprise)',
+  },
+  obligatoires: ['facture', 'montant'],
+  requis: (t) => t.facture !== undefined,
+  introuvable: 'Aucune feuille avec une colonne « Facture » : vérifiez le fichier (modèle GKF ou classeur de reprise).',
 }
 
 const MOIS_COURTS: Record<string, number> = { janv: 1, jan: 1, fevr: 2, fev: 2, feb: 2, mars: 3, mar: 3, avr: 4, apr: 4, mai: 5, may: 5, juin: 6, jun: 6, juil: 7, jul: 7, aout: 8, aou: 8, aug: 8, sept: 9, sep: 9, oct: 10, nov: 11, dec: 12 }
@@ -111,7 +133,7 @@ interface Colonnes {
 }
 
 /** Ligne d'en-tête (parmi les 20 premières) : celle qui nomme la facture */
-function colonnes(f: FeuilleTableur): Colonnes | null {
+function colonnes(f: FeuilleTableur, synonymes: Record<Champ, readonly string[]>): Colonnes | null {
   for (let i = 0; i < Math.min(20, f.lignes.length); i++) {
     const cellules = f.lignes[i].cellules
     const champs: Partial<Record<Champ, number>> = {}
@@ -123,7 +145,7 @@ function colonnes(f: FeuilleTableur): Colonnes | null {
         return
       }
       const k = cle(c)
-      for (const [champ, noms] of Object.entries(ENTETES_ACOMPTES) as [Champ, string[]][]) {
+      for (const [champ, noms] of Object.entries(synonymes) as [Champ, readonly string[]][]) {
         if (champs[champ] === undefined && noms.includes(k)) {
           champs[champ] = j
           break
@@ -135,10 +157,16 @@ function colonnes(f: FeuilleTableur): Colonnes | null {
   return null
 }
 
-export function lireAcomptes(buf: Buffer): LectureAcomptes {
+export function lireAcomptes(buf: Buffer, correspondance: Correspondance = {}): LectureAcomptes {
   const feuilles = lireClasseur(buf)
-  const lues = feuilles.map((f) => ({ f, c: colonnes(f) })).filter((x): x is { f: FeuilleTableur; c: Colonnes } => x.c !== null)
-  if (!lues.length) throw new ValidationError(undefined, 'Aucune feuille avec une colonne « Facture » : vérifiez le fichier (modèle GKF ou classeur de reprise).')
+  const synonymes = synonymesAvec(ENTETES_ACOMPTES, correspondance)
+  const lues = feuilles.map((f) => ({ f, c: colonnes(f, synonymes) })).filter((x): x is { f: FeuilleTableur; c: Colonnes } => x.c !== null)
+  if (!lues.length) {
+    // En-têtes de la ligne la plus remplie de la première feuille, pour les associer à la main
+    const premiere = feuilles[0]?.lignes.slice(0, 20) ?? []
+    const probable = premiere.reduce<string[]>((m, l) => (l.cellules.filter((c) => c.trim()).length > m.filter((c) => c.trim()).length ? l.cellules : m), [])
+    throw new ValidationError({ colonnes: colonnesImport(DEF_COLONNES, probable, {}) }, DEF_COLONNES.introuvable)
+  }
 
   const reprise = lues.some(({ f, c }) => /reprise|auto/.test(cle(f.nom)) || c.mois.length > 0 || c.champs.quotePart !== undefined)
   const parFacture = new Map<string, AcompteLu>()
@@ -203,5 +231,13 @@ export function lireAcomptes(buf: Buffer): LectureAcomptes {
   }
 
   for (const a of parFacture.values()) a.mensuels.sort((x, y) => x.mois.localeCompare(y.mois))
-  return { mode: reprise ? 'reprise' : 'nouveaux', feuilles: lues.map((x) => x.f.nom), acomptes: [...parFacture.values()], erreurs, doublons: [...doublons.values()] }
+  const premiere = lues[0]
+  return {
+    mode: reprise ? 'reprise' : 'nouveaux',
+    feuilles: lues.map((x) => x.f.nom),
+    acomptes: [...parFacture.values()],
+    erreurs,
+    doublons: [...doublons.values()],
+    colonnes: colonnesImport(DEF_COLONNES, premiere.f.lignes[premiere.c.entete]?.cellules ?? [], premiere.c.champs),
+  }
 }
