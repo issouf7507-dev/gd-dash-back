@@ -8,6 +8,7 @@ import { env } from '../../config/env.ts'
 import { ForbiddenError, NotFoundError } from '../../lib/app-error.ts'
 import { envoyerMail } from '../../lib/envoi-mail.ts'
 import { Role, roleLabel } from '../../lib/labels.ts'
+import { libelleRole } from '@gd/shared/types'
 import { logger } from '../../lib/logger.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
@@ -185,7 +186,7 @@ ticketsRouter.post('/', validate({ body: ticketSchema }), async (_req, res) => {
     include: { auteur: champsPersonne, _count: { select: { messages: true } } },
   })
   // Les pièces ont été rangées : l'email les joint depuis leur nouvel emplacement
-  await notifier(t, roleLabel(user.role), pieces.map((p) => ({ nom: p.nom, type: p.type, taille: p.taille, chemin: path.join(dossierPiecesEnvoi(), p.fichier) })))
+  await notifier(t, libelleRole(roleLabel(user.role)), pieces.map((p) => ({ nom: p.nom, type: p.type, taille: p.taille, chemin: path.join(dossierPiecesEnvoi(), p.fichier) })))
   ok(res, toTicketDto(t), { status: 201 })
 })
 
