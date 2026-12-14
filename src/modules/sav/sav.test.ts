@@ -6,6 +6,7 @@ import { BoiteDemande, Categorie, Role, StatutDemande, TypeClient } from '../../
 import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { boiteDe } from '../demandes-mail/extract.ts'
+import { ecrireClasseur } from '../../lib/xlsx-ecriture.ts'
 
 if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests doivent tourner sur la base gd_test')
 
@@ -20,7 +21,7 @@ const nettoyer = async () => {
   await prisma.demandeMail.deleteMany({ where: { messageId: { startsWith: '<sav-' } } })
   await prisma.intervention.deleteMany({ where: { numero: { startsWith: 'INT-SAV' } } })
   await prisma.dossierSav.deleteMany()
-  await prisma.client.deleteMany({ where: { nom: 'CLIENT SAV' } })
+  await prisma.client.deleteMany({ where: { nom: { in: ['CLIENT SAV', 'SYNDIC IMPORT SAV'] } } })
   await prisma.utilisateur.deleteMany({ where: { email: { endsWith: '@sav.test' } } })
 }
 
@@ -117,5 +118,47 @@ describe('Dossiers SAV', () => {
     await mail(4)
     const etat = await direction.get('/api/demandes-devis/etat').expect(200)
     expect(etat.body.data.aTraiterSav).toBeGreaterThanOrEqual(1)
+  })
+})
+
+describe('Import Excel des SAV', () => {
+  const fichier = () =>
+    ecrireClasseur([
+      {
+        nom: 'SAV',
+        lignes: [
+          ['Liste des SAV 2026'],
+          ['N° SAV', 'Date', 'Client', 'Adresse', 'Objet', 'Statut', 'Garantie', 'Commentaires'],
+          ['SAV26-0101', new Date('2026-03-02'), 'SYNDIC IMPORT SAV', '4 rue Lepic 75018 Paris', 'Fuite chéneau', 'Clôturé', 'Sous garantie', 'Chéneau ressoudé'],
+          [null, new Date('2026-05-10'), 'CLIENT SAV', '8 rue Myrha', 'Tuiles déplacées', 'En cours', 'Facturable', ''],
+          [null, null, null, null, null, 'Ouvert', null, null],
+        ],
+      },
+    ])
+  const envoyer = (simulation: boolean) =>
+    direction
+      .post(`/api/sav/import${simulation ? '?simulation=1' : ''}`)
+      .set('Content-Type', 'application/octet-stream')
+      .send(fichier())
+
+  it('aperçu puis import : n° gardé ou attribué, statut et garantie lus, client absent créé, réimport sans doublon', async () => {
+    const apercu = (await envoyer(true).expect(200)).body.data
+    expect(apercu).toMatchObject({ simulation: true, crees: 2, ignores: 1 })
+    expect(await prisma.dossierSav.count({ where: { numero: 'SAV26-0101' } })).toBe(0)
+
+    const r = (await envoyer(false).expect(200)).body.data
+    expect(r).toMatchObject({ crees: 2, misAJour: 0 })
+    const importe = await prisma.dossierSav.findUniqueOrThrow({ where: { numero: 'SAV26-0101' }, include: { client: true } })
+    expect(importe).toMatchObject({ statut: 'CLOS', priseEnCharge: 'GARANTIE', adresse: '4 rue Lepic 75018 Paris', commentaires: 'Chéneau ressoudé' })
+    expect(importe.client?.nom).toBe('SYNDIC IMPORT SAV')
+    expect(importe.closLe).not.toBeNull()
+    const sansNumero = await prisma.dossierSav.findFirstOrThrow({ where: { objet: 'Tuiles déplacées' } })
+    expect(sansNumero).toMatchObject({ statut: 'PLANIFIE', priseEnCharge: 'FACTURABLE', clientId })
+    expect(sansNumero.numero).toMatch(/^SAV26-\d{4}$/)
+
+    // Réimport : le n° est complété, la ligne sans n° reconnue
+    const encore = (await envoyer(false).expect(200)).body.data
+    expect(encore).toMatchObject({ crees: 0, misAJour: 1, inchanges: 1 })
+    await ca.post('/api/sav/import').set('Content-Type', 'application/octet-stream').send(fichier()).expect(403)
   })
 })

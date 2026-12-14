@@ -1,6 +1,6 @@
 // Service après-vente : dossiers ouverts sur réclamation d'un client (souvent un mail de la boîte SAV),
 // suivis jusqu'à leur clôture. Facturation décidée dossier par dossier (sous garantie ou facturable).
-import { Router } from 'express'
+import express, { Router } from 'express'
 import { z } from 'zod'
 import { CATEGORIES } from '@gd/shared/types'
 import { StatutDemande, StatutSav, type DossierSav, type Prisma } from '../../generated/prisma/client.ts'
@@ -12,6 +12,11 @@ import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { requireAuth, requirePage, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
+import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
+import { resolveurPersonnes } from '../../lib/correspondances.ts'
+import { cle } from '../chantiers/import.ts'
+import { typeDepuisFamille } from '../clients/routes.ts'
+import { lireSav } from './import.ts'
 
 export const STATUTS_SAV = ['Ouvert', 'Planifié', 'Résolu', 'Clos'] as const
 export const PRISES_EN_CHARGE_SAV = ['À définir', 'Sous garantie', 'Facturable'] as const
@@ -191,6 +196,147 @@ savRouter.patch('/:id', validate({ params: idParams, body: modificationSchema })
     .catch(introuvable)
   ok(res, toSavDto(d))
 })
+
+/**
+ * Import d'une liste de SAV (fichier Excel brut dans le corps) ; ?simulation=1 : aperçu sans rien écrire.
+ * N° présent : dossier de même n° complété (une cellule vide n'efface rien), sinon créé avec ce n°.
+ * Sans n° : créé avec le n° suivant de l'année, sauf s'il existe déjà (même objet, client et date d'ouverture).
+ * Chantier retrouvé par son n° (son adresse si la ligne n'en a pas), clients absents créés, intervention rattachée par son n°.
+ */
+savRouter.post(
+  '/import',
+  requireRole(Role.DIRECTION, Role.ADMIN, Role.ADCI),
+  express.raw({ type: () => true, limit: '15mb' }),
+  avecCorrespondance('sav'),
+  async (req, res) => {
+    const simulation = req.query.simulation === '1'
+    const { lignes, erreurs, colonnes } = lireSav(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), contexteImport(res).correspondance)
+    contexteImport(res).colonnes = colonnes
+    const [existants, chantiers, clients, interventions] = await Promise.all([
+      prisma.dossierSav.findMany({ select: { id: true, numero: true, objet: true, clientId: true, ouvertLe: true, adresse: true, chantierId: true, responsableId: true, description: true, commentaires: true, statut: true, priseEnCharge: true } }),
+      prisma.chantier.findMany({ select: { id: true, numero: true, clientId: true, adresse: true, codePostal: true, ville: true, categorie: true } }),
+      prisma.client.findMany({ select: { id: true, nom: true } }),
+      prisma.intervention.findMany({ select: { id: true, numero: true, dossierSavId: true } }),
+    ])
+    const parNumero = new Map(existants.map((d) => [d.numero.toUpperCase(), d]))
+    const chantierParCode = new Map(chantiers.map((c) => [c.numero.toUpperCase(), c]))
+    const clientParCle = new Map(clients.map((c) => [cle(c.nom), c.id]))
+    const interventionParNumero = new Map(interventions.map((i) => [i.numero.toUpperCase(), i]))
+    const jour = (d: Date | null) => d?.toISOString().slice(0, 10) ?? ''
+    const empreinte = (objet: string, clientId: string | null, d: Date | null) => `${cle(objet)}|${clientId ?? ''}|${jour(d)}`
+    const dejaSansNumero = new Set(existants.map((d) => empreinte(d.objet, d.clientId, d.ouvertLe)))
+
+    const nouveauxClients = new Map<string, string>()
+    for (const l of lignes) if (l.client && !clientParCle.has(cle(l.client)) && !nouveauxClients.has(cle(l.client))) nouveauxClients.set(cle(l.client), l.client)
+    const { personne, inconnus, enregistrer } = await resolveurPersonnes()
+
+    const creations: typeof lignes = []
+    const misesAJour: { id: string; ligne: (typeof lignes)[number] }[] = []
+    let inchanges = 0
+    for (const l of lignes) {
+      const ex = l.numero ? parNumero.get(l.numero) : undefined
+      if (ex) {
+        misesAJour.push({ id: ex.id, ligne: l })
+        continue
+      }
+      const clientConnu = l.client ? (clientParCle.get(cle(l.client)) ?? null) : (l.chantierCode && chantierParCode.get(l.chantierCode)?.clientId) || null
+      if (!l.numero && dejaSansNumero.has(empreinte(l.objet, clientConnu, l.date))) {
+        inchanges++
+        continue
+      }
+      creations.push(l)
+    }
+    const chantiersAbsents = new Set(lignes.map((l) => l.chantierCode).filter((c): c is string => !!c && !chantierParCode.has(c)))
+    const interventionsAbsentes = new Set(lignes.map((l) => l.intervention).filter((n): n is string => !!n && !interventionParNumero.has(n)))
+
+    if (!simulation) {
+      await enregistrer()
+      if (nouveauxClients.size) {
+        await prisma.client.createMany({ data: [...nouveauxClients.values()].map((nom) => ({ nom, type: typeDepuisFamille(null) })), skipDuplicates: true })
+        for (const c of await prisma.client.findMany({ where: { nom: { in: [...nouveauxClients.values()] } }, select: { id: true, nom: true } })) clientParCle.set(cle(c.nom), c.id)
+      }
+      const userId = res.locals.user!.id
+      const lierIntervention = async (dossierSavId: string, numero: string | null) => {
+        const i = numero ? interventionParNumero.get(numero) : undefined
+        if (i && !i.dossierSavId) await prisma.intervention.update({ where: { id: i.id }, data: { dossierSavId } })
+      }
+      for (const l of creations) {
+        const ch = l.chantierCode ? chantierParCode.get(l.chantierCode) : undefined
+        const data = {
+          objet: l.objet,
+          description: l.description,
+          statut: l.statut,
+          priseEnCharge: l.priseEnCharge,
+          clientId: (l.client && clientParCle.get(cle(l.client))) || ch?.clientId || null,
+          chantierId: ch?.id ?? null,
+          adresse: l.adresse ?? ch?.adresse ?? '',
+          codePostal: l.codePostal ?? (l.adresse ? null : (ch?.codePostal ?? null)),
+          ville: l.ville ?? (l.adresse ? null : (ch?.ville ?? null)),
+          categorie: ch?.categorie ?? null,
+          responsableId: personne(l.responsable),
+          commentaires: l.commentaires,
+          creeParId: userId,
+          ...(l.date && { ouvertLe: l.date }),
+          closLe: l.statut === StatutSav.RESOLU || l.statut === StatutSav.CLOS ? (l.dateCloture ?? l.date ?? new Date()) : null,
+        }
+        // N° du fichier gardé ; sinon le suivant de l'année d'ouverture
+        let d: { id: string; numero: string } | null = null
+        for (let essai = 0; !d; essai++) {
+          try {
+            d = await prisma.dossierSav.create({ data: { ...data, numero: l.numero ?? (await prochainNumeroSav(prisma, l.date ?? new Date())) }, select: { id: true, numero: true } })
+          } catch (err) {
+            if (!(isUniqueViolation(err) && !l.numero && essai < 4)) throw err
+          }
+        }
+        await lierIntervention(d.id, l.intervention)
+      }
+      for (const { id, ligne: l } of misesAJour) {
+        const ch = l.chantierCode ? chantierParCode.get(l.chantierCode) : undefined
+        const clientId = l.client ? clientParCle.get(cle(l.client)) : undefined
+        await prisma.dossierSav.update({
+          where: { id },
+          data: {
+            objet: l.objet,
+            ...(l.description && { description: l.description }),
+            statut: l.statut,
+            ...(l.priseEnCharge !== 'A_DEFINIR' && { priseEnCharge: l.priseEnCharge }),
+            ...(clientId && { clientId }),
+            ...(ch && { chantierId: ch.id }),
+            ...(l.adresse && { adresse: l.adresse, codePostal: l.codePostal, ville: l.ville }),
+            ...(l.responsable && personne(l.responsable) && { responsableId: personne(l.responsable) }),
+            ...(l.commentaires && { commentaires: l.commentaires }),
+            ...(l.date && { ouvertLe: l.date }),
+            ...((l.statut === StatutSav.RESOLU || l.statut === StatutSav.CLOS) && { closLe: l.dateCloture ?? l.date ?? new Date() }),
+          },
+        })
+        await lierIntervention(id, l.intervention)
+      }
+    }
+
+    const fait = simulation ? 'seront' : 'ont été'
+    const notes = [
+      nouveauxClients.size && `${nouveauxClients.size} client(s) absent(s) de la base ${fait} créés : ${[...nouveauxClients.values()].slice(0, 15).join(', ')}${nouveauxClients.size > 15 ? '…' : ''}`,
+      creations.filter((l) => !l.numero).length && `${creations.filter((l) => !l.numero).length} SAV sans n° dans le fichier : ils ${fait} numérotés à la suite (SAV${String(new Date().getFullYear()).slice(2)}-…).`,
+      chantiersAbsents.size && `Chantiers absents de l’application (SAV gardés sans chantier) : ${[...chantiersAbsents].slice(0, 15).join(', ')}`,
+      interventionsAbsentes.size && `Interventions absentes de l’application (non rattachées) : ${[...interventionsAbsentes].slice(0, 15).join(', ')}`,
+      inconnus.size && `Responsables non retrouvés parmi les utilisateurs (laissés vides) : ${[...inconnus].join(', ')}`,
+      inchanges && `${inchanges} SAV sans n° déjà présents (même objet, client et date) : ignorés.`,
+    ].filter((n): n is string => !!n)
+
+    ok(res, {
+      simulation,
+      total: lignes.length + erreurs.length,
+      crees: creations.length,
+      misAJour: misesAJour.length,
+      inchanges,
+      ignores: erreurs.length,
+      renommes: [],
+      erreurs: erreurs.slice(0, 100),
+      notes,
+      apercu: creations.slice(0, 8).map((l) => ({ ligne: l.ligne, code: l.numero ?? 'nouveau n°', nom: l.objet, famille: l.chantierCode, ville: l.client })),
+    })
+  },
+)
 
 /** Rattache une intervention existante (par son n°) au dossier */
 savRouter.post(
