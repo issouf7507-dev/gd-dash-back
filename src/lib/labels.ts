@@ -37,6 +37,8 @@ import {
   StatutFacture,
   StatutDemande,
   BoiteDemande,
+  StatutSav,
+  PriseEnChargeSav,
   StatutImport,
   TypeSuiviDevis,
   TypeClient,
@@ -142,7 +144,7 @@ export const statutImport = mapping<StatutImport, 'À vérifier' | 'Importé' | 
   IGNORE: 'Ignoré',
   ERREUR: 'Erreur',
 })
-export const statutDemande = mapping<StatutDemande, 'À traiter' | 'Devis créé' | 'Intervention créée' | 'Chantier créé' | 'Facture rattachée' | 'Ignorée' | 'Erreur'>({
+export const statutDemande = mapping<StatutDemande, 'À traiter' | 'Devis créé' | 'Intervention créée' | 'Chantier créé' | 'Facture rattachée' | 'Ignorée' | 'Erreur' | 'Dossier SAV'>({
   A_TRAITER: 'À traiter',
   DEVIS_CREE: 'Devis créé',
   INTERVENTION_CREEE: 'Intervention créée',
@@ -150,8 +152,9 @@ export const statutDemande = mapping<StatutDemande, 'À traiter' | 'Devis créé
   FACTURE_RATTACHEE: 'Facture rattachée',
   IGNOREE: 'Ignorée',
   ERREUR: 'Erreur',
+  SAV_RATTACHE: 'Dossier SAV',
 })
-export const boiteDemande = mapping<BoiteDemande, 'Devis' | 'Intervention' | 'Chantier' | 'Facture' | 'Règlement' | 'Relance devis' | 'CR chantier'>({
+export const boiteDemande = mapping<BoiteDemande, 'Devis' | 'Intervention' | 'Chantier' | 'Facture' | 'Règlement' | 'Relance devis' | 'CR chantier' | 'SAV'>({
   DEVIS: 'Devis',
   INTERVENTION: 'Intervention',
   CHANTIER: 'Chantier',
@@ -159,6 +162,18 @@ export const boiteDemande = mapping<BoiteDemande, 'Devis' | 'Intervention' | 'Ch
   REGLEMENT: 'Règlement',
   RELANCE_DEVIS: 'Relance devis',
   CR_CHANTIER: 'CR chantier',
+  SAV: 'SAV',
+})
+export const statutSav = mapping<StatutSav, 'Ouvert' | 'Planifié' | 'Résolu' | 'Clos'>({
+  OUVERT: 'Ouvert',
+  PLANIFIE: 'Planifié',
+  RESOLU: 'Résolu',
+  CLOS: 'Clos',
+})
+export const priseEnChargeSav = mapping<PriseEnChargeSav, 'À définir' | 'Sous garantie' | 'Facturable'>({
+  A_DEFINIR: 'À définir',
+  GARANTIE: 'Sous garantie',
+  FACTURABLE: 'Facturable',
 })
 export const typeClient = mapping<TypeClient, TypeClientLabel>({
   SYNDIC: 'Syndic / Gestionnaire',

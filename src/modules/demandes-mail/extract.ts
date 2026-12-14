@@ -28,7 +28,7 @@ export interface ChampsDemande {
   urgent: boolean
 }
 
-export type Boite = 'Devis' | 'Intervention' | 'Chantier' | 'Facture' | 'Règlement' | 'Relance devis' | 'CR chantier'
+export type Boite = 'Devis' | 'Intervention' | 'Chantier' | 'Facture' | 'Règlement' | 'Relance devis' | 'CR chantier' | 'SAV'
 
 export interface ExtractionDemande {
   estUneDemande: boolean
@@ -110,6 +110,15 @@ const PAIEMENT =
   /avis de (?:paiement|virement|r[èe]glement|domiciliation)|virement (?:effectu[ée]|[ée]mis|bancaire|de \d)|remise de ch[èe]que|lettre[- ]ch[èe]que|\bimpay[ée]e?s?\b|relance (?:de paiement|facture|pour (?:la )?facture)|bon pour paiement|attestation de paiement|mise en paiement|paiement (?:de|du|des) (?:la |votre |vos |notre )?factures?|r[èe]glement (?:de|du|des) (?:la |votre |vos |notre )?factures?/i
 /** Compte rendu de chantier ou de réunion de chantier (lu dans l'objet et le dernier message) */
 const CR_CHANTIER = /compte[- ]rendu (?:de |du )?(?:chantier|r[ée]union)|\bCR (?:de |du )?(?:chantier|r[ée]union)|\bCR\s*n[°o]\s*\d/i
+/**
+ * Service après-vente : le client revient sur des travaux déjà faits (garantie, problème qui persiste ou réapparaît).
+ * Lu dans l'objet et le dernier message seulement : l'historique cité ne compte pas.
+ */
+const SAV_SIGLE = /\bS\.?A\.?V\b/
+const SAV =
+  /service apr[eè]s[- ]vente|parfait ach[eè]vement|garantie (?:d[ée]cennale|biennale|de bon fonctionnement)|sous garantie|malfa[cç]ons?|(?:suite|depuis|apr[eè]s) (?:à |a )?(?:vos|votre|les|la|l['’]|notre) ?(?:travaux|intervention|passage|r[ée]fection|r[ée]paration|pose)\b[^.\n]{0,100}(?:toujours|encore|de nouveau|à nouveau|persiste|r[ée]appar|recommence|revenue?s?|pas r[ée]gl[ée]|pas r[ée]solu)|(?:toujours|encore|de nouveau|à nouveau)[^.\n]{0,40}(?:fuite|infiltration|probl[eè]me)[^.\n]{0,60}(?:malgr[ée]|depuis|apr[eè]s) (?:vos|votre|les|la|l['’]) ?(?:travaux|intervention|passage|r[ée]paration)/i
+/** Le sigle « SAV » ne compte que dans l'objet : dans le texte, c'est souvent une publicité ou une signature de fournisseur */
+export const estSav = (objet: string, dernierMessage: string) => SAV_SIGLE.test(objet) || SAV.test([objet, dernierMessage].join('\n'))
 /** Réponse à une relance de devis : « RE: Relance devis DGD26-0103 » */
 const estReponseRelanceDevis = (objet: string) => /\brelance\b/i.test(objet) && (/\bdevis\b/i.test(objet) || numerosDevisCites(objet).length > 0)
 /** Facture citée : moins fort qu'un paiement, un ordre de service parle souvent de « votre facture » */
@@ -223,6 +232,7 @@ export function boiteDe(texte: string, textePdf = ''): Boite {
   const message = [objet, sansHistorique(corps)].join('\n')
   if (PAIEMENT.test(message)) return 'Règlement'
   if (estReponseRelanceDevis(objet)) return 'Relance devis'
+  if (estSav(objet, sansHistorique(corps))) return 'SAV'
   if (estDemandeDeDevis(objet, corps)) return 'Devis'
   if (PAIEMENT.test(tout)) return 'Règlement'
   if (CR_CHANTIER.test(message)) return 'CR chantier'
