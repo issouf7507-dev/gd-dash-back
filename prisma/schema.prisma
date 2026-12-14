@@ -287,6 +287,8 @@ model Utilisateur {
   fonctions       Json?
   /// Habilitations accordées ou retirées à la personne : { accordes: [], retires: [] }
   droits          Json?
+  /// Signature des mails rédigés dans l'application ; vide : modèle de l'entreprise (réglage mails.signatureDefaut)
+  signatureMail   String?  @db.Text
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

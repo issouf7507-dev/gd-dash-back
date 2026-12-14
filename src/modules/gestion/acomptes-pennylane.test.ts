@@ -268,6 +268,21 @@ describe('acomptes de démarrage', () => {
       ['2020-11', 450, 'Historique'],
       ['2020-12', 450, 'Historique'],
     ])
+    // Site du chantier : chantier portant le numéro, sinon facture d'acompte (site ADCI)
+    const client = await prisma.client.create({ data: { nom: 'CLIENT SITE ACOMPTE' } })
+    const ch = await prisma.chantier.create({
+      data: { clientId: client.id, numero: 'CHT30-0001', adresse: '12 rue de la Paix', codePostal: '75002', ville: 'Paris', categorie: 'COUVERTURE', equipes: '', devisNumeros: [] },
+    })
+    const fa = await prisma.facture.create({
+      data: { numero: 'FGD30-01002', clientId: client.id, situation: 'Acompte', dateFacture: new Date('2030-12-01'), montantTTC: 1080, infosImport: { site: '3 av. Foch, 75116 Paris' } },
+    })
+    const registre = (await direction.get('/api/gestion/acomptes').expect(200)).body.data.acomptes as { facture: string; site: string | null; id: string }[]
+    expect(registre.find((x) => x.facture === 'FGD30-01001')?.site).toBe('12 rue de la Paix, 75002 Paris')
+    expect(registre.find((x) => x.facture === 'FGD30-01002')?.site).toBe('3 av. Foch, 75116 Paris')
+    expect((await direction.get(`/api/gestion/acomptes/${a1.id}`).expect(200)).body.data.site).toBe('12 rue de la Paix, 75002 Paris')
+    await prisma.facture.delete({ where: { id: fa.id } })
+    await prisma.chantier.delete({ where: { id: ch.id } })
+    await prisma.client.delete({ where: { id: client.id } })
     // Réimport : rien de recréé
     expect((await envoi('').expect(200)).body.data.acomptes).toMatchObject({ aCreer: 0, dejaPresents: 2 })
     // Classeur sans feuilles d'acomptes : pas de bloc acomptes
