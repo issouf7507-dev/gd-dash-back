@@ -24,6 +24,7 @@ import { typeDepuisFamille } from '../clients/routes.ts'
 import { avecEquipe, changeValidation, demanderValidation, devisValide, informerDecision, VALIDEURS, validationCreation, valideChantier, verifierValideur, type ChantierAvecEquipe } from './validation.ts'
 import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle as cleImport, lireChantiers } from './import.ts'
 import { resolveurPersonnes } from '../../lib/correspondances.ts'
+import { aControler, verifierHabilitationsExigees } from '../intervenants/habilitations-exigees.ts'
 import { CHAMPS_MARGES_CHANTIER, ignorer, masquer, voitMarges } from '../../lib/confidentiel.ts'
 
 const nombre = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
@@ -369,6 +370,13 @@ chantiersRouter.post('/', canWrite, validate({ body: creationSchema }), async (_
   }
   sansMargesSiNonHabilite(v, user)
   await verifierValideur(v.valideurDemandeId)
+  // Habilitation exigée par la catégorie expirée à la fin du chantier : affectation refusée (E34)
+  await verifierHabilitationsExigees({
+    categorie: v.categorie,
+    date: v.dateFin ?? v.dateDebut,
+    ids: [...(v.technicienId ? [v.technicienId] : []), ...(v.equipeIds ?? [])],
+    technicienId: v.technicienId,
+  })
   lierAuBudget(v)
   const data = { ...toChantierData(v, true), ...validationCreation(user, v.valideurDemandeId) } as Prisma.ChantierUncheckedCreateInput
   const c = await prisma.chantier.create({ data, include: avecEquipe }).catch(mapChantierError)
@@ -391,6 +399,13 @@ chantiersRouter.patch('/:id', canWrite, validate({ params: idParams, body: modif
   if (debut && fin && fin < debut) throw new ValidationError({ body: { fieldErrors: { dateFin: ['La date de fin précède la date de début'] } } })
   verifierPlage({ heureDebut: v.heureDebut === undefined ? avant.heureDebut : v.heureDebut, heureFin: v.heureFin === undefined ? avant.heureFin : v.heureFin })
   await verifierValideur(v.valideurDemandeId)
+  // Habilitation exigée expirée pour une personne qui arrive sur le chantier (ou toute l'équipe si catégorie ou dates changent) : refus (E34)
+  const membres = (technicien: string | null, equipe: string[]) => [...new Set([...(technicien ? [technicien] : []), ...equipe])]
+  const equipeAvant = (avant.equipe ?? []).map((e) => e.id)
+  const avantH = { ids: membres(avant.technicienId, equipeAvant), categorie: categorie.label(avant.categorie), date: isoDate(avant.dateFin) ?? isoDate(avant.dateDebut) }
+  const technicienApres = v.technicienId !== undefined ? v.technicienId : avant.technicienId
+  const apresH = { ids: membres(technicienApres, v.equipeIds ?? equipeAvant), categorie: v.categorie ?? avantH.categorie, date: fin ?? debut }
+  await verifierHabilitationsExigees({ categorie: apresH.categorie, date: apresH.date, ids: aControler(avantH, apresH), technicienId: technicienApres })
   lierAuBudget(v, avant.budget)
   // Équipe, heures, budget ou plage changés par quelqu'un d'autre que la Direction ou l'Admin : à valider de nouveau
   const aRevalider = !valideChantier(user.role) && avant.validation !== ValidationIntervention.A_VALIDER && changeValidation(avant, v)

@@ -1,6 +1,7 @@
 import { CATEGORIES, TYPES_INTERVENANT, type Categorie } from '@gd/shared/types'
 import { alertes, coutHoraire, MODES_TARIF, NATURES_HEURE, THEMES_SUIVI, venteHoraire, type ContratTechnicien, type ModeTarif } from '@gd/shared/techniciens'
 import { profilEmploi } from '@gd/shared/absences'
+import { normaliserHabilitation } from '@gd/shared/habilitations'
 import { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
@@ -16,6 +17,7 @@ import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import { CHAMPS_COUTS_TECHNICIEN, ignorer, masquer, voitCouts as aLesCouts } from '../../lib/confidentiel.ts'
 import { validate } from '../../middleware/validate.ts'
 import { corpsPiece, lireNom, TYPES_AFFICHABLES } from '../interventions/pieces.ts'
+import { CLE_HABILITATIONS_EXIGEES, controlerHabilitations, dateControle, habilitationsExigeesSchema, lireHabilitationsExigees } from './habilitations-exigees.ts'
 import { DOCUMENTS_MAX_PAR_TECHNICIEN, dossierDocuments, ecrireDocument, effacerDocuments } from './documents.ts'
 
 /** Direction et administrateurs : fiche complète (données administratives, documents) et modification */
@@ -191,6 +193,39 @@ intervenantsRouter.get('/', async (_req, res) => {
     include: gestionnaire ? { habilitations: { select: { libelle: true, dateExpiration: true } } } : undefined,
   })
   ok(res, list.map((t) => toIntervenantDto(t, gestionnaire, voitCouts(res.locals.user))))
+})
+
+/** Habilitations exigées par catégorie (E34) : lues par tous, réglées par la Direction et l'Admin (rien d'exigé par défaut) */
+intervenantsRouter.get('/habilitations-exigees', async (_req, res) => {
+  ok(res, await lireHabilitationsExigees())
+})
+
+intervenantsRouter.put('/habilitations-exigees', canWrite, validate({ body: habilitationsExigeesSchema }), async (_req, res) => {
+  const lu = res.locals.body as z.infer<typeof habilitationsExigeesSchema>
+  // Libellés vides ou en double retirés, catégories sans habilitation omises
+  const categories = Object.fromEntries(
+    Object.entries(lu.categories)
+      .map(([c, l = []]) => [c, l.filter((x, k) => l.findIndex((y) => normaliserHabilitation(y) === normaliserHabilitation(x)) === k)] as const)
+      .filter(([, l]) => l.length),
+  )
+  const valeur = { categories, sousTraitants: lu.sousTraitants }
+  await prisma.reglage.upsert({ where: { cle: CLE_HABILITATIONS_EXIGEES }, create: { cle: CLE_HABILITATIONS_EXIGEES, valeur }, update: { valeur } })
+  await prisma.auditLog.create({ data: { userId: res.locals.user!.id, action: 'UPDATE', entite: 'reglage', entiteId: CLE_HABILITATIONS_EXIGEES, changements: { valeur } } })
+  ok(res, await lireHabilitationsExigees())
+})
+
+/**
+ * Contrôle des habilitations exigées (E34) avant l'enregistrement d'une intervention ou d'un chantier :
+ * personnes à qui manque une habilitation exigée par la catégorie à la date des travaux (liste vide : rien à signaler).
+ */
+const controleSchema = z.object({
+  categorie: z.enum(CATEGORIES),
+  date: z.iso.date().nullable().default(null),
+  ids: z.array(z.string().min(1)).max(50).default([]),
+})
+intervenantsRouter.post('/controle-habilitations', validate({ body: controleSchema }), async (_req, res) => {
+  const { categorie, date, ids } = res.locals.body as z.infer<typeof controleSchema>
+  ok(res, { date: dateControle(date), refus: await controlerHabilitations(categorie, date, ids) })
 })
 
 const idsSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) })
