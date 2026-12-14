@@ -11,6 +11,7 @@ import { logger } from '../../lib/logger.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { aLaPage, requireAuth, requirePage, requireRole } from '../../middleware/auth.ts'
+import { creerDossierSav, rattacherMailSav, savSchema, toSavDto, type SavInput } from '../sav/routes.ts'
 import type { NextFunction, Request, Response } from 'express'
 import { validate } from '../../middleware/validate.ts'
 import { toDevisDto } from '../devis/dto.ts'
@@ -82,7 +83,7 @@ demandesDevisRouter.use(requireAuth, accesDemandes)
 const gestionSeulement = requirePage('demandes')
 
 const idParams = z.object({ id: z.string().min(1) })
-const BOITES = ['Devis', 'Intervention', 'Chantier', 'Facture', 'Règlement', 'Relance devis', 'CR chantier'] as const
+const BOITES = ['Devis', 'Intervention', 'Chantier', 'Facture', 'Règlement', 'Relance devis', 'CR chantier', 'SAV'] as const
 
 /** Les mails pas encore rangés (reçus avant les demandes d'intervention) sont dans la boîte Devis. */
 const boiteDe = (d: Pick<DemandeMail, 'boite'>) => boiteDemande.label(d.boite ?? BoiteDemande.DEVIS)
@@ -95,6 +96,7 @@ function verifierNonTraitee(d: DemandeMail) {
   if (d.statut === StatutDemande.INTERVENTION_CREEE) throw new ConflictError('L’intervention de cette demande a déjà été créée')
   if (d.statut === StatutDemande.CHANTIER_CREE) throw new ConflictError('Le chantier de cette demande a déjà été créé')
   if (d.statut === StatutDemande.FACTURE_RATTACHEE) throw new ConflictError('Ce mail est déjà rattaché à une facture')
+  if (d.statut === StatutDemande.SAV_RATTACHE) throw new ConflictError('Ce mail est déjà rattaché à un dossier SAV')
 }
 
 /** Délai écoulé (à traiter) ou délai de traitement (traitée), en jours ouvrés ; retard : demande suivie à traiter au-delà du délai attendu. */
@@ -130,6 +132,7 @@ function toDemandeDto(d: DemandeMail, maintenant = new Date(), limite = limiteRe
     factureId: d.factureId,
     boite: boiteDe(d),
     interventionId: d.interventionId,
+    dossierSavId: d.dossierSavId,
     // Le nom du fichier stocké reste côté serveur : le front télécharge par index
     pieces: (d.pieces as unknown as PieceStockee[]).map((p) => ({ nom: p.nom, type: p.type })),
     erreur: d.erreur,
@@ -154,7 +157,7 @@ async function trouver(id: string) {
 const aTraiter = async (userId: string) => {
   const compter = (boite: (typeof BOITES)[number]) => prisma.demandeMail.count({ where: { statut: StatutDemande.A_TRAITER, ...dansBoite(boite) } })
   const retard = enRetard()
-  const [devis, interventions, chantiers, factures, reglements, relancesDevis, crChantiers, mesDemandes, retards, mesRetards] = await Promise.all([
+  const [devis, interventions, chantiers, factures, reglements, relancesDevis, crChantiers, sav, mesDemandes, retards, mesRetards] = await Promise.all([
     compter('Devis'),
     compter('Intervention'),
     compter('Chantier'),
@@ -162,6 +165,7 @@ const aTraiter = async (userId: string) => {
     compter('Règlement'),
     compter('Relance devis'),
     compter('CR chantier'),
+    compter('SAV'),
     prisma.demandeMail.count({ where: { statut: StatutDemande.A_TRAITER, affecteAId: userId } }),
     prisma.demandeMail.count({ where: retard }),
     prisma.demandeMail.count({ where: { AND: [retard, { affecteAId: userId }] } }),
@@ -174,6 +178,7 @@ const aTraiter = async (userId: string) => {
     aTraiterReglements: reglements,
     aTraiterRelancesDevis: relancesDevis,
     aTraiterCrChantiers: crChantiers,
+    aTraiterSav: sav,
     mesDemandes,
     enRetard: retards,
     mesRetards,
@@ -304,6 +309,7 @@ const CHEMIN_BOITE: Record<(typeof BOITES)[number], string> = {
   Règlement: '/factures/reglements-recus',
   'Relance devis': '/devis/relances-recues',
   'CR chantier': '/chantiers/comptes-rendus',
+  SAV: '/sav/demandes-recues',
 }
 
 /** Prévient par email la personne à qui l'on vient d'affecter des demandes. Renvoie faux si le serveur n'envoie pas d'emails. */
@@ -714,6 +720,25 @@ demandesDevisRouter.post('/:id/lier-intervention', validate({ params: idParams, 
   const i = await prisma.intervention.findUnique({ where: interventionId ? { id: interventionId } : { numero: numero! }, select: { id: true } })
   if (!i) throw new NotFoundError(numero ? `Aucune intervention n° ${numero}` : 'Intervention introuvable')
   await marquerTraitee(prisma, d.id, { statut: StatutDemande.INTERVENTION_CREEE, interventionId: i.id, traiteParId: res.locals.user!.id, traiteLe: new Date() })
+  ok(res, toDemandeDto(await trouver(d.id)))
+})
+
+/** Ouvre un dossier SAV à partir du mail (boîte SAV) ; le mail y est rattaché. */
+demandesDevisRouter.post('/:id/creer-sav', validate({ params: idParams, body: savSchema }), async (_req, res) => {
+  const d = await trouver(res.locals.params.id)
+  verifierNonTraitee(d)
+  const userId = res.locals.user!.id
+  const sav = await creerDossierSav(res.locals.body as SavInput, userId, (tx, dossier) => rattacherMailSav(tx, d.id, dossier.id, userId))
+  ok(res, toSavDto(sav), { status: 201 })
+})
+
+/** Rattache le mail à un dossier SAV existant (relance du client, nouveau signalement…). */
+demandesDevisRouter.post('/:id/lier-sav', validate({ params: idParams, body: z.object({ dossierSavId: z.string().min(1, 'Choisissez un dossier SAV') }) }), async (_req, res) => {
+  const d = await trouver(res.locals.params.id)
+  verifierNonTraitee(d)
+  const { dossierSavId } = res.locals.body as { dossierSavId: string }
+  if (!(await prisma.dossierSav.findUnique({ where: { id: dossierSavId }, select: { id: true } }))) throw new NotFoundError('Dossier SAV introuvable')
+  await rattacherMailSav(prisma, d.id, dossierSavId, res.locals.user!.id)
   ok(res, toDemandeDto(await trouver(d.id)))
 })
 

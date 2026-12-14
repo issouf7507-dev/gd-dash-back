@@ -5,7 +5,7 @@ import express, { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
 import type { Intervention, PieceIntervention, Prisma } from '../../generated/prisma/client.ts'
-import { ValidationIntervention } from '../../generated/prisma/client.ts'
+import { StatutSav, ValidationIntervention } from '../../generated/prisma/client.ts'
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { defini, erreurEcriture } from '../../lib/crud.ts'
 import { isoDate, toDate } from '../../lib/dates.ts'
@@ -58,6 +58,7 @@ export const toInterventionDto = (i: AvecEquipe) => ({
   numeroFacture: i.numeroFacture,
   numeroDevis: i.numeroDevis,
   devisADCI: i.devisADCI,
+  dossierSavId: i.dossierSavId,
   commentaires: i.commentaires,
   /** Contrat d'entretien ; contratCode : code lu à l'import tant que le contrat n'existe pas */
   contratId: i.contratId,
@@ -116,6 +117,8 @@ export const interventionSchema = z.object({
   numeroDevis: texte(50).nullable().default(null),
   devisADCI: z.boolean().default(false),
   contratId: z.string().min(1).nullable().default(null),
+  /** Dossier SAV dont l'intervention découle */
+  dossierSavId: z.string().min(1).nullable().default(null),
   commentaires: texte(10_000).default(''),
 })
 export type InterventionInput = z.infer<typeof interventionSchema>
@@ -219,6 +222,8 @@ interventionsRouter.post('/', canWrite, validate({ body: interventionSchema }), 
   verifierPlage(res.locals.body as Input)
   const data = { ...(await toInterventionData(res.locals.body as Input, true)), ...validationCreation(user) } as Prisma.InterventionUncheckedCreateInput
   const i = await prisma.intervention.create({ data, include: avecEquipe }).catch(mapInterventionError)
+  // Dossier SAV encore ouvert : il passe « Planifié »
+  if (i.dossierSavId) await prisma.dossierSav.updateMany({ where: { id: i.dossierSavId, statut: StatutSav.OUVERT }, data: { statut: StatutSav.PLANIFIE } })
   if (i.validation === ValidationIntervention.A_VALIDER) await demanderValidation(i, user, false)
   // Tâche « Affecter les ressources » tant qu'il manque la date ou le technicien
   await regleAffectationIntervention(i)

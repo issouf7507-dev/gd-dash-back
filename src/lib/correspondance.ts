@@ -10,7 +10,7 @@ import { cle } from '../modules/chantiers/import.ts'
 /** Champ → texte de l'en-tête choisi dans le fichier ; null : colonne ignorée */
 export type Correspondance = Record<string, string | null>
 
-export const TYPES_CORRESPONDANCE = ['devis', 'chantiers', 'interventions', 'factures', 'contrats', 'clients', 'fournisseurs', 'acomptes'] as const
+export const TYPES_CORRESPONDANCE = ['devis', 'chantiers', 'interventions', 'factures', 'contrats', 'clients', 'fournisseurs', 'acomptes', 'sav'] as const
 export type TypeCorrespondance = (typeof TYPES_CORRESPONDANCE)[number]
 
 /** Colonnes d'un import, renvoyées à l'écran pour la correspondance */
