@@ -111,18 +111,22 @@ describe('habilitation « marges » appliquée par l’API (E51)', () => {
       expect(c.montantMarcheHT).toBe(100_000)
       expect(c.heuresPrevues).toBe(500)
       // Rien de la grille (étude, réalisé, marge) ne transparaît ailleurs dans la réponse
-      const texte = JSON.stringify(c)
-      expect(texte).not.toContain('70000')
-      expect(texte).not.toContain('12000')
+      // (valeurs comparées une à une : un identifiant généré peut contenir ces chiffres)
+      const valeurs = Object.values(c)
+      expect(valeurs).not.toContain(70_000)
+      expect(valeurs).not.toContain(12_000)
+      expect(JSON.stringify(c)).not.toMatch(/"(etude|realise|engagement|margeNette)"/)
     }
   })
 
   it('sans le droit : une modification ne vide ni ne change les déboursés, la réponse les masque', async () => {
     const r = await agents.mael
       .patch(`/api/chantiers/${ids.chantier}`)
-      .send({ designation: 'Réfection toiture', deboursePrevu: null, debourseReel: 1, budgetSousTraitance: null, budgetAlloue: null, budget: { avancement: 0, etude: {}, avenants: {}, engagement: {}, realise: {} } })
+      .send({ designation: 'Réfection toiture', montantMarcheHT: 1, deboursePrevu: null, debourseReel: 1, budgetSousTraitance: null, budgetAlloue: null, budget: { avancement: 0, etude: {}, avenants: {}, engagement: {}, realise: {} } })
       .expect(200)
     expect(r.body.data.designation).toBe('Réfection toiture')
+    // Le marché suit la grille budgétaire enregistrée : il ne change pas sans l'habilitation
+    expect(r.body.data.montantMarcheHT).toBe(100_000)
     for (const champ of CHAMPS_MARGES) expect(r.body.data[champ]).toBeNull()
     const enBase = await prisma.chantier.findUniqueOrThrow({ where: { id: ids.chantier } })
     expect(Number(enBase.deboursePrevu)).toBe(70_000)

@@ -383,6 +383,8 @@ chantiersRouter.patch('/:id', canWrite, validate({ params: idParams, body: modif
   const v = sansMargesSiNonHabilite(res.locals.body as Partial<Input>, user)
   const avant = await prisma.chantier.findUnique({ where: { id }, include: avecEquipe })
   if (!avant) throw new NotFoundError('Chantier introuvable')
+  // Marché tiré de la grille budgétaire, invisible sans l'habilitation « marges » : il reste celui de la grille
+  if (avant.budget && !voitMarges(user)) delete v.montantMarcheHT
   // Plage complète après modification (un seul des deux champs peut être envoyé)
   const debut = v.dateDebut !== undefined ? v.dateDebut : isoDate(avant.dateDebut)
   const fin = v.dateFin !== undefined ? v.dateFin : isoDate(avant.dateFin)
