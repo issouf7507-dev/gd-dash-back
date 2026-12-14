@@ -24,6 +24,7 @@ import { driveRouter } from './modules/drive/routes.ts'
 import { numerosRouter } from './modules/numeros/routes.ts'
 import { repriseRouter } from './modules/reprise/routes.ts'
 import { reglagesRouter } from './modules/reglages/routes.ts'
+import { signaturesRouter } from './modules/signatures/routes.ts'
 import { tachesRouter } from './modules/taches/routes.ts'
 import { immeublesApresEcriture } from './modules/immeubles/auto.ts'
 import { immeublesRouter } from './modules/immeubles/routes.ts'
@@ -67,4 +68,5 @@ apiRouter.use('/notifications', notificationsRouter)
 apiRouter.use('/numeros', numerosRouter)
 apiRouter.use('/reprise', repriseRouter)
 apiRouter.use('/reglages', reglagesRouter)
+apiRouter.use('/signatures', signaturesRouter)
 apiRouter.use('/taches', tachesRouter)
