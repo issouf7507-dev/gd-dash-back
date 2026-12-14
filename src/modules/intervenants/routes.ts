@@ -13,6 +13,7 @@ import { isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { CHAMPS_COUTS_TECHNICIEN, ignorer, masquer, voitCouts as aLesCouts } from '../../lib/confidentiel.ts'
 import { validate } from '../../middleware/validate.ts'
 import { corpsPiece, lireNom, TYPES_AFFICHABLES } from '../interventions/pieces.ts'
 import { DOCUMENTS_MAX_PAR_TECHNICIEN, dossierDocuments, ecrireDocument, effacerDocuments } from './documents.ts'
@@ -20,8 +21,11 @@ import { DOCUMENTS_MAX_PAR_TECHNICIEN, dossierDocuments, ecrireDocument, effacer
 /** Direction et administrateurs : fiche complète (données administratives, documents) et modification */
 const estGestionnaire = (u: Utilisateur | undefined) => u?.role === Role.DIRECTION || u?.role === Role.ADMIN
 const aujourdhui = () => new Date().toISOString().slice(0, 10)
-/** Coût horaire et prix de vente (choix d'une équipe) : aussi les chargés d'affaires, qui suivent les budgets */
-const voitCouts = (u: Utilisateur | undefined) => estGestionnaire(u) || u?.role === Role.CHARGE_AFFAIRES
+/**
+ * Coût horaire et prix de vente (choix d'une équipe) : aussi les chargés d'affaires, qui suivent les budgets ;
+ * et seulement avec l'habilitation « Coûts et coefficients » (E51, appliquée par l'API).
+ */
+const voitCouts = (u: Utilisateur | undefined) => (estGestionnaire(u) || u?.role === Role.CHARGE_AFFAIRES) && aLesCouts(u)
 
 const decimal = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
 const contratDto = (t: Intervenant): ContratTechnicien => ({
@@ -59,7 +63,8 @@ export const toIntervenantDto = (t: AvecHabilitations, gestionnaire = false, cou
   vehiculeType: t.vehiculeType,
   vehiculeImmatriculation: t.vehiculeImmatriculation,
   heuresHebdo: Number(t.heuresHebdo),
-  ...(gestionnaire && { contrat: contratDto(t) }),
+  // Taux, coefficient de charges, prix de vente et indemnités : null sans l'habilitation « coûts »
+  ...(gestionnaire && { contrat: couts ? contratDto(t) : masquer(contratDto(t), CHAMPS_COUTS_TECHNICIEN) }),
   ...(couts && { coutHoraire: coutHoraire(contratDto(t), Number(t.heuresHebdo)), venteHoraire: venteHoraire(contratDto(t), Number(t.heuresHebdo)) }),
   ...(gestionnaire && t.habilitations && { alertes: alertes(administratifDto(t), habilitationsDto(t.habilitations), aujourdhui()).length }),
 })
@@ -143,6 +148,9 @@ const updateSchema = z.object(
 ) as unknown as ReturnType<typeof createSchema.partial>
 type Input = Partial<z.infer<typeof createSchema>>
 
+/** Écriture sans l'habilitation « coûts » : taux, coefficient, prix de vente et indemnités envoyés sont ignorés */
+const sansCoutsSiNonHabilite = (v: Input, u: Utilisateur | undefined) => (aLesCouts(u) ? v : ignorer(v, CHAMPS_COUTS_TECHNICIEN))
+
 const toData = ({ type, dateEntree, dateNaissance, titreSejourExpiration, autorisationTravailExpiration, visiteMedicaleDerniere, visiteMedicaleProchaine, ...v }: Input) =>
   defini({
     ...v,
@@ -192,17 +200,17 @@ intervenantsRouter.post('/supprimer', canWrite, validate({ body: idsSchema }), a
 })
 
 intervenantsRouter.post('/', canWrite, validate({ body: createSchema }), async (_req, res) => {
-  const t = await prisma.intervenant.create({ data: toData(res.locals.body as Input) as Prisma.IntervenantCreateInput }).catch(conflict)
-  ok(res, toIntervenantDto(t, true), { status: 201 })
+  const t = await prisma.intervenant.create({ data: toData(sansCoutsSiNonHabilite(res.locals.body as Input, res.locals.user)) as Prisma.IntervenantCreateInput }).catch(conflict)
+  ok(res, toIntervenantDto(t, true, voitCouts(res.locals.user)), { status: 201 })
 })
 
 intervenantsRouter.patch('/:id', canWrite, validate({ params: idParams, body: updateSchema }), async (_req, res) => {
   const id = res.locals.params.id as string
   await existe(id)
   const t = await prisma.intervenant
-    .update({ where: { id }, data: toData(res.locals.body as Input), include: { habilitations: { select: { libelle: true, dateExpiration: true } } } })
+    .update({ where: { id }, data: toData(sansCoutsSiNonHabilite(res.locals.body as Input, res.locals.user)), include: { habilitations: { select: { libelle: true, dateExpiration: true } } } })
     .catch(conflict)
-  ok(res, toIntervenantDto(t, true))
+  ok(res, toIntervenantDto(t, true, voitCouts(res.locals.user)))
 })
 
 intervenantsRouter.delete('/:id', canWrite, validate({ params: idParams }), async (_req, res) => {

@@ -17,7 +17,7 @@ import { validate } from '../../middleware/validate.ts'
 import { toDevisDto } from '../devis/dto.ts'
 import { devisSchema, verifierPlage, type DevisInput } from '../devis/schema.ts'
 import { prevenirAffectesDevis } from '../devis/affectation.ts'
-import { chantierSchema, mapChantierError, toChantierDto, type ChantierInput } from '../chantiers/routes.ts'
+import { chantierDtoPour, chantierSchema, mapChantierError, sansMargesSiNonHabilite, type ChantierInput } from '../chantiers/routes.ts'
 import { interventionSchema, mapInterventionError, toInterventionDto, type InterventionInput } from '../interventions/routes.ts'
 import { envoiParServeur, expediteur, envoyerMail, repondreMail, type PieceJointe } from '../../lib/envoi-mail.ts'
 import { htmlAffectation, objetAffectation, texteAffectation } from './mail-affectation.ts'
@@ -691,8 +691,10 @@ demandesDevisRouter.post(
     const d = await trouver(res.locals.params.id)
     verifierNonTraitee(d)
     const { observation, ...chantier } = res.locals.body as ChantierInput & { observation: string }
+    // Sans l'habilitation « marges » : déboursés et budget envoyés ignorés, et masqués dans la réponse (E51)
+    sansMargesSiNonHabilite(chantier, res.locals.user)
     const c = await creerChantierDepuisDemande(d.id, chantier, observation, res.locals.user!).catch(mapChantierError)
-    ok(res, toChantierDto(c), { status: 201 })
+    ok(res, chantierDtoPour(res.locals.user)(c), { status: 201 })
   },
 )
 
