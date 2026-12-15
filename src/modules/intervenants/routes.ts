@@ -1,6 +1,7 @@
 import { CATEGORIES, TYPES_INTERVENANT, type Categorie } from '@gd/shared/types'
 import { alertes, coutHoraire, MODES_TARIF, NATURES_HEURE, THEMES_SUIVI, venteHoraire, type ContratTechnicien, type ModeTarif } from '@gd/shared/techniciens'
 import { profilEmploi } from '@gd/shared/absences'
+import { normaliserHabilitation } from '@gd/shared/habilitations'
 import { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
@@ -13,18 +14,23 @@ import { isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { requireAuth, requireRole } from '../../middleware/auth.ts'
+import { CHAMPS_COUTS_TECHNICIEN, ignorer, masquer, voitCouts as aLesCouts } from '../../lib/confidentiel.ts'
 import { validate } from '../../middleware/validate.ts'
 import { corpsPiece, lireNom, TYPES_AFFICHABLES } from '../interventions/pieces.ts'
+import { CLE_HABILITATIONS_EXIGEES, controlerHabilitations, dateControle, habilitationsExigeesSchema, lireHabilitationsExigees } from './habilitations-exigees.ts'
 import { DOCUMENTS_MAX_PAR_TECHNICIEN, dossierDocuments, ecrireDocument, effacerDocuments } from './documents.ts'
 
 /** Direction et administrateurs : fiche complète (données administratives, documents) et modification */
 const estGestionnaire = (u: Utilisateur | undefined) => u?.role === Role.DIRECTION || u?.role === Role.ADMIN
 const aujourdhui = () => new Date().toISOString().slice(0, 10)
-/** Coût horaire et prix de vente (choix d'une équipe) : aussi les chargés d'affaires, qui suivent les budgets */
-const voitCouts = (u: Utilisateur | undefined) => estGestionnaire(u) || u?.role === Role.CHARGE_AFFAIRES
+/**
+ * Coût horaire et prix de vente (choix d'une équipe) : aussi les chargés d'affaires, qui suivent les budgets ;
+ * et seulement avec l'habilitation « Coûts et coefficients » (E51, appliquée par l'API).
+ */
+const voitCouts = (u: Utilisateur | undefined) => (estGestionnaire(u) || u?.role === Role.CHARGE_AFFAIRES) && aLesCouts(u)
 
 const decimal = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
-const contratDto = (t: Intervenant): ContratTechnicien => ({
+export const contratDto = (t: Intervenant): ContratTechnicien => ({
   contrat: t.contrat,
   categorieSalarie: t.categorieSalarie,
   qualification: t.qualification,
@@ -59,7 +65,8 @@ export const toIntervenantDto = (t: AvecHabilitations, gestionnaire = false, cou
   vehiculeType: t.vehiculeType,
   vehiculeImmatriculation: t.vehiculeImmatriculation,
   heuresHebdo: Number(t.heuresHebdo),
-  ...(gestionnaire && { contrat: contratDto(t) }),
+  // Taux, coefficient de charges, prix de vente et indemnités : null sans l'habilitation « coûts »
+  ...(gestionnaire && { contrat: couts ? contratDto(t) : masquer(contratDto(t), CHAMPS_COUTS_TECHNICIEN) }),
   ...(couts && { coutHoraire: coutHoraire(contratDto(t), Number(t.heuresHebdo)), venteHoraire: venteHoraire(contratDto(t), Number(t.heuresHebdo)) }),
   ...(gestionnaire && t.habilitations && { alertes: alertes(administratifDto(t), habilitationsDto(t.habilitations), aujourdhui()).length }),
 })
@@ -143,6 +150,9 @@ const updateSchema = z.object(
 ) as unknown as ReturnType<typeof createSchema.partial>
 type Input = Partial<z.infer<typeof createSchema>>
 
+/** Écriture sans l'habilitation « coûts » : taux, coefficient, prix de vente et indemnités envoyés sont ignorés */
+const sansCoutsSiNonHabilite = (v: Input, u: Utilisateur | undefined) => (aLesCouts(u) ? v : ignorer(v, CHAMPS_COUTS_TECHNICIEN))
+
 const toData = ({ type, dateEntree, dateNaissance, titreSejourExpiration, autorisationTravailExpiration, visiteMedicaleDerniere, visiteMedicaleProchaine, ...v }: Input) =>
   defini({
     ...v,
@@ -185,6 +195,39 @@ intervenantsRouter.get('/', async (_req, res) => {
   ok(res, list.map((t) => toIntervenantDto(t, gestionnaire, voitCouts(res.locals.user))))
 })
 
+/** Habilitations exigées par catégorie (E34) : lues par tous, réglées par la Direction et l'Admin (rien d'exigé par défaut) */
+intervenantsRouter.get('/habilitations-exigees', async (_req, res) => {
+  ok(res, await lireHabilitationsExigees())
+})
+
+intervenantsRouter.put('/habilitations-exigees', canWrite, validate({ body: habilitationsExigeesSchema }), async (_req, res) => {
+  const lu = res.locals.body as z.infer<typeof habilitationsExigeesSchema>
+  // Libellés vides ou en double retirés, catégories sans habilitation omises
+  const categories = Object.fromEntries(
+    Object.entries(lu.categories)
+      .map(([c, l = []]) => [c, l.filter((x, k) => l.findIndex((y) => normaliserHabilitation(y) === normaliserHabilitation(x)) === k)] as const)
+      .filter(([, l]) => l.length),
+  )
+  const valeur = { categories, sousTraitants: lu.sousTraitants }
+  await prisma.reglage.upsert({ where: { cle: CLE_HABILITATIONS_EXIGEES }, create: { cle: CLE_HABILITATIONS_EXIGEES, valeur }, update: { valeur } })
+  await prisma.auditLog.create({ data: { userId: res.locals.user!.id, action: 'UPDATE', entite: 'reglage', entiteId: CLE_HABILITATIONS_EXIGEES, changements: { valeur } } })
+  ok(res, await lireHabilitationsExigees())
+})
+
+/**
+ * Contrôle des habilitations exigées (E34) avant l'enregistrement d'une intervention ou d'un chantier :
+ * personnes à qui manque une habilitation exigée par la catégorie à la date des travaux (liste vide : rien à signaler).
+ */
+const controleSchema = z.object({
+  categorie: z.enum(CATEGORIES),
+  date: z.iso.date().nullable().default(null),
+  ids: z.array(z.string().min(1)).max(50).default([]),
+})
+intervenantsRouter.post('/controle-habilitations', validate({ body: controleSchema }), async (_req, res) => {
+  const { categorie, date, ids } = res.locals.body as z.infer<typeof controleSchema>
+  ok(res, { date: dateControle(date), refus: await controlerHabilitations(categorie, date, ids) })
+})
+
 const idsSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) })
 intervenantsRouter.post('/supprimer', canWrite, validate({ body: idsSchema }), async (_req, res) => {
   const { count } = await supprimer((res.locals.body as z.infer<typeof idsSchema>).ids)
@@ -192,17 +235,17 @@ intervenantsRouter.post('/supprimer', canWrite, validate({ body: idsSchema }), a
 })
 
 intervenantsRouter.post('/', canWrite, validate({ body: createSchema }), async (_req, res) => {
-  const t = await prisma.intervenant.create({ data: toData(res.locals.body as Input) as Prisma.IntervenantCreateInput }).catch(conflict)
-  ok(res, toIntervenantDto(t, true), { status: 201 })
+  const t = await prisma.intervenant.create({ data: toData(sansCoutsSiNonHabilite(res.locals.body as Input, res.locals.user)) as Prisma.IntervenantCreateInput }).catch(conflict)
+  ok(res, toIntervenantDto(t, true, voitCouts(res.locals.user)), { status: 201 })
 })
 
 intervenantsRouter.patch('/:id', canWrite, validate({ params: idParams, body: updateSchema }), async (_req, res) => {
   const id = res.locals.params.id as string
   await existe(id)
   const t = await prisma.intervenant
-    .update({ where: { id }, data: toData(res.locals.body as Input), include: { habilitations: { select: { libelle: true, dateExpiration: true } } } })
+    .update({ where: { id }, data: toData(sansCoutsSiNonHabilite(res.locals.body as Input, res.locals.user)), include: { habilitations: { select: { libelle: true, dateExpiration: true } } } })
     .catch(conflict)
-  ok(res, toIntervenantDto(t, true))
+  ok(res, toIntervenantDto(t, true, voitCouts(res.locals.user)))
 })
 
 intervenantsRouter.delete('/:id', canWrite, validate({ params: idParams }), async (_req, res) => {
