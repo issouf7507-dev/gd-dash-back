@@ -15,6 +15,7 @@ import { lignesFactureRouter } from './modules/factures/lignes.ts'
 import { contratsRouter } from './modules/contrats/routes.ts'
 import { savRouter } from './modules/sav/routes.ts'
 import { rapportsRouter } from './modules/rapports/routes.ts'
+import { rapportsPhotoRouter } from './modules/rapports-photo/routes.ts'
 import { retenuesRouter } from './modules/retenues/routes.ts'
 import { importsDevisRouter } from './modules/import-mail/routes.ts'
 import { healthRouter } from './modules/health/routes.ts'
@@ -68,6 +69,8 @@ apiRouter.use('/contrats', contratsRouter)
 apiRouter.use('/sav', savRouter)
 // Rapports d'intervention reçus : correction tracée et transfert en facture brouillon (E06)
 apiRouter.use('/rapports', rapportsRouter)
+// Rapports photo composés au bureau (document client sans prix, jamais de devis ni de facture)
+apiRouter.use('/rapports-photo', rapportsPhotoRouter)
 // Les relances partagent le préfixe /factures (POST /factures/:id/relances, GET /factures/relances/envoi)
 apiRouter.use('/factures', relancesRouter)
 apiRouter.use('/factures-achat', facturesAchatRouter)

@@ -349,6 +349,8 @@ model Utilisateur {
   interventionsValidees   Intervention[]              @relation("InterventionsValidees")
   equipes                 Equipe[]
   correspondancesOrigine  CorrespondanceUtilisateur[]
+  rapportsPhotoSuivis     RapportPhoto[]              @relation("RapportPhotoSuiviPar")
+  rapportsPhotoCrees      RapportPhoto[]              @relation("RapportPhotoCreePar")
 
   @@map("utilisateurs")
 }
@@ -634,6 +636,7 @@ model Devis {
   /// Historique : demande de validation, validation, refus, envoi, relances
   suivi                 SuiviDevis[]
   dossiersSav           DossierSav[]
+  rapportsPhoto         RapportPhoto[]
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
 
@@ -727,6 +730,8 @@ model Intervention {
   dossierSav        DossierSav?            @relation(fields: [dossierSavId], references: [id], onDelete: SetNull)
   /// Rapport du technicien : version d'origine, version corrigée tracée, transfert en facture (E06)
   rapport           RapportIntervention?
+  /// Rapports photo composés au bureau (document client, sans prix)
+  rapportsPhoto     RapportPhoto[]
   createdAt         DateTime               @default(now())
   updatedAt         DateTime               @updatedAt
 
@@ -822,6 +827,7 @@ model Chantier {
   /// Grille budgétaire (étude, avenants, engagement, réalisé par mois) : voir @gd/shared/budget
   budget                 Json?
   dossiersSav            DossierSav[]
+  rapportsPhoto          RapportPhoto[]
   retenuesGarantie       RetenueGarantie[]
   createdAt              DateTime               @default(now())
   updatedAt              DateTime               @updatedAt
@@ -2100,4 +2106,85 @@ model CorrectionRapport {
 
   @@index([rapportId, version])
   @@map("corrections_rapport")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Rapports photo composés au bureau (demande GD Couverture du 15/12/2026)
+// Document client sans prix : ne crée ni devis ni facture et ne change aucun statut commercial (émis dans ADCI).
+// ─────────────────────────────────────────────────────────────
+
+enum ModeleRapportPhoto {
+  AVANT_APRES @map("Avant / Après")
+  SYNTHESE    @map("Synthèse de visite")
+  DETAIL      @map("Détail technique")
+}
+
+/// Brouillon dans ce lot ; validation par le responsable et diffusion au lot suivant
+enum StatutRapportPhoto {
+  BROUILLON @map("Brouillon")
+}
+
+/// Rapport photo : rattaché à une intervention (obligatoire), à un devis (facultatif), plus tard à un chantier.
+/// Client, site, OS et date sont repris de l'intervention à la création puis modifiables (relus par le bureau).
+model RapportPhoto {
+  id             String             @id @default(cuid())
+  interventionId String
+  intervention   Intervention       @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+  devisId        String?
+  devis          Devis?             @relation(fields: [devisId], references: [id], onDelete: SetNull)
+  chantierId     String?
+  chantier       Chantier?          @relation(fields: [chantierId], references: [id], onDelete: SetNull)
+  statut         StatutRapportPhoto @default(BROUILLON)
+  /// N° de version (archivage des versions validées au lot suivant)
+  version        Int                @default(1)
+  modele         ModeleRapportPhoto @default(SYNTHESE)
+  /// Rangées de photos par page : 1 ou 2
+  rangeesParPage Int                @default(2)
+  objet          String             @db.VarChar(500)
+  clientNom      String             @db.VarChar(191)
+  /// Site exact (adresse complète)
+  site           String             @db.VarChar(500)
+  /// Ordre de service du client : repris d'un mail rattaché à l'intervention, jamais inventé
+  ordreService   String?            @db.VarChar(100)
+  datePassage    DateTime?          @db.Date
+  contexte       String             @db.Text
+  conclusion     String             @db.Text
+  /// « Affaire suivie par » : utilisateur GKF, fonction et coordonnées professionnelles imprimées
+  suiviParId     String?
+  suiviPar       Utilisateur?       @relation("RapportPhotoSuiviPar", fields: [suiviParId], references: [id], onDelete: SetNull)
+  suiviNom       String             @default("") @db.VarChar(200)
+  suiviFonction  String             @default("") @db.VarChar(100)
+  suiviTelephone String             @default("") @db.VarChar(30)
+  suiviEmail     String             @default("") @db.VarChar(191)
+  creeParId      String?
+  creePar        Utilisateur?       @relation("RapportPhotoCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
+  photos         PhotoRapport[]
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  @@index([interventionId])
+  @@index([devisId])
+  @@index([chantierId])
+  @@index([statut])
+  @@map("rapports_photo")
+}
+
+/// Photo d'un rapport : fichier sur disque (RAPPORTS_PHOTO_STOCKAGE) sous un nom aléatoire ; étape et commentaire
+/// restent attachés à la photo quand on la déplace
+model PhotoRapport {
+  id          String       @id @default(cuid())
+  rapportId   String
+  rapport     RapportPhoto @relation(fields: [rapportId], references: [id], onDelete: Cascade)
+  ordre       Int
+  etape       String       @default("") @db.VarChar(40)
+  commentaire String       @db.Text
+  /// Nom d'origine (non imprimé)
+  nom         String       @db.VarChar(255)
+  fichier     String       @db.VarChar(255)
+  type        String       @db.VarChar(50)
+  taille      Int
+  createdAt   DateTime     @default(now())
+
+  @@index([rapportId, ordre])
+  @@map("photos_rapport")
 }
