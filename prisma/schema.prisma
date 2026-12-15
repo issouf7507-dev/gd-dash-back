@@ -407,6 +407,7 @@ model Client {
   retenueGarantiePct  Decimal?     @db.Decimal(5, 2)
   commandeObligatoire Boolean      @default(false)
   dossiersSav         DossierSav[]
+  retenuesGarantie    RetenueGarantie[]
   createdAt           DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
 
@@ -818,6 +819,7 @@ model Chantier {
   /// Grille budgétaire (étude, avenants, engagement, réalisé par mois) : voir @gd/shared/budget
   budget                 Json?
   dossiersSav            DossierSav[]
+  retenuesGarantie       RetenueGarantie[]
   createdAt              DateTime               @default(now())
   updatedAt              DateTime               @updatedAt
 
@@ -914,6 +916,7 @@ model Facture {
   relanceOrigineLe     DateTime?      @db.Date
   relanceOrigineNiveau NiveauRelance?
   dossiersSav          DossierSav[]
+  retenuesGarantie     RetenueGarantie[]
   createdAt            DateTime       @default(now())
   updatedAt            DateTime       @updatedAt
 
@@ -1922,4 +1925,53 @@ model DossierSav {
   @@index([chantierId])
   @@index([responsableId])
   @@map("dossiers_sav")
+}
+
+/// Retenue de garantie : Retenue → (date de libération atteinte : « À réclamer », calculé) → Réclamée → Libérée
+enum StatutRetenue {
+  RETENUE
+  A_RECLAMER
+  RECLAMEE
+  LIBEREE
+}
+
+/// Retenue de garantie sur nos factures (cahier des charges, section 20) : montant retenu par le client sur un chantier
+/// ou une facture, libérable un an après la réception (sauf réserves notifiées). GKF prépare la lettre de réclamation.
+model RetenueGarantie {
+  id                     String        @id @default(cuid())
+  chantierId             String?
+  chantier               Chantier?     @relation(fields: [chantierId], references: [id], onDelete: SetNull)
+  factureId              String?
+  facture                Facture?      @relation(fields: [factureId], references: [id], onDelete: SetNull)
+  /// Client qui retient (celui du chantier ou de la facture, sinon saisi)
+  clientId               String?
+  client                 Client?       @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  montant                Decimal       @db.Decimal(12, 2)
+  /// Taux appliqué (5 % au plus), pour mémoire
+  tauxPct                Decimal?      @db.Decimal(5, 2)
+  /// Réception des travaux (PV)
+  dateReception          DateTime?     @db.Date
+  /// Réception + délai réglable (12 mois par défaut), sauf date saisie à la main (réserves notifiées…)
+  dateLiberation         DateTime?     @db.Date
+  dateLiberationManuelle Boolean       @default(false)
+  /// Réserves notifiées par le client (repoussent la libération)
+  reserves               String?       @db.Text
+  /// Caution bancaire remise à la place de la retenue
+  cautionBancaire        Boolean       @default(false)
+  cautionReference       String?       @db.VarChar(100)
+  statut                 StatutRetenue @default(RETENUE)
+  reclameeLe             DateTime?     @db.Date
+  relanceLe              DateTime?     @db.Date
+  libereeLe              DateTime?     @db.Date
+  notes                  String?       @db.Text
+  creeParId              String?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  @@index([chantierId])
+  @@index([factureId])
+  @@index([clientId])
+  @@index([statut])
+  @@index([dateLiberation])
+  @@map("retenues_garantie")
 }
