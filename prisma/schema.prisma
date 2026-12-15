@@ -724,6 +724,8 @@ model Intervention {
   /// Intervention de SAV
   dossierSavId      String?
   dossierSav        DossierSav?            @relation(fields: [dossierSavId], references: [id], onDelete: SetNull)
+  /// Rapport du technicien : version d'origine, version corrigée tracée, transfert en facture (E06)
+  rapport           RapportIntervention?
   createdAt         DateTime               @default(now())
   updatedAt         DateTime               @updatedAt
 
@@ -922,6 +924,11 @@ model Facture {
   /// Situation de chantier : visa de l'architecte (date et nom), facultatif
   visaArchitecteLe     DateTime?      @db.Date
   visaArchitecteNom    String?        @db.VarChar(150)
+  /// Facture d'intervention : phase de tarifs (DEP 2026, RECHERCHE DE FUITE…) et rapport d'intervention imprimé en tête
+  phase                String?        @db.VarChar(100)
+  texteRapport         String?        @db.Text
+  /// Rapport d'intervention transféré dans cette facture
+  rapport              RapportIntervention?
   createdAt            DateTime       @default(now())
   updatedAt            DateTime       @updatedAt
 
@@ -2004,4 +2011,59 @@ model RetenueGarantie {
   @@index([statut])
   @@index([dateLiberation])
   @@map("retenues_garantie")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Rapports d'intervention (cahier des charges, sections 9 et 17, exigence E06)
+// ─────────────────────────────────────────────────────────────
+
+enum EtatRapport {
+  A_RELIRE  @map("À relire")
+  CORRIGE   @map("Corrigé")
+  TRANSFERE @map("Transféré en facture")
+}
+
+/// Rapport du technicien sur une intervention : la version d'origine est gardée telle quelle (litige) ; la version
+/// corrigée par le bureau est tracée (CorrectionRapport) ; « Préparer la facture » crée la facture brouillon.
+model RapportIntervention {
+  id             String              @id @default(cuid())
+  interventionId String              @unique
+  intervention   Intervention        @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+  /// Version du technicien, non modifiable, horodatée
+  texteOrigine   String              @db.Text
+  recuLe         DateTime            @default(now())
+  /// Personne qui a enregistré le rapport reçu (id utilisateur, pour mémoire)
+  saisiParId     String?
+  /// Version corrigée en vigueur (identique à l'origine tant que rien n'est corrigé) et son n° de version
+  texteCorrige   String              @db.Text
+  version        Int                 @default(1)
+  etat           EtatRapport         @default(A_RELIRE)
+  /// Facture brouillon créée depuis le rapport
+  factureId      String?             @unique
+  facture        Facture?            @relation(fields: [factureId], references: [id], onDelete: SetNull)
+  transfereLe    DateTime?
+  transfereParId String?
+  corrections    CorrectionRapport[]
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  @@index([etat])
+  @@map("rapports_intervention")
+}
+
+/// Une correction du rapport : texte avant et après, auteur, date (historique complet, jamais modifié)
+model CorrectionRapport {
+  id         String              @id @default(cuid())
+  rapportId  String
+  rapport    RapportIntervention @relation(fields: [rapportId], references: [id], onDelete: Cascade)
+  /// N° de la version créée par la correction (2, 3…)
+  version    Int
+  texteAvant String              @db.Text
+  texteApres String              @db.Text
+  motif      String?             @db.VarChar(500)
+  auteurId   String?
+  createdAt  DateTime            @default(now())
+
+  @@index([rapportId, version])
+  @@map("corrections_rapport")
 }

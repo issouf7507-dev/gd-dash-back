@@ -96,6 +96,9 @@ export const toFactureDto = (f: FactureComplete) => ({
   /** Situation de chantier : visa de l'architecte */
   visaArchitecteLe: isoDate(f.visaArchitecteLe),
   visaArchitecteNom: f.visaArchitecteNom,
+  /** Facture d'intervention : phase de tarifs (DEP 2026…) et rapport d'intervention imprimé en tête */
+  phase: f.phase,
+  texteRapport: f.texteRapport,
 })
 
 export const charger = async (id: string) => {
@@ -250,6 +253,10 @@ facturesRouter.patch('/:id', canWrite, validate({ params: idParams, body: partie
   if ((v.chantierId === null || v.interventionId === null) && !chantierId && !interventionId)
     throw new ValidationError({ body: { fieldErrors: { chantierId: [RATTACHEMENT_OBLIGATOIRE] } } })
   await verifierLiens(v)
+  // Brouillon préparé depuis un rapport d'intervention : son n° provisoire (BR-…) est remplacé avant la validation
+  const numeroFinal = v.numero ?? avant.numero
+  if ((v.statut ?? statutFacture.label(avant.statut)) === 'Validée' && /^BR-/i.test(numeroFinal))
+    throw new ValidationError({ body: { fieldErrors: { numero: ['N° provisoire : indiquez le n° définitif de la facture avant de la valider'] } } }, 'N° provisoire : indiquez le n° définitif de la facture avant de la valider')
   // Facture à lignes : ses montants découlent des lignes, ceux envoyés sont ignorés
   if (avant.lignes.length) {
     delete v.montantTTC
