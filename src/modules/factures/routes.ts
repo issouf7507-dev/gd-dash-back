@@ -2,6 +2,7 @@ import { cloturerFacturee } from '../../lib/interventions-cycle.ts'
 import { avecCorrespondance, contexteImport } from '../../lib/correspondance.ts'
 import { dansPerimetre } from '../../lib/perimetre.ts'
 import { STATUTS_FACTURE_SAISIS } from '@gd/shared/types'
+import { totauxLignes } from '@gd/shared/lignes-facture'
 import express, { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
@@ -29,8 +30,25 @@ const avecDetails = {
   relances: { orderBy: { date: 'asc' }, include: { envoyePar: true } },
   chantier: { select: { clientId: true } },
   intervention: { select: { numero: true, clientId: true } },
+  lignes: { orderBy: { ordre: 'asc' } },
 } satisfies Prisma.FactureInclude
 type FactureComplete = Prisma.FactureGetPayload<{ include: typeof avecDetails }>
+
+const nombreOuNull = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
+
+/** Lignes d'une facture (facultatives), en nombres */
+const lignesDto = (f: FactureComplete) =>
+  f.lignes.map((l) => ({
+    id: l.id,
+    designation: l.designation,
+    quantite: Number(l.quantite),
+    unite: l.unite,
+    prixUnitaireHT: Number(l.prixUnitaireHT),
+    tauxTVA: Number(l.tauxTVA),
+    pctCumule: nombreOuNull(l.pctCumule),
+    pctPrecedent: nombreOuNull(l.pctPrecedent),
+    montantHT: Number(l.montantHT),
+  }))
 
 export const toFactureDto = (f: FactureComplete) => ({
   id: f.id,
@@ -72,6 +90,12 @@ export const toFactureDto = (f: FactureComplete) => ({
     statutEnvoi: r.statutEnvoi === 'ENVOYE' ? ('envoyé' as const) : ('échec' as const),
     erreur: r.erreur,
   })),
+  /** Lignes (facultatives) et récapitulatif de TVA : une ligne par taux */
+  lignes: lignesDto(f),
+  tva: f.lignes.length ? totauxLignes(lignesDto(f)).tva : [],
+  /** Situation de chantier : visa de l'architecte */
+  visaArchitecteLe: isoDate(f.visaArchitecteLe),
+  visaArchitecteNom: f.visaArchitecteNom,
 })
 
 export const charger = async (id: string) => {
@@ -105,11 +129,20 @@ const schema = z.object({
   /** Fichier déposé par POST /factures/lire */
   fichier: z.string().max(100).nullable().default(null),
   fichierNom: z.string().max(255).nullable().default(null),
+  /** Situation de chantier : visa de l'architecte (date et nom) */
+  visaArchitecteLe: z.iso.date().nullable().default(null),
+  visaArchitecteNom: z.string().trim().max(150).nullable().default(null),
 })
 type Input = z.infer<typeof schema>
 
 const toData = ({ fichier: _f, fichierNom: _n, ...v }: Partial<Input>) =>
-  defini({ ...v, dateFacture: toDate(v.dateFacture) ?? undefined, statut: v.statut && statutFacture.key(v.statut) }) satisfies Prisma.FactureUncheckedUpdateInput
+  defini({
+    ...v,
+    dateFacture: toDate(v.dateFacture) ?? undefined,
+    statut: v.statut && statutFacture.key(v.statut),
+    visaArchitecteLe: toDate(v.visaArchitecteLe),
+    visaArchitecteNom: v.visaArchitecteNom === undefined ? undefined : v.visaArchitecteNom || null,
+  }) satisfies Prisma.FactureUncheckedUpdateInput
 
 const mapError = erreurEcriture('Ce numéro de facture existe déjà', 'chantierId', 'Chantier introuvable')
 
@@ -217,6 +250,11 @@ facturesRouter.patch('/:id', canWrite, validate({ params: idParams, body: partie
   if ((v.chantierId === null || v.interventionId === null) && !chantierId && !interventionId)
     throw new ValidationError({ body: { fieldErrors: { chantierId: [RATTACHEMENT_OBLIGATOIRE] } } })
   await verifierLiens(v)
+  // Facture à lignes : ses montants découlent des lignes, ceux envoyés sont ignorés
+  if (avant.lignes.length) {
+    delete v.montantTTC
+    delete v.montantHT
+  }
   const f = await prisma.facture.update({ where: { id }, data: toData(v), include: avecDetails }).catch(mapError)
   if (v.interventionId) await cloturerFacturee(f.interventionId, res.locals.user!.id)
   ok(res, toFactureDto(f))

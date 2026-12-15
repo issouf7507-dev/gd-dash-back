@@ -10,6 +10,7 @@ import { devisRouter } from './modules/devis/routes.ts'
 import { equipesRouter } from './modules/equipes/routes.ts'
 import { facturesAchatRouter } from './modules/factures/achats.ts'
 import { facturesRouter, reglementsRouter } from './modules/factures/routes.ts'
+import { lignesFactureRouter } from './modules/factures/lignes.ts'
 import { contratsRouter } from './modules/contrats/routes.ts'
 import { savRouter } from './modules/sav/routes.ts'
 import { retenuesRouter } from './modules/retenues/routes.ts'
@@ -65,6 +66,8 @@ apiRouter.use('/sav', savRouter)
 apiRouter.use('/factures', relancesRouter)
 apiRouter.use('/factures-achat', facturesAchatRouter)
 apiRouter.use('/retenues-garantie', retenuesRouter)
+// Lignes de facture et TVA par taux (PUT /factures/:id/lignes, GET/PATCH /factures/lignes/reglages)
+apiRouter.use('/factures', lignesFactureRouter)
 apiRouter.use('/factures', facturesRouter)
 apiRouter.use('/reglements', reglementsRouter)
 apiRouter.use('/tickets', ticketsRouter)

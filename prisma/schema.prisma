@@ -917,6 +917,11 @@ model Facture {
   relanceOrigineNiveau NiveauRelance?
   dossiersSav          DossierSav[]
   retenuesGarantie     RetenueGarantie[]
+  /// Lignes de la facture (facultatives) : si elle en a, ses montants HT et TTC en découlent (TVA taux par taux)
+  lignes               LigneFacture[]
+  /// Situation de chantier : visa de l'architecte (date et nom), facultatif
+  visaArchitecteLe     DateTime?      @db.Date
+  visaArchitecteNom    String?        @db.VarChar(150)
   createdAt            DateTime       @default(now())
   updatedAt            DateTime       @updatedAt
 
@@ -935,6 +940,31 @@ model Facture {
   @@index([dateFacture])
   @@index([immeubleId])
   @@map("factures")
+}
+
+/// Ligne d'une facture : désignation, quantité × prix unitaire HT, taux de TVA propre à la ligne.
+/// Situation de chantier : la ligne porte l'avancement (% cumulé, % déjà facturé) et seul l'écart est facturé.
+model LigneFacture {
+  id             String   @id @default(cuid())
+  factureId      String
+  facture        Facture  @relation(fields: [factureId], references: [id], onDelete: Cascade)
+  ordre          Int
+  designation    String   @db.VarChar(500)
+  quantite       Decimal  @db.Decimal(12, 3)
+  /// U, H, ENS, M2, ML, FOR…
+  unite          String?  @db.VarChar(20)
+  prixUnitaireHT Decimal  @db.Decimal(12, 2)
+  /// Taux de TVA en % (20, 10, 5,5 ; 0 : autoliquidation)
+  tauxTVA        Decimal  @db.Decimal(5, 2)
+  /// Situation : % d'avancement cumulé de la ligne et % déjà facturé aux situations précédentes (null hors situation)
+  pctCumule      Decimal? @db.Decimal(5, 2)
+  pctPrecedent   Decimal? @db.Decimal(5, 2)
+  /// Montant HT facturé par la ligne, calculé (quantité × PU, ou marché de la ligne × (% cumulé − % précédent))
+  montantHT      Decimal  @db.Decimal(12, 2)
+  createdAt      DateTime @default(now())
+
+  @@index([factureId, ordre])
+  @@map("lignes_facture")
 }
 
 /// Contrat d'entretien (ancien logiciel : CT-26…) : un site, un client, une date de démarrage, rattaché à un chantier
