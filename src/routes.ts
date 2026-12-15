@@ -38,6 +38,7 @@ import { immeublesApresEcriture } from './modules/immeubles/auto.ts'
 import { immeublesRouter } from './modules/immeubles/routes.ts'
 import { absencesRouter } from './modules/absences/routes.ts'
 import { pointagesRouter } from './modules/pointages/routes.ts'
+import { importsAdciRouter, journalImportsAdci } from './modules/imports-adci/routes.ts'
 
 /** Toutes les routes de l'API, montées sous /api */
 export const apiRouter = Router()
@@ -48,6 +49,8 @@ apiRouter.use('/health', healthRouter)
 apiRouter.use(['/interventions', '/chantiers', '/devis', '/demandes-devis', '/imports-devis', '/clients', '/intervenants', '/drive'], synchroApresEcriture)
 // Immeubles : après toute écriture réussie sur un dossier (ou un import), rattachement à l'immeuble de son adresse
 apiRouter.use(['/devis', '/interventions', '/chantiers', '/contrats', '/factures', '/imports-devis', '/demandes-devis', '/reprise'], immeublesApresEcriture)
+// Imports ADCI réussis : date notée dans le journal (tableaux de bord Chantiers et Facturation)
+apiRouter.use(journalImportsAdci)
 apiRouter.use('/agenda', agendaRouter)
 apiRouter.use('/drive', driveRouter)
 apiRouter.use('/auth', authRouter)
@@ -89,5 +92,6 @@ apiRouter.use('/notifications', notificationsRouter)
 apiRouter.use('/numeros', numerosRouter)
 apiRouter.use('/reprise', repriseRouter)
 apiRouter.use('/reglages', reglagesRouter)
+apiRouter.use('/imports-adci', importsAdciRouter)
 apiRouter.use('/signatures', signaturesRouter)
 apiRouter.use('/taches', tachesRouter)
