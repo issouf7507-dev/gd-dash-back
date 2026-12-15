@@ -12,6 +12,7 @@ import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { requireAuth, requirePage, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
+import { alerteGarantie } from '../sav/garantie.ts'
 import { contexte, rattacherImmeubles, recalculerSecteurs, relierDossier, secteurIdDe, type TypeDossier } from './rattachement.ts'
 
 export const immeublesRouter = Router()
@@ -202,6 +203,13 @@ const modificationSchema = z
     notesTechniques: texte(10_000),
   })
   .partial()
+
+/** Alerte « garantie possible » : travaux de GD encore sous garantie à cet immeuble (ou à son adresse, dossiers non rattachés) */
+immeublesRouter.get('/:id/garantie', validate({ params: idParams }), async (_req, res) => {
+  const i = await prisma.immeuble.findFirst({ where: { id: res.locals.params.id, ...dansPerimetre(res.locals.user, 'immeubles') }, select: { id: true, adresse: true, codePostal: true } })
+  if (!i) throw new NotFoundError('Immeuble introuvable')
+  ok(res, await alerteGarantie({ immeubleId: i.id, adresse: i.adresse, codePostal: i.codePostal }))
+})
 
 immeublesRouter.patch('/:id', canWrite, validate({ params: idParams, body: modificationSchema }), async (_req, res) => {
   const id = res.locals.params.id as string
