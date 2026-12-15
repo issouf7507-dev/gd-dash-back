@@ -732,6 +732,8 @@ model Intervention {
   rapport           RapportIntervention?
   /// Rapports photo composés au bureau (document client, sans prix)
   rapportsPhoto     RapportPhoto[]
+  /// Dossier Google Drive des photos de l'intervention, mémorisé au premier import (rapports photo)
+  dossierDrive      DossierDriveIntervention?
   createdAt         DateTime               @default(now())
   updatedAt         DateTime               @updatedAt
 
@@ -2195,10 +2197,25 @@ model PhotoRapport {
   fichier     String       @db.VarChar(255)
   type        String       @db.VarChar(50)
   taille      Int
+  /// Fichier Google Drive d'origine quand la photo a été importée du Drive (contrôle des doublons) ; la photo
+  /// elle-même est une copie dans GKF : le rapport reste lisible si l'original est déplacé ou supprimé
+  driveFichierId String?   @db.VarChar(200)
   createdAt   DateTime     @default(now())
 
   @@index([rapportId, ordre])
+  @@index([rapportId, driveFichierId])
   @@map("photos_rapport")
+}
+
+/// Dossier Google Drive où se trouvent les photos d'une intervention : ouvert directement au prochain import.
+model DossierDriveIntervention {
+  interventionId String       @id
+  intervention   Intervention @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+  dossierId      String       @db.VarChar(200)
+  dossierNom     String       @db.VarChar(255)
+  updatedAt      DateTime     @updatedAt
+
+  @@map("dossiers_drive_intervention")
 }
 
 /// Version validée d'un rapport photo, archivée : instantané de tout ce qui est imprimé (textes, photos dans l'ordre avec

@@ -57,7 +57,7 @@ export type Lecteur = Parameters<typeof dansPerimetre>[0]
 export const TAILLE_MAX_PHOTO_RAPPORT = 10 * 1024 * 1024
 export const dossierPhotosRapport = () => path.resolve(env.RAPPORTS_PHOTO_STOCKAGE)
 
-async function ecrirePhotoRapport(contenu: Buffer, ext: string) {
+export async function ecrirePhotoRapport(contenu: Buffer, ext: string) {
   await mkdir(dossierPhotosRapport(), { recursive: true })
   const fichier = `${randomUUID()}.${ext}`
   await writeFile(path.join(dossierPhotosRapport(), fichier), contenu)
