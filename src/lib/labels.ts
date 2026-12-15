@@ -61,6 +61,10 @@ import type {
   OrigineIntervention as OrigineInterventionCle,
   TypeIntervention as TypeInterventionCle,
 } from '../generated/prisma/client.ts'
+import type { StatutRetenue as StatutRetenueCle } from '../generated/prisma/client.ts'
+import type { StatutRetenue as StatutRetenueLabel } from '@gd/shared/retenues'
+import type { EtatRapport as EtatRapportCle } from '../generated/prisma/client.ts'
+import type { EtatRapport as EtatRapportLabel } from '@gd/shared/rapports'
 
 export const ROLE_LABELS: Record<Role, RoleLabel> = {
   DIRECTION: 'Direction',
@@ -286,3 +290,9 @@ export const motifAbsence = mapping<MotifAbsenceCle, MotifAbsenceLabel>({
   AUTRE: 'Autre',
 })
 export const periodeAbsence = mapping<PeriodeAbsenceCle, PeriodeAbsenceLabel>({ JOURNEE: 'Journée', MATIN: 'Matin', APRES_MIDI: 'Après-midi' })
+
+// ─── Retenues de garantie ────────────────────────────────────
+export const statutRetenue = mapping<StatutRetenueCle, StatutRetenueLabel>({ RETENUE: 'Retenue', A_RECLAMER: 'À réclamer', RECLAMEE: 'Réclamée', LIBEREE: 'Libérée' })
+
+// ─── Rapports d'intervention ─────────────────────────────────
+export const etatRapport = mapping<EtatRapportCle, EtatRapportLabel>({ A_RELIRE: 'À relire', CORRIGE: 'Corrigé', TRANSFERE: 'Transféré en facture' })

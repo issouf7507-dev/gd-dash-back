@@ -24,6 +24,8 @@ import { typeDepuisFamille } from '../clients/routes.ts'
 import { avecEquipe, changeValidation, demanderValidation, devisValide, informerDecision, VALIDEURS, validationCreation, valideChantier, verifierValideur, type ChantierAvecEquipe } from './validation.ts'
 import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle as cleImport, lireChantiers } from './import.ts'
 import { resolveurPersonnes } from '../../lib/correspondances.ts'
+import { aControler, verifierHabilitationsExigees } from '../intervenants/habilitations-exigees.ts'
+import { CHAMPS_MARGES_CHANTIER, ignorer, masquer, voitMarges } from '../../lib/confidentiel.ts'
 
 const nombre = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
 
@@ -61,6 +63,18 @@ export const toChantierDto = (c: ChantierAvecEquipe) => ({
   valideLe: c.valideLe?.toISOString() ?? null,
   valideurDemandeId: c.valideurDemandeId,
 })
+
+/**
+ * Chantier tel que la personne peut le voir : sans l'habilitation « marges », déboursés, grille budgétaire et budget
+ * alloué valent null (exigence E51).
+ */
+export const chantierDtoPour = (u: Utilisateur | undefined) => {
+  const marges = voitMarges(u)
+  return (c: ChantierAvecEquipe) => (marges ? toChantierDto(c) : masquer(toChantierDto(c), CHAMPS_MARGES_CHANTIER))
+}
+
+/** Écriture sans l'habilitation « marges » : déboursés, grille et budget alloué envoyés sont ignorés */
+export const sansMargesSiNonHabilite = <T extends object>(v: T, u: Utilisateur | undefined) => (voitMarges(u) ? v : ignorer(v, CHAMPS_MARGES_CHANTIER))
 
 export const nomAuteur = (u: Pick<Utilisateur, 'prenom' | 'nom'> | null) => (u ? `${u.prenom} ${u.nom}`.trim() : 'Utilisateur supprimé')
 
@@ -211,7 +225,7 @@ async function supprimer(ids: string[]) {
 
 chantiersRouter.get('/', async (_req, res) => {
   const list = await prisma.chantier.findMany({ where: dansPerimetre(res.locals.user, 'chantiers'), orderBy: { numero: 'desc' }, include: avecEquipe })
-  ok(res, list.map(toChantierDto))
+  ok(res, list.map(chantierDtoPour(res.locals.user)))
 })
 
 /**
@@ -354,27 +368,44 @@ chantiersRouter.post('/', canWrite, validate({ body: creationSchema }), async (_
     const numero = await devisValide(devisId)
     if (!v.devisNumeros.includes(numero)) v.devisNumeros = [numero, ...v.devisNumeros]
   }
+  sansMargesSiNonHabilite(v, user)
   await verifierValideur(v.valideurDemandeId)
+  // Habilitation exigée par la catégorie expirée à la fin du chantier : affectation refusée (E34)
+  await verifierHabilitationsExigees({
+    categorie: v.categorie,
+    date: v.dateFin ?? v.dateDebut,
+    ids: [...(v.technicienId ? [v.technicienId] : []), ...(v.equipeIds ?? [])],
+    technicienId: v.technicienId,
+  })
   lierAuBudget(v)
   const data = { ...toChantierData(v, true), ...validationCreation(user, v.valideurDemandeId) } as Prisma.ChantierUncheckedCreateInput
   const c = await prisma.chantier.create({ data, include: avecEquipe }).catch(mapChantierError)
   await rattacherEnAttente(c, { factureIds, contratIds })
   if (c.validation === ValidationIntervention.A_VALIDER) await demanderValidation(c, user, false)
-  ok(res, toChantierDto(c), { status: 201 })
+  ok(res, chantierDtoPour(user)(c), { status: 201 })
 })
 
 chantiersRouter.patch('/:id', canWrite, validate({ params: idParams, body: modificationSchema }), async (_req, res) => {
   const id = res.locals.params.id as string
   const user = res.locals.user!
-  const v = res.locals.body as Partial<Input>
+  const v = sansMargesSiNonHabilite(res.locals.body as Partial<Input>, user)
   const avant = await prisma.chantier.findUnique({ where: { id }, include: avecEquipe })
   if (!avant) throw new NotFoundError('Chantier introuvable')
+  // Marché tiré de la grille budgétaire, invisible sans l'habilitation « marges » : il reste celui de la grille
+  if (avant.budget && !voitMarges(user)) delete v.montantMarcheHT
   // Plage complète après modification (un seul des deux champs peut être envoyé)
   const debut = v.dateDebut !== undefined ? v.dateDebut : isoDate(avant.dateDebut)
   const fin = v.dateFin !== undefined ? v.dateFin : isoDate(avant.dateFin)
   if (debut && fin && fin < debut) throw new ValidationError({ body: { fieldErrors: { dateFin: ['La date de fin précède la date de début'] } } })
   verifierPlage({ heureDebut: v.heureDebut === undefined ? avant.heureDebut : v.heureDebut, heureFin: v.heureFin === undefined ? avant.heureFin : v.heureFin })
   await verifierValideur(v.valideurDemandeId)
+  // Habilitation exigée expirée pour une personne qui arrive sur le chantier (ou toute l'équipe si catégorie ou dates changent) : refus (E34)
+  const membres = (technicien: string | null, equipe: string[]) => [...new Set([...(technicien ? [technicien] : []), ...equipe])]
+  const equipeAvant = (avant.equipe ?? []).map((e) => e.id)
+  const avantH = { ids: membres(avant.technicienId, equipeAvant), categorie: categorie.label(avant.categorie), date: isoDate(avant.dateFin) ?? isoDate(avant.dateDebut) }
+  const technicienApres = v.technicienId !== undefined ? v.technicienId : avant.technicienId
+  const apresH = { ids: membres(technicienApres, v.equipeIds ?? equipeAvant), categorie: v.categorie ?? avantH.categorie, date: fin ?? debut }
+  await verifierHabilitationsExigees({ categorie: apresH.categorie, date: apresH.date, ids: aControler(avantH, apresH), technicienId: technicienApres })
   lierAuBudget(v, avant.budget)
   // Équipe, heures, budget ou plage changés par quelqu'un d'autre que la Direction ou l'Admin : à valider de nouveau
   const aRevalider = !valideChantier(user.role) && avant.validation !== ValidationIntervention.A_VALIDER && changeValidation(avant, v)
@@ -386,7 +417,7 @@ chantiersRouter.patch('/:id', canWrite, validate({ params: idParams, body: modif
   }
   const c = await prisma.chantier.update({ where: { id }, data, include: avecEquipe }).catch(mapChantierError)
   if (aRevalider || nouveauValideur) await demanderValidation(c, user, aRevalider)
-  ok(res, toChantierDto(c))
+  ok(res, chantierDtoPour(user)(c))
 })
 
 /** Validation (ou refus, motif obligatoire) de l'équipe, des heures, du budget et de la plage par la Direction ou l'Admin */
@@ -403,7 +434,7 @@ chantiersRouter.post('/:id/validation', requireRole(...VALIDEURS), validate({ pa
     include: avecEquipe,
   })
   await informerDecision(id, decision, motif, res.locals.user!)
-  ok(res, toChantierDto(c))
+  ok(res, chantierDtoPour(res.locals.user)(c))
 })
 
 chantiersRouter.delete('/:id', canDelete, validate({ params: idParams }), async (_req, res) => {

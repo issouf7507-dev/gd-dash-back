@@ -4,7 +4,7 @@ import { dansPerimetre } from '../../lib/perimetre.ts'
 import { POSTES_ACHAT } from '@gd/shared/budget'
 import { Router } from 'express'
 import { z } from 'zod'
-import type { Prisma } from '../../generated/prisma/client.ts'
+import type { Prisma, Utilisateur } from '../../generated/prisma/client.ts'
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { defini, partielSansDefauts } from '../../lib/crud.ts'
 import { isoDate, toDate } from '../../lib/dates.ts'
@@ -17,6 +17,7 @@ import { Role } from '../../lib/labels.ts'
 import { cle } from '../chantiers/import.ts'
 import { effacerSiInutilises, fichierDepose } from './fichiers.ts'
 import { canWrite, envoyerFichier } from './routes.ts'
+import { CHAMPS_MONTANTS_ACHAT, ignorer, masquer, voitAchats } from '../../lib/confidentiel.ts'
 
 type FactureAchat = Prisma.FactureAchatGetPayload<object>
 const nombre = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
@@ -38,6 +39,15 @@ export const toFactureAchatDto = (f: FactureAchat) => ({
   fichierNom: f.fichier ? f.fichierNom : null,
   createdAt: f.createdAt.toISOString(),
 })
+
+/**
+ * Facture d'achat telle que la personne peut la voir : ses montants sont les dépenses réelles du chantier (déboursé
+ * réel) ; sans l'habilitation « marges », « coûts » ou « données financières », ils valent null (exigence E51).
+ */
+const dtoPour = (u: Utilisateur | undefined) => {
+  const montants = voitAchats(u)
+  return (f: FactureAchat) => (montants ? toFactureAchatDto(f) : masquer(toFactureAchatDto(f), CHAMPS_MONTANTS_ACHAT))
+}
 
 export const facturesAchatRouter = Router()
 facturesAchatRouter.use(requireAuth)
@@ -85,7 +95,7 @@ facturesAchatRouter.get('/', validate({ query: z.object({ chantierId: z.string()
   const liste = await prisma.factureAchat.findMany({
     where: { ...(chantierId && { chantierId }), ...(Object.keys(chantiers).length && { chantier: chantiers }) },
     orderBy: [{ dateFacture: 'desc' }, { createdAt: 'desc' }] })
-  ok(res, liste.map(toFactureAchatDto))
+  ok(res, liste.map(dtoPour(res.locals.user)))
 })
 
 facturesAchatRouter.post('/', canWrite, validate({ body: schema }), async (_req, res) => {
@@ -93,18 +103,19 @@ facturesAchatRouter.post('/', canWrite, validate({ body: schema }), async (_req,
   await doublon(v)
   const data = { ...toData(v), ...(await fichierDepose(v.fichier, v.fichierNom)), creeParId: res.locals.user!.id } as Prisma.FactureAchatUncheckedCreateInput
   const f = await prisma.factureAchat.create({ data }).catch(erreur)
-  ok(res, toFactureAchatDto(f), { status: 201 })
+  ok(res, dtoPour(res.locals.user)(f), { status: 201 })
 })
 
 facturesAchatRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSansDefauts(schema) }), async (_req, res) => {
   const id = res.locals.params.id as string
   const avant = await prisma.factureAchat.findUnique({ where: { id } })
   if (!avant) throw new NotFoundError('Facture d’achat introuvable')
-  const v = res.locals.body as Partial<Input>
+  // Montants invisibles pour la personne : elle ne peut pas les changer (la valeur enregistrée reste)
+  const v = voitAchats(res.locals.user) ? (res.locals.body as Partial<Input>) : ignorer(res.locals.body as Partial<Input>, CHAMPS_MONTANTS_ACHAT)
   if (v.numero !== undefined || v.fournisseurNom !== undefined)
     await doublon({ chantierId: v.chantierId ?? avant.chantierId, numero: v.numero ?? avant.numero, fournisseurNom: v.fournisseurNom ?? avant.fournisseurNom }, id)
   const f = await prisma.factureAchat.update({ where: { id }, data: toData(v) }).catch(erreur)
-  ok(res, toFactureAchatDto(f))
+  ok(res, dtoPour(res.locals.user)(f))
 })
 
 facturesAchatRouter.delete('/:id', canDelete, validate({ params: idParams }), async (_req, res) => {

@@ -17,6 +17,7 @@ import { resolveurPersonnes } from '../../lib/correspondances.ts'
 import { cle } from '../chantiers/import.ts'
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { lireSav } from './import.ts'
+import { alerteGarantie, CLE_DUREES_GARANTIE, dureesGarantie, dureesSchema } from './garantie.ts'
 
 export const STATUTS_SAV = ['Ouvert', 'Planifié', 'Résolu', 'Clos'] as const
 export const PRISES_EN_CHARGE_SAV = ['À définir', 'Sous garantie', 'Facturable'] as const
@@ -148,6 +149,31 @@ const idParams = z.object({ id: z.string().min(1) })
 savRouter.get('/', async (_req, res) => {
   const liste = await prisma.dossierSav.findMany({ orderBy: { numero: 'desc' }, include: avecLiens })
   ok(res, liste.map(toSavDto))
+})
+
+/**
+ * Alerte « garantie possible » pour un lieu (fiche SAV, mail SAV, demande d'intervention : valeurs à l'écran) :
+ * travaux de GD encore sous garantie à cet immeuble ou cette adresse. Indication seulement, rien n'est décidé.
+ */
+const garantieQuery = z.object({
+  immeubleId: z.string().min(1).optional(),
+  chantierId: z.string().min(1).optional(),
+  adresse: z.string().trim().max(500).optional(),
+  codePostal: z.string().trim().max(10).optional(),
+})
+savRouter.get('/garantie', validate({ query: garantieQuery }), async (_req, res) => {
+  ok(res, await alerteGarantie(res.locals.query as z.infer<typeof garantieQuery>))
+})
+
+/** Durées des garanties en mois (parfait achèvement, biennale, décennale), réglées par la Direction */
+savRouter.get('/garantie/reglages', async (_req, res) => {
+  ok(res, await dureesGarantie())
+})
+savRouter.put('/garantie/reglages', requireRole(Role.DIRECTION, Role.ADMIN), validate({ body: dureesSchema }), async (_req, res) => {
+  const valeur = res.locals.body as z.infer<typeof dureesSchema>
+  await prisma.reglage.upsert({ where: { cle: CLE_DUREES_GARANTIE }, create: { cle: CLE_DUREES_GARANTIE, valeur }, update: { valeur } })
+  await prisma.auditLog.create({ data: { userId: res.locals.user!.id, action: 'UPDATE', entite: 'reglage', entiteId: CLE_DUREES_GARANTIE, changements: { valeur } } })
+  ok(res, await dureesGarantie())
 })
 
 savRouter.get('/prochain-numero', async (_req, res) => {
