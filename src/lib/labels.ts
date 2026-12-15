@@ -306,4 +306,4 @@ export const modeleRapportPhoto = mapping<ModeleRapportPhotoCle, ModeleRapportPh
   SYNTHESE: 'Synthèse de visite',
   DETAIL: 'Détail technique',
 })
-export const statutRapportPhoto = mapping<StatutRapportPhotoCle, StatutRapportPhotoLabel>({ BROUILLON: 'Brouillon' })
+export const statutRapportPhoto = mapping<StatutRapportPhotoCle, StatutRapportPhotoLabel>({ BROUILLON: 'Brouillon', A_VALIDER: 'À valider', VALIDE: 'Validé' })

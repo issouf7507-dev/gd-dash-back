@@ -828,6 +828,8 @@ model Chantier {
   budget                 Json?
   dossiersSav            DossierSav[]
   rapportsPhoto          RapportPhoto[]
+  /// Rapports photo validés joints comme guide technicien (lien vers une version précise)
+  guidesRapportPhoto     LienRapportChantier[]
   retenuesGarantie       RetenueGarantie[]
   createdAt              DateTime               @default(now())
   updatedAt              DateTime               @updatedAt
@@ -2119,48 +2121,58 @@ enum ModeleRapportPhoto {
   DETAIL      @map("Détail technique")
 }
 
-/// Brouillon dans ce lot ; validation par le responsable et diffusion au lot suivant
+/// Brouillon → À valider (soumis au responsable) → Validé (figé, version archivée) ; une révision repasse en brouillon
 enum StatutRapportPhoto {
   BROUILLON @map("Brouillon")
+  A_VALIDER @map("À valider")
+  VALIDE    @map("Validé")
 }
 
 /// Rapport photo : rattaché à une intervention (obligatoire), à un devis (facultatif), plus tard à un chantier.
 /// Client, site, OS et date sont repris de l'intervention à la création puis modifiables (relus par le bureau).
 model RapportPhoto {
-  id             String             @id @default(cuid())
+  id             String                @id @default(cuid())
   interventionId String
-  intervention   Intervention       @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+  intervention   Intervention          @relation(fields: [interventionId], references: [id], onDelete: Cascade)
   devisId        String?
-  devis          Devis?             @relation(fields: [devisId], references: [id], onDelete: SetNull)
+  devis          Devis?                @relation(fields: [devisId], references: [id], onDelete: SetNull)
   chantierId     String?
-  chantier       Chantier?          @relation(fields: [chantierId], references: [id], onDelete: SetNull)
-  statut         StatutRapportPhoto @default(BROUILLON)
+  chantier       Chantier?             @relation(fields: [chantierId], references: [id], onDelete: SetNull)
+  statut         StatutRapportPhoto    @default(BROUILLON)
   /// N° de version (archivage des versions validées au lot suivant)
-  version        Int                @default(1)
-  modele         ModeleRapportPhoto @default(SYNTHESE)
+  version        Int                   @default(1)
+  modele         ModeleRapportPhoto    @default(SYNTHESE)
   /// Rangées de photos par page : 1 ou 2
-  rangeesParPage Int                @default(2)
-  objet          String             @db.VarChar(500)
-  clientNom      String             @db.VarChar(191)
+  rangeesParPage Int                   @default(2)
+  objet          String                @db.VarChar(500)
+  clientNom      String                @db.VarChar(191)
   /// Site exact (adresse complète)
-  site           String             @db.VarChar(500)
+  site           String                @db.VarChar(500)
   /// Ordre de service du client : repris d'un mail rattaché à l'intervention, jamais inventé
-  ordreService   String?            @db.VarChar(100)
-  datePassage    DateTime?          @db.Date
-  contexte       String             @db.Text
-  conclusion     String             @db.Text
+  ordreService   String?               @db.VarChar(100)
+  datePassage    DateTime?             @db.Date
+  contexte       String                @db.Text
+  conclusion     String                @db.Text
   /// « Affaire suivie par » : utilisateur GKF, fonction et coordonnées professionnelles imprimées
   suiviParId     String?
-  suiviPar       Utilisateur?       @relation("RapportPhotoSuiviPar", fields: [suiviParId], references: [id], onDelete: SetNull)
-  suiviNom       String             @default("") @db.VarChar(200)
-  suiviFonction  String             @default("") @db.VarChar(100)
-  suiviTelephone String             @default("") @db.VarChar(30)
-  suiviEmail     String             @default("") @db.VarChar(191)
+  suiviPar       Utilisateur?          @relation("RapportPhotoSuiviPar", fields: [suiviParId], references: [id], onDelete: SetNull)
+  suiviNom       String                @default("") @db.VarChar(200)
+  suiviFonction  String                @default("") @db.VarChar(100)
+  suiviTelephone String                @default("") @db.VarChar(30)
+  suiviEmail     String                @default("") @db.VarChar(191)
   creeParId      String?
-  creePar        Utilisateur?       @relation("RapportPhotoCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
+  creePar        Utilisateur?          @relation("RapportPhotoCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
   photos         PhotoRapport[]
-  createdAt      DateTime           @default(now())
-  updatedAt      DateTime           @updatedAt
+  /// Soumission au responsable (statut À valider) : qui et quand (nom figé)
+  soumisLe       DateTime?
+  soumisParId    String?
+  soumisParNom   String                @default("") @db.VarChar(200)
+  /// Motif du dernier renvoi en brouillon par le responsable
+  renvoiMotif    String?               @db.VarChar(500)
+  /// Versions validées, archivées (jamais modifiées)
+  versions       VersionRapportPhoto[]
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
 
   @@index([interventionId])
   @@index([devisId])
@@ -2187,4 +2199,44 @@ model PhotoRapport {
 
   @@index([rapportId, ordre])
   @@map("photos_rapport")
+}
+
+/// Version validée d'un rapport photo, archivée : instantané de tout ce qui est imprimé (textes, photos dans l'ordre avec
+/// leur étape et leur commentaire, référent « Affaire suivie par », paramètres de la société) pour régénérer le PDF
+/// à l'identique. Jamais modifiée ; une révision du rapport donne une nouvelle version, sans écraser celle-ci.
+model VersionRapportPhoto {
+  id            String                @id @default(cuid())
+  rapportId     String
+  rapport       RapportPhoto          @relation(fields: [rapportId], references: [id], onDelete: Cascade)
+  numero        Int
+  /// Instantané imprimable (voir ContenuVersionRapportPhoto dans @gd/shared/rapports-photo)
+  contenu       Json
+  /// Auteur : la personne qui a soumis la version au responsable (nom figé)
+  auteurId      String?
+  auteurNom     String                @db.VarChar(200)
+  valideParId   String?
+  valideParNom  String                @db.VarChar(200)
+  valideLe      DateTime              @default(now())
+  /// Référent imprimé (« Affaire suivie par ») au moment de la validation
+  suiviNom      String                @default("") @db.VarChar(200)
+  liensChantier LienRapportChantier[]
+
+  @@unique([rapportId, numero])
+  @@map("versions_rapport_photo")
+}
+
+/// Guide technicien : lien d'un chantier vers UNE version validée d'un rapport photo (un seul lien par couple)
+model LienRapportChantier {
+  id         String              @id @default(cuid())
+  chantierId String
+  chantier   Chantier            @relation(fields: [chantierId], references: [id], onDelete: Cascade)
+  versionId  String
+  version    VersionRapportPhoto @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  creeParId  String?
+  creeParNom String              @default("") @db.VarChar(200)
+  createdAt  DateTime            @default(now())
+
+  @@unique([chantierId, versionId])
+  @@index([versionId])
+  @@map("liens_rapport_chantier")
 }

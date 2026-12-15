@@ -26,6 +26,7 @@ import {
   type RapportPhoto as RapportPhotoDto,
   type RapportPhotoLigne,
   type SocieteRapport,
+  type VersionRapportPhotoResume,
 } from '@gd/shared/rapports-photo'
 import { libelleRole } from '@gd/shared/types'
 import { env } from '../../config/env.ts'
@@ -46,10 +47,10 @@ export const rapportsPhotoRouter = Router()
 rapportsPhotoRouter.use(requireAuth, requirePage('interventions'))
 
 /** Composer un rapport : ADV (rôle ADCI), chargé d'affaires, Direction, Admin */
-const peutComposer = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES, Role.ADCI)
+export const peutComposer = requireRole(Role.DIRECTION, Role.ADMIN, Role.CHARGE_AFFAIRES, Role.ADCI)
 const peutParametrer = requireRole(Role.DIRECTION, Role.ADMIN)
 
-type Lecteur = Parameters<typeof dansPerimetre>[0]
+export type Lecteur = Parameters<typeof dansPerimetre>[0]
 
 // ─── Stockage des photos ─────────────────────────────────────
 
@@ -64,7 +65,7 @@ async function ecrirePhotoRapport(contenu: Buffer, ext: string) {
 }
 
 /** Supprime des fichiers ; un fichier déjà absent n'est pas une erreur. */
-async function effacerPhotosRapport(fichiers: string[]) {
+export async function effacerPhotosRapport(fichiers: string[]) {
   await Promise.all(
     fichiers.map((f) =>
       unlink(path.join(dossierPhotosRapport(), path.basename(f))).catch((err: NodeJS.ErrnoException) => {
@@ -121,7 +122,7 @@ rapportsPhotoRouter.delete('/societe', peutParametrer, async (_req, res) => {
 // ─── Retrouver le dossier et préremplir ──────────────────────
 
 /** Adresse complète (site exact) */
-const siteDe = (i: Pick<Intervention, 'adresse' | 'codePostal' | 'ville'>) => [i.adresse, [i.codePostal, i.ville].filter(Boolean).join(' ')].filter(Boolean).join(', ')
+export const siteDe = (i: Pick<Intervention, 'adresse' | 'codePostal' | 'ville'>) => [i.adresse, [i.codePostal, i.ville].filter(Boolean).join(' ')].filter(Boolean).join(', ')
 
 /**
  * Ordre de service du client : la référence relevée sur un mail rattaché à l'intervention (n° d'OS…), si elle est
@@ -135,16 +136,16 @@ export function ordreServiceDe(mails: { donnees: unknown }[]): string | null {
   return null
 }
 
-const avecDossier = {
+export const avecDossier = {
   client: { select: { nom: true, chargeAffairesId: true } },
   devis: { select: { id: true, numero: true, chargeAffairesId: true } },
   contrat: { select: { chargeAffairesId: true } },
   dossierSav: { select: { responsableId: true } },
   demandes: { select: { donnees: true }, orderBy: { recuLe: 'asc' } },
 } satisfies Prisma.InterventionInclude
-type InterventionDossier = Prisma.InterventionGetPayload<{ include: typeof avecDossier }>
+export type InterventionDossier = Prisma.InterventionGetPayload<{ include: typeof avecDossier }>
 
-async function interventionVisible(id: string, user: Lecteur): Promise<InterventionDossier> {
+export async function interventionVisible(id: string, user: Lecteur): Promise<InterventionDossier> {
   const i = await prisma.intervention.findFirst({ where: { id, ...dansPerimetre(user, 'interventions') }, include: avecDossier })
   if (!i) throw new NotFoundError('Intervention introuvable')
   return i
@@ -171,7 +172,7 @@ async function suiviPropose(i: InterventionDossier) {
 }
 
 /** Champs repris de l'intervention pour un nouveau rapport */
-async function preremplissage(i: InterventionDossier) {
+export async function preremplissage(i: InterventionDossier) {
   const type = i.typeIntervention ? typeIntervention.label(i.typeIntervention) : null
   return {
     objet: objetPropose(i),
@@ -188,7 +189,7 @@ async function preremplissage(i: InterventionDossier) {
   }
 }
 
-const dossierDto = (i: Prisma.InterventionGetPayload<{ include: { client: { select: { nom: true } }; devis: { select: { numero: true } } } }>): DossierRapportPhoto => ({
+export const dossierDto = (i: Prisma.InterventionGetPayload<{ include: { client: { select: { nom: true } }; devis: { select: { numero: true } } } }>): DossierRapportPhoto => ({
   interventionId: i.id,
   interventionNumero: i.numero,
   devisNumero: i.devis?.numero ?? i.numeroDevis ?? null,
@@ -242,23 +243,49 @@ rapportsPhotoRouter.get('/preremplir/:interventionId', validate({ params: z.obje
 
 // ─── Lecture ─────────────────────────────────────────────────
 
-const avecTout = {
+/** Résumé d'une version validée et des chantiers où elle est jointe (guide technicien) */
+export const versionResumeSelect = {
+  id: true,
+  numero: true,
+  auteurNom: true,
+  valideParNom: true,
+  valideLe: true,
+  suiviNom: true,
+  liensChantier: { orderBy: { createdAt: 'asc' }, select: { id: true, chantier: { select: { id: true, numero: true } } } },
+} satisfies Prisma.VersionRapportPhotoSelect
+export const versionResumeDto = (v: Prisma.VersionRapportPhotoGetPayload<{ select: typeof versionResumeSelect }>): VersionRapportPhotoResume => ({
+  id: v.id,
+  numero: v.numero,
+  auteurNom: v.auteurNom,
+  valideParNom: v.valideParNom,
+  valideLe: v.valideLe.toISOString(),
+  suiviNom: v.suiviNom,
+  chantiers: v.liensChantier.map((l) => ({ id: l.id, chantierId: l.chantier.id, chantierNumero: l.chantier.numero })),
+})
+
+export const avecTout = {
   intervention: { select: { numero: true } },
   devis: { select: { numero: true } },
   chantier: { select: { numero: true } },
   creePar: { select: { prenom: true, nom: true } },
   photos: { orderBy: [{ ordre: 'asc' }, { createdAt: 'asc' }] },
+  versions: { orderBy: { numero: 'desc' }, select: versionResumeSelect },
 } satisfies Prisma.RapportPhotoInclude
 type RapportComplet = Prisma.RapportPhotoGetPayload<{ include: typeof avecTout }>
 
-const nomDe = (u: { prenom: string; nom: string } | null) => (u ? `${u.prenom} ${u.nom}`.trim() : null)
+export const nomDe = (u: { prenom: string; nom: string } | null) => (u ? `${u.prenom} ${u.nom}`.trim() : null)
 
 /** Uniquement des champs imprimables ou d'écran : ni prix, ni coûts, ni notes internes, ni chemin de fichier */
-function toDto(r: RapportComplet): RapportPhotoDto {
+export function toDto(r: RapportComplet): RapportPhotoDto {
   return {
     id: r.id,
     statut: statutRapportPhoto.label(r.statut),
     version: r.version,
+    soumisLe: r.soumisLe?.toISOString() ?? null,
+    soumisParId: r.soumisParId,
+    soumisParNom: r.soumisParNom,
+    renvoiMotif: r.renvoiMotif,
+    versions: r.versions.map(versionResumeDto),
     interventionId: r.interventionId,
     interventionNumero: r.intervention.numero,
     devisId: r.devisId,
@@ -286,16 +313,16 @@ function toDto(r: RapportComplet): RapportPhotoDto {
   }
 }
 
-const visible = (user: Lecteur): Prisma.RapportPhotoWhereInput => ({ intervention: dansPerimetre(user, 'interventions') })
+export const visible = (user: Lecteur): Prisma.RapportPhotoWhereInput => ({ intervention: dansPerimetre(user, 'interventions') })
 
-async function rapportVisible(id: string, user: Lecteur) {
+export async function rapportVisible(id: string, user: Lecteur) {
   const r = await prisma.rapportPhoto.findFirst({ where: { id, ...visible(user) }, include: avecTout })
   if (!r) throw new NotFoundError('Rapport photo introuvable')
   return r
 }
 
-/** Modifiable tant qu'il est en brouillon (les rapports validés seront figés au lot suivant) */
-function modifiable(r: { statut: string }) {
+/** Modifiable tant qu'il est en brouillon : soumis au responsable ou validé, il est figé (une révision le rouvre) */
+export function modifiable(r: { statut: string }) {
   if (r.statut !== 'BROUILLON') throw new ConflictError('Ce rapport n’est plus un brouillon : il ne peut plus être modifié')
 }
 
@@ -349,11 +376,16 @@ rapportsPhotoRouter.get('/:id', validate({ params: idParams }), async (_req, res
 /** Nouveau rapport sur une intervention, prérempli ; un brouillon existant n'est pas écrasé (l'écran propose de le reprendre) */
 rapportsPhotoRouter.post('/', peutComposer, validate({ body: z.object({ interventionId: z.string().min(1) }) }), async (_req, res) => {
   const i = await interventionVisible((res.locals.body as { interventionId: string }).interventionId, res.locals.user)
+  ok(res, toDto(await creerRapport(i, res.locals.user!.id)), { status: 201 })
+})
+
+/** Crée le rapport prérempli depuis l'intervention ; `devisId` : devis d'où part la création (fiche Devis) */
+export async function creerRapport(i: InterventionDossier, creeParId: string, devisId?: string) {
   const v = await preremplissage(i)
-  const r = await prisma.rapportPhoto.create({
+  return prisma.rapportPhoto.create({
     data: {
       interventionId: i.id,
-      devisId: v.devisId,
+      devisId: devisId ?? v.devisId,
       modele: modeleRapportPhoto.key(v.modele),
       rangeesParPage: v.rangeesParPage,
       objet: v.objet,
@@ -368,12 +400,11 @@ rapportsPhotoRouter.post('/', peutComposer, validate({ body: z.object({ interven
       suiviFonction: v.suiviFonction,
       suiviTelephone: v.suiviTelephone,
       suiviEmail: v.suiviEmail,
-      creeParId: res.locals.user!.id,
+      creeParId,
     },
     include: avecTout,
   })
-  ok(res, toDto(r), { status: 201 })
-})
+}
 
 const texte = (max: number) => z.string().max(max).transform((s) => s.replace(/\r\n/g, '\n'))
 const modificationSchema = z
@@ -440,6 +471,8 @@ rapportsPhotoRouter.patch('/:id', peutComposer, validate({ params: idParams, bod
 rapportsPhotoRouter.delete('/:id', peutComposer, validate({ params: idParams }), async (_req, res) => {
   const r = await rapportVisible(res.locals.params.id as string, res.locals.user)
   modifiable(r)
+  // Une révision ne se supprime pas : les versions validées (remises au client ou à l'équipe) restent archivées
+  if (r.versions.length) throw new ConflictError('Ce rapport a déjà une version validée : la révision en cours ne peut pas être supprimée')
   await prisma.rapportPhoto.delete({ where: { id: r.id } })
   await effacerPhotosRapport(r.photos.map((p) => p.fichier))
   await prisma.auditLog.create({ data: { userId: res.locals.user!.id, action: 'DELETE', entite: 'rapportPhoto', entiteId: r.id, changements: { intervention: r.intervention.numero } } })
@@ -486,6 +519,12 @@ rapportsPhotoRouter.post('/:id/photos', peutComposer, validate({ params: idParam
   ok(res, toDto(await rapportVisible(r.id, res.locals.user)), { status: 201 })
 })
 
+/** Fichiers photo imprimés dans les versions validées du rapport : jamais effacés */
+export async function fichiersArchives(rapportId: string) {
+  const versions = await prisma.versionRapportPhoto.findMany({ where: { rapportId }, select: { contenu: true } })
+  return new Set(versions.flatMap((v) => ((v.contenu as { photos?: { fichier?: string }[] } | null)?.photos ?? []).map((p) => p.fichier ?? '')))
+}
+
 function decodeURIComponentSur(s: string) {
   try {
     return decodeURIComponent(s).trim().slice(0, ETAPE_MAX)
@@ -500,7 +539,8 @@ rapportsPhotoRouter.delete('/:id/photos/:photoId', peutComposer, validate({ para
   const p = r.photos.find((x) => x.id === res.locals.params.photoId)
   if (!p) throw new NotFoundError('Photo introuvable')
   await prisma.photoRapport.delete({ where: { id: p.id } })
-  await effacerPhotosRapport([p.fichier])
+  // Le fichier reste s'il est imprimé dans une version validée (archive régénérable à l'identique)
+  if (!(await fichiersArchives(r.id)).has(p.fichier)) await effacerPhotosRapport([p.fichier])
   await prisma.rapportPhoto.update({ where: { id: r.id }, data: { updatedAt: new Date() } })
   ok(res, toDto(await rapportVisible(r.id, res.locals.user)))
 })
