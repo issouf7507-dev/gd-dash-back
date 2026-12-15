@@ -192,6 +192,11 @@ describe('Préparer la facture', () => {
     expect(refus.status).toBe(409)
     expect(refus.body.error.message).toMatch(/validée/)
     expect((await prisma.correctionRapport.count({ where: { rapportId: ids.rapport } }))).toBe(2)
+    // Facture déjà validée dont le n° commence par « BR- » (importée, par exemple) : elle reste modifiable
+    await prisma.facture.update({ where: { id: ids.facture }, data: { numero: 'BR-INT-RF-VALIDEE' } })
+    await direction.patch(`/api/factures/${ids.facture}`).send({ statut: 'Validée', visaArchitecteNom: 'Cabinet Test' }).expect(200)
+    // … mais on ne lui redonne pas un n° provisoire
+    await direction.patch(`/api/factures/${ids.facture}`).send({ numero: 'BR-INT-RF-AUTRE' }).expect(400)
   })
 
   it('recherche de fuite : phase RECHERCHE DE FUITE ; intervention à venir : refusée', async () => {

@@ -254,8 +254,11 @@ facturesRouter.patch('/:id', canWrite, validate({ params: idParams, body: partie
     throw new ValidationError({ body: { fieldErrors: { chantierId: [RATTACHEMENT_OBLIGATOIRE] } } })
   await verifierLiens(v)
   // Brouillon préparé depuis un rapport d'intervention : son n° provisoire (BR-…) est remplacé avant la validation
+  // (contrôlé seulement quand la facture devient validée ou que son n° change : une facture déjà validée dont le n°
+  // commence par « BR- », importée par exemple, reste modifiable comme avant)
   const numeroFinal = v.numero ?? avant.numero
-  if ((v.statut ?? statutFacture.label(avant.statut)) === 'Validée' && /^BR-/i.test(numeroFinal))
+  const devientValidee = v.statut === 'Validée' && avant.statut !== 'VALIDEE'
+  if ((v.statut ?? statutFacture.label(avant.statut)) === 'Validée' && (devientValidee || v.numero !== undefined) && /^BR-/i.test(numeroFinal))
     throw new ValidationError({ body: { fieldErrors: { numero: ['N° provisoire : indiquez le n° définitif de la facture avant de la valider'] } } }, 'N° provisoire : indiquez le n° définitif de la facture avant de la valider')
   // Facture à lignes : ses montants découlent des lignes, ceux envoyés sont ignorés
   if (avant.lignes.length) {
