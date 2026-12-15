@@ -30,7 +30,7 @@ const aujourdhui = () => new Date().toISOString().slice(0, 10)
 const voitCouts = (u: Utilisateur | undefined) => (estGestionnaire(u) || u?.role === Role.CHARGE_AFFAIRES) && aLesCouts(u)
 
 const decimal = (d: Prisma.Decimal | null) => (d === null ? null : Number(d))
-const contratDto = (t: Intervenant): ContratTechnicien => ({
+export const contratDto = (t: Intervenant): ContratTechnicien => ({
   contrat: t.contrat,
   categorieSalarie: t.categorieSalarie,
   qualification: t.qualification,
