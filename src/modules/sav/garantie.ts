@@ -4,7 +4,7 @@
 // Simple indication : aucune prise en charge n'est décidée automatiquement.
 import { z } from 'zod'
 import { today } from '@gd/shared/dates'
-import { ajouterMois, DUREES_GARANTIE_DEFAUT, garantieEnCours, rangGarantie, type AlerteGarantie, type DureesGarantie, type TravauxSousGarantie } from '@gd/shared/garanties'
+import { ajouterMois, DUREES_GARANTIE_DEFAUT, garantiesEnCours, rangGarantie, reunirGaranties, type AlerteGarantie, type DureesGarantie, type TravauxSousGarantie } from '@gd/shared/garanties'
 import { cleImmeuble } from '@gd/shared/immeubles'
 import { StatutChantier, StatutFacture } from '../../generated/prisma/client.ts'
 import { isoDate } from '../../lib/dates.ts'
@@ -44,7 +44,7 @@ export async function alerteGarantie(cible: CibleGarantie, jour = today()): Prom
   if (cleAdresse) cles.add(cleAdresse)
   const origine = cible.chantierId ? await prisma.chantier.findUnique({ where: { id: cible.chantierId }, select: { id: true, immeubleId: true } }) : null
   const idsDonnes = [cible.immeubleId, origine?.immeubleId].filter((x): x is string => !!x)
-  if (!idsDonnes.length && !cles.size && !origine) return { garantiePossible: false, garantie: null, immeubleId: null, travaux: [], durees }
+  if (!idsDonnes.length && !cles.size && !origine) return { garantiePossible: false, garantie: null, garanties: [], immeubleId: null, travaux: [], durees }
   const immeubles = await prisma.immeuble.findMany({
     where: { OR: [...(idsDonnes.length ? [{ id: { in: idsDonnes } }] : []), ...(cles.size ? [{ cle: { in: [...cles] } }] : [])] },
     select: { id: true, cle: true },
@@ -117,20 +117,22 @@ export async function alerteGarantie(cible: CibleGarantie, jour = today()): Prom
     const fin = isoDate(c.dateFin)
     const termine = c.statut === StatutChantier.TERMINE || c.statut === StatutChantier.CLOTURE
     const ref = fin && fin <= jour ? { date: fin, origine: 'Fin de chantier' as const } : !fin && termine && derniereFacture.get(c.id) ? { date: derniereFacture.get(c.id)!, origine: 'Dernière facture du chantier' as const } : null
-    const g = ref && garantieEnCours(ref.date, jour, durees)
-    if (ref && g) travaux.push({ type: 'Chantier', id: c.id, numero: c.numero, libelle: c.designation, dateReference: ref.date, origineDate: ref.origine, ...g })
+    const g = ref ? garantiesEnCours(ref.date, jour, durees) : []
+    if (ref && g.length) travaux.push({ type: 'Chantier', id: c.id, numero: c.numero, libelle: c.designation, dateReference: ref.date, origineDate: ref.origine, garanties: g, ...g.at(-1)! })
   }
   // Factures hors chantier retenu (intervention, chantier non retrouvé) : comptées depuis leur date
   for (const f of facturesLieu) {
     if (f.chantierId && chantiers.has(f.chantierId)) continue
     const date = isoDate(f.dateFacture)
-    const g = date && garantieEnCours(date, jour, durees)
-    if (date && g) travaux.push({ type: 'Facture', id: f.id, numero: f.numero, libelle: f.situation || null, dateReference: date, origineDate: 'Facture', ...g })
+    const g = date ? garantiesEnCours(date, jour, durees) : []
+    if (date && g.length) travaux.push({ type: 'Facture', id: f.id, numero: f.numero, libelle: f.situation || null, dateReference: date, origineDate: 'Facture', garanties: g, ...g.at(-1)! })
   }
 
   travaux.sort((a, b) => b.dateReference.localeCompare(a.dateReference) || a.numero.localeCompare(b.numero))
-  const garantie = travaux.reduce<TravauxSousGarantie['garantie'] | null>((m, t) => (!m || rangGarantie(t.garantie) < rangGarantie(m) ? t.garantie : m), null)
+  // Toutes les garanties en cours (une infiltration en toiture relève de la décennale même si la biennale court encore)
+  const garanties = reunirGaranties(travaux.map((t) => t.garanties))
+  const garantie = travaux.reduce<TravauxSousGarantie['garantie'] | null>((m, t) => (!m || rangGarantie(t.garantie) > rangGarantie(m) ? t.garantie : m), null)
   // Lien vers la fiche : l'immeuble donné, sinon celui du chantier d'origine, sinon celui de l'adresse
   const immeubleId = [cible.immeubleId, origine?.immeubleId, immeubles.find((i) => i.cle === cleAdresse)?.id].find((x) => x && ids.includes(x)) ?? ids[0] ?? null
-  return { garantiePossible: travaux.length > 0, garantie, immeubleId, travaux, durees }
+  return { garantiePossible: travaux.length > 0, garantie, garanties, immeubleId, travaux, durees }
 }
