@@ -19,7 +19,9 @@ import { devisSchema, verifierPlage, type DevisInput } from '../devis/schema.ts'
 import { prevenirAffectesDevis } from '../devis/affectation.ts'
 import { chantierDtoPour, chantierSchema, mapChantierError, sansMargesSiNonHabilite, type ChantierInput } from '../chantiers/routes.ts'
 import { interventionSchema, mapInterventionError, toInterventionDto, type InterventionInput } from '../interventions/routes.ts'
-import { envoiParServeur, expediteur, envoyerMail, repondreMail, type PieceJointe } from '../../lib/envoi-mail.ts'
+import { envoiParServeur, expediteur, envoyerMail, repondreMail, type MailSortant } from '../../lib/envoi-mail.ts'
+import { signaturesDe } from '../signatures/routes.ts'
+import { composerMail } from './composer.ts'
 import { htmlAffectation, objetAffectation, texteAffectation } from './mail-affectation.ts'
 import { notifier } from '../notifications/routes.ts'
 import { conserver, corpsPiece, deposer, dossierPiecesEnvoi, PIECES_MAX, preparer, TAILLE_MAX_PIECE, TAILLE_MAX_TOTALE, type PieceEnvoyee } from './pieces-envoi.ts'
@@ -526,6 +528,10 @@ const mailSchema = z.object({
   cc: adresses,
   objet: z.string().trim().min(1, 'Indiquez un objet').max(500),
   corps: z.string().trim().min(1, 'Le message est vide').max(100_000),
+  /** Ajouter la signature de l'expéditeur (Paramètres › Signatures mail) sous le message, en HTML et en texte */
+  signature: z.boolean().default(false),
+  /** Mail cité sous la réponse (et sous la signature) */
+  citation: z.string().max(200_000).nullish(),
   /** Fichiers déposés au préalable (POST /pieces-jointes) */
   pieces: z
     .array(z.object({ id: z.string().min(1).max(64), nom: z.string().trim().min(1).max(255), type: z.string().trim().max(255).default('application/octet-stream') }))
@@ -547,13 +553,21 @@ const toMailEnvoyeDto = (m: MailEnvoye) => ({
   envoyeLe: m.envoyeLe.toISOString(),
 })
 
-/** Prépare les pièces, envoie, range les pièces avec le mail et l'enregistre. */
-async function envoyerEtEnregistrer(m: MailInput, envoyeParId: string, envoi: (pieces: PieceJointe[]) => Promise<void>, demandeId: string | null) {
+/** Message, signature (HTML et texte) et citation réunis ; sans signature ni citation : le texte seul, comme saisi */
+async function composer(m: MailInput, expediteur: Utilisateur): Promise<{ corps: string; html?: string }> {
+  if (!m.signature && !m.citation) return { corps: m.corps }
+  const { texte, html } = composerMail({ corps: m.corps, signature: m.signature ? await signaturesDe(expediteur) : null, citation: m.citation })
+  return { corps: texte, html }
+}
+
+/** Prépare les pièces, envoie, range les pièces avec le mail et l'enregistre (texte du mail, signature comprise). */
+async function envoyerEtEnregistrer(m: MailInput, expediteur: Utilisateur, envoi: (mail: MailSortant) => Promise<void>, demandeId: string | null) {
   const jointes = await preparer(m.pieces)
-  await envoi(jointes)
+  const contenu = await composer(m, expediteur)
+  await envoi({ a: m.a, cc: m.cc, objet: m.objet, ...contenu, pieces: jointes })
   const pieces = await conserver(jointes)
   return prisma.mailEnvoye.create({
-    data: { demandeId, a: m.a.join(','), cc: m.cc.join(','), objet: m.objet, corps: m.corps, envoyeParId, pieces: pieces as unknown as Prisma.InputJsonValue },
+    data: { demandeId, a: m.a.join(','), cc: m.cc.join(','), objet: m.objet, corps: contenu.corps, envoyeParId: expediteur.id, pieces: pieces as unknown as Prisma.InputJsonValue },
   })
 }
 
@@ -570,7 +584,7 @@ demandesDevisRouter.post('/pieces-jointes', corpsPiece, async (req, res) => {
 /** Nouveau mail (Direction, Admin, ADCI) */
 demandesDevisRouter.post('/envoyer', gestionSeulement, validate({ body: mailSchema }), async (_req, res) => {
   const m = res.locals.body as MailInput
-  const envoye = await envoyerEtEnregistrer(m, res.locals.user!.id, (pieces) => envoyerMail({ ...m, pieces }), null)
+  const envoye = await envoyerEtEnregistrer(m, res.locals.user!, (mail) => envoyerMail(mail), null)
   ok(res, toMailEnvoyeDto(envoye))
 })
 
@@ -578,7 +592,7 @@ demandesDevisRouter.post('/envoyer', gestionSeulement, validate({ body: mailSche
 demandesDevisRouter.post('/:id/repondre', validate({ params: idParams, body: mailSchema }), async (_req, res) => {
   const d = await trouver(res.locals.params.id)
   const m = res.locals.body as MailInput
-  const envoye = await envoyerEtEnregistrer(m, res.locals.user!.id, (pieces) => repondreMail(d.messageId, { ...m, pieces }), d.id)
+  const envoye = await envoyerEtEnregistrer(m, res.locals.user!, (mail) => repondreMail(d.messageId, mail), d.id)
   ok(res, toMailEnvoyeDto(envoye))
 })
 
