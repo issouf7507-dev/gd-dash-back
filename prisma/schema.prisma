@@ -307,6 +307,8 @@ model Utilisateur {
   droits          Json?
   /// Signature des mails rédigés dans l'application ; vide : modèle de l'entreprise (réglage mails.signatureDefaut)
   signatureMail   String?      @db.Text
+  /// Téléphone affiché dans la signature des mails (champ {telephone} du modèle)
+  telephone       String?      @db.VarChar(30)
   savResponsable  DossierSav[] @relation("SavResponsable")
   savCrees        DossierSav[] @relation("SavCreePar")
   createdAt       DateTime     @default(now())
