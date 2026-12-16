@@ -78,6 +78,8 @@ const schema = z.object({
   PHOTOS_STOCKAGE: z.string().default('data/photos'),
   /** Dossier des pièces jointes des interventions (à inclure dans les sauvegardes) */
   PIECES_INTERVENTIONS_STOCKAGE: z.string().default('data/pieces-interventions'),
+  /** Dossier des photos des rapports photo composés au bureau (à inclure dans les sauvegardes) */
+  RAPPORTS_PHOTO_STOCKAGE: z.string().default('data/rapports-photo'),
   /** Dossier des factures importées sur les chantiers (vente et achat) */
   FACTURES_STOCKAGE: z.string().default('data/factures'),
   /** Dossier des documents des fiches techniciens (titres de séjour, aptitudes…) : à inclure dans les sauvegardes */
