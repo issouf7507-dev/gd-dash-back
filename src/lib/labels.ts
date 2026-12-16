@@ -296,3 +296,14 @@ export const statutRetenue = mapping<StatutRetenueCle, StatutRetenueLabel>({ RET
 
 // ─── Rapports d'intervention ─────────────────────────────────
 export const etatRapport = mapping<EtatRapportCle, EtatRapportLabel>({ A_RELIRE: 'À relire', CORRIGE: 'Corrigé', TRANSFERE: 'Transféré en facture' })
+
+// ─── Rapports photo ──────────────────────────────────────────
+import type { ModeleRapportPhoto as ModeleRapportPhotoCle, StatutRapportPhoto as StatutRapportPhotoCle } from '../generated/prisma/client.ts'
+import type { ModeleRapportPhoto as ModeleRapportPhotoLabel, StatutRapportPhoto as StatutRapportPhotoLabel } from '@gd/shared/rapports-photo'
+
+export const modeleRapportPhoto = mapping<ModeleRapportPhotoCle, ModeleRapportPhotoLabel>({
+  AVANT_APRES: 'Avant / Après',
+  SYNTHESE: 'Synthèse de visite',
+  DETAIL: 'Détail technique',
+})
+export const statutRapportPhoto = mapping<StatutRapportPhotoCle, StatutRapportPhotoLabel>({ BROUILLON: 'Brouillon', A_VALIDER: 'À valider', VALIDE: 'Validé' })

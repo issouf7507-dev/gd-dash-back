@@ -15,6 +15,9 @@ import { lignesFactureRouter } from './modules/factures/lignes.ts'
 import { contratsRouter } from './modules/contrats/routes.ts'
 import { savRouter } from './modules/sav/routes.ts'
 import { rapportsRouter } from './modules/rapports/routes.ts'
+import { rapportsPhotoRouter } from './modules/rapports-photo/routes.ts'
+import { rapportsPhotoSuiteRouter } from './modules/rapports-photo/versions.ts'
+import { rapportsPhotoDriveRouter } from './modules/rapports-photo/drive.ts'
 import { retenuesRouter } from './modules/retenues/routes.ts'
 import { importsDevisRouter } from './modules/import-mail/routes.ts'
 import { healthRouter } from './modules/health/routes.ts'
@@ -35,6 +38,7 @@ import { immeublesApresEcriture } from './modules/immeubles/auto.ts'
 import { immeublesRouter } from './modules/immeubles/routes.ts'
 import { absencesRouter } from './modules/absences/routes.ts'
 import { pointagesRouter } from './modules/pointages/routes.ts'
+import { importsAdciRouter, journalImportsAdci } from './modules/imports-adci/routes.ts'
 
 /** Toutes les routes de l'API, montées sous /api */
 export const apiRouter = Router()
@@ -45,6 +49,8 @@ apiRouter.use('/health', healthRouter)
 apiRouter.use(['/interventions', '/chantiers', '/devis', '/demandes-devis', '/imports-devis', '/clients', '/intervenants', '/drive'], synchroApresEcriture)
 // Immeubles : après toute écriture réussie sur un dossier (ou un import), rattachement à l'immeuble de son adresse
 apiRouter.use(['/devis', '/interventions', '/chantiers', '/contrats', '/factures', '/imports-devis', '/demandes-devis', '/reprise'], immeublesApresEcriture)
+// Imports ADCI réussis : date notée dans le journal (tableaux de bord Chantiers et Facturation)
+apiRouter.use(journalImportsAdci)
 apiRouter.use('/agenda', agendaRouter)
 apiRouter.use('/drive', driveRouter)
 apiRouter.use('/auth', authRouter)
@@ -68,6 +74,11 @@ apiRouter.use('/contrats', contratsRouter)
 apiRouter.use('/sav', savRouter)
 // Rapports d'intervention reçus : correction tracée et transfert en facture brouillon (E06)
 apiRouter.use('/rapports', rapportsRouter)
+// Rapports photo composés au bureau (document client sans prix, jamais de devis ni de facture)
+// Validation, versions, historique, mail préparé, devis ADCI et guide technicien : avant le routeur du lot 1a (chemins /historique… avant /:id)
+apiRouter.use('/rapports-photo', rapportsPhotoDriveRouter)
+apiRouter.use('/rapports-photo', rapportsPhotoSuiteRouter)
+apiRouter.use('/rapports-photo', rapportsPhotoRouter)
 // Les relances partagent le préfixe /factures (POST /factures/:id/relances, GET /factures/relances/envoi)
 apiRouter.use('/factures', relancesRouter)
 apiRouter.use('/factures-achat', facturesAchatRouter)
@@ -81,5 +92,6 @@ apiRouter.use('/notifications', notificationsRouter)
 apiRouter.use('/numeros', numerosRouter)
 apiRouter.use('/reprise', repriseRouter)
 apiRouter.use('/reglages', reglagesRouter)
+apiRouter.use('/imports-adci', importsAdciRouter)
 apiRouter.use('/signatures', signaturesRouter)
 apiRouter.use('/taches', tachesRouter)
