@@ -21,7 +21,9 @@ import {
   REGLAGE_SOCIETE_RAPPORT,
   SOCIETE_RAPPORT_DEFAUT,
   TEXTE_RAPPORT_MAX,
+  composerSite,
   modeleParDefaut,
+  siteLisible,
   type DossierRapportPhoto,
   type RapportPhoto as RapportPhotoDto,
   type RapportPhotoLigne,
@@ -122,7 +124,8 @@ rapportsPhotoRouter.delete('/societe', peutParametrer, async (_req, res) => {
 // ─── Retrouver le dossier et préremplir ──────────────────────
 
 /** Adresse complète (site exact) */
-export const siteDe = (i: Pick<Intervention, 'adresse' | 'codePostal' | 'ville'>) => [i.adresse, [i.codePostal, i.ville].filter(Boolean).join(' ')].filter(Boolean).join(', ')
+/** Site lisible : adresse sans répéter le code postal et la ville qu'elle contient déjà, en casse normale */
+export const siteDe = (i: Pick<Intervention, 'adresse' | 'codePostal' | 'ville'>) => siteLisible(composerSite(i.adresse, i.codePostal, i.ville))
 
 /**
  * Ordre de service du client : la référence relevée sur un mail rattaché à l'intervention (n° d'OS…), si elle est
