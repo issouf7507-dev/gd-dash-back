@@ -42,7 +42,6 @@ import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { requireAuth, requirePage, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
-import { signatureDe } from '../signatures/routes.ts'
 import {
   creerRapport,
   dossierDto,
@@ -339,9 +338,8 @@ rapportsPhotoSuiteRouter.get('/versions/:id/mail', ...acces, validate({ params: 
     ...(c.objet ? ['', `Objet : ${c.objet}`] : []),
     '',
     'Nous restons à votre disposition pour tout renseignement complémentaire.',
-    '',
-    await signatureDe(user),
   ].join('\n')
+  // Sans signature : la fenêtre de rédaction affiche celle de l'expéditeur sous le message et l'envoi l'ajoute (HTML et texte)
   const mail: MailRapportPhoto = {
     a: adresses.slice(0, 1).map((x) => x.email),
     suggestions: adresses.slice(1),
