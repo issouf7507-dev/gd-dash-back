@@ -279,3 +279,12 @@ describe('Paramètres de la société', () => {
     expect(d.body.data.societe).toEqual(SOCIETE_RAPPORT_DEFAUT)
   })
 })
+
+describe('site du rapport', () => {
+  it('ne répète pas le code postal et la ville, et écrit l’adresse en casse normale', async () => {
+    const { siteDe } = await import('./routes.ts')
+    expect(siteDe({ adresse: '59 BOULEVARD PEREIRE 75017 PARIS', codePostal: '75017', ville: 'PARIS' })).toBe('59 boulevard Pereire 75017 Paris')
+    expect(siteDe({ adresse: '12 RUE DE LA PAIX', codePostal: '92230', ville: 'GENNEVILLIERS' })).toBe('12 rue de la Paix, 92230 Gennevilliers')
+    expect(siteDe({ adresse: '8 allée Démo', codePostal: '92230', ville: 'Gennevilliers' })).toBe('8 allée Démo, 92230 Gennevilliers')
+  })
+})
