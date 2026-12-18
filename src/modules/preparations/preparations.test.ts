@@ -98,6 +98,34 @@ describe('préparation des travaux', () => {
     expect((await agents.ca.get('/api/preparations').expect(200)).body.data.map((l: { id: string }) => l.id)).toContain(prepId)
   })
 
+  it('relance par mail : bureau seulement, tant que l’avis est attendu, notée au fil de suivi', async () => {
+    expect((await agents.adv.get(`/api/preparations/${prepId}`).expect(200)).body.data.droits.relancer).toBe(true)
+    expect((await agents.ca.get(`/api/preparations/${prepId}`).expect(200)).body.data.droits.relancer).toBe(false) // le référent ne se relance pas
+    await agents.ca.post(`/api/preparations/${prepId}/relancer`).send({}).expect(403)
+    const r = (await agents.adv.post(`/api/preparations/${prepId}/relancer`).send({ message: 'Le client attend la date.' }).expect(200)).body.data
+    expect(r.statut).toBe('Avis demandé')
+    expect(r.suivi.at(-1).texte).toBe('Relance envoyée par mail à ca PREP : Le client attend la date.')
+    expect(await prisma.notification.count({ where: { utilisateurId: ids.ca, titre: { startsWith: 'Relance' } } })).toBe(1)
+  })
+
+  it('photos et documents : ajout, lecture réservée à la fiche, suppression', async () => {
+    const envoyer = (agent: Agent, nom: string, contenu: Buffer) =>
+      agent.post(`/api/preparations/${prepId}/pieces`).set('Content-Type', 'application/octet-stream').set('X-Nom-Fichier', encodeURIComponent(nom)).send(contenu)
+    await envoyer(agents.adv, 'script.exe', Buffer.from('x')).expect(400)
+    const r = (await envoyer(agents.ca, 'Plan toiture.pdf', Buffer.from('%PDF-1.4 plan')).expect(200)).body.data
+    expect(r.pieces).toEqual([expect.objectContaining({ nom: 'Plan toiture.pdf', type: 'application/pdf', taille: 13, ajouteePar: 'ca PREP' })])
+    const pieceId = r.pieces[0].id
+    const lu = await agents.adv.get(`/api/preparations/pieces/${pieceId}`).expect(200)
+    expect(lu.headers['content-type']).toContain('application/pdf')
+    expect(lu.body.toString()).toContain('%PDF-1.4 plan')
+    const autre = await prisma.utilisateur.create({ data: { prenom: 'autre', nom: 'PREP', email: `autre${DOMAINE}`, role: Role.CHARGE_AFFAIRES, passwordHash: await hashPassword(PASSWORD) } })
+    const intrus = request.agent(app)
+    await intrus.post('/api/auth/login').send({ email: autre.email, password: PASSWORD }).expect(200)
+    await intrus.get(`/api/preparations/pieces/${pieceId}`).expect(404) // fiche hors de son périmètre
+    await intrus.delete(`/api/preparations/pieces/${pieceId}`).expect(404)
+    expect((await agents.adv.delete(`/api/preparations/pieces/${pieceId}`).expect(200)).body.data.pieces).toEqual([])
+  })
+
   it('déboursé visible et modifiable seulement avec l’habilitation « Marges et déboursés »', async () => {
     const debourse = { chiffrage: { MO: 840, FRN: 320, LOC: 400, ST: 0 }, preparation: { MO: 980, FRN: 350, LOC: 400, ST: 0 } }
     await agents.adv.patch(`/api/preparations/${prepId}`).send({ debourse }).expect(200)
@@ -143,7 +171,7 @@ describe('préparation des travaux', () => {
     await agents.ca.post(`/api/preparations/${prepId}/transmettre`).expect(200)
     const v = (await agents.cond.post(`/api/preparations/${prepId}/valider`).expect(200)).body.data
     expect(v).toMatchObject({ statut: 'Validée', superviseur: { id: ids.cond }, motifRetour: null })
-    expect(v.suivi.map((e: { etape: string }) => e.etape)).toEqual(['Brouillon', 'Avis demandé', 'À valider', 'À corriger', 'À valider', 'Validée'])
+    expect(v.suivi.map((e: { etape: string }) => e.etape)).toEqual(['Brouillon', 'Avis demandé', 'Avis demandé', 'À valider', 'À corriger', 'À valider', 'Validée'])
     await agents.adv.patch(`/api/preparations/${prepId}`).send({ descriptif: 'x' }).expect(403)
     await agents.adv.post(`/api/preparations/${prepId}/suivi`).send({ texte: 'Matériel vérifié la veille.' }).expect(200)
   })

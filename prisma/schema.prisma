@@ -2322,6 +2322,7 @@ model PreparationChantier {
   creeParId              String?
   creePar                Utilisateur?       @relation("PreparationCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
   suivi                  SuiviPreparation[]
+  pieces                 PiecePreparation[]
   createdAt              DateTime           @default(now())
   updatedAt              DateTime           @updatedAt
 
@@ -2343,4 +2344,22 @@ model SuiviPreparation {
 
   @@index([preparationId])
   @@map("suivis_preparation")
+}
+
+/// Photo ou document joint à une préparation (plans, photos de visite…), stocké sur disque comme les pièces
+/// d'intervention (PIECES_INTERVENTIONS_STOCKAGE) sous un nom aléatoire
+model PiecePreparation {
+  id            String              @id @default(cuid())
+  preparationId String
+  preparation   PreparationChantier @relation(fields: [preparationId], references: [id], onDelete: Cascade)
+  /// Nom d'origine du fichier, affiché et proposé au téléchargement
+  nom           String              @db.VarChar(255)
+  type          String              @db.VarChar(100)
+  taille        Int
+  fichier       String              @db.VarChar(255)
+  ajouteParNom  String              @db.VarChar(200)
+  createdAt     DateTime            @default(now())
+
+  @@index([preparationId])
+  @@map("pieces_preparation")
 }
