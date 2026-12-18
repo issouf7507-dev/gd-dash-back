@@ -57,7 +57,7 @@ const inclure = {
   chefEquipe: { select: { id: true, nom: true, habilitations: { select: { libelle: true } } } },
   sousTraitant: { select: { id: true, nom: true, societe: true } },
   suivi: { orderBy: { createdAt: 'asc' } },
-  pieces: { orderBy: { createdAt: 'asc' } },
+  pieces: { orderBy: [{ ordre: 'asc' }, { createdAt: 'asc' }] },
 } satisfies Prisma.PreparationChantierInclude
 type Fiche = Prisma.PreparationChantierGetPayload<{ include: typeof inclure }>
 
@@ -156,7 +156,17 @@ async function dto(p: Fiche, u: Utilisateur): Promise<Preparation> {
       valider: statut === 'À valider' || statut === 'Validée' ? superviseur(u) : false,
       voitDebourse: marges,
     },
-    pieces: p.pieces.map((x) => ({ id: x.id, nom: x.nom, type: x.type, taille: x.taille, ajouteeLe: x.createdAt.toISOString(), ajouteePar: x.ajouteParNom })),
+    pieces: p.pieces.map((x) => ({
+      id: x.id,
+      nom: x.nom,
+      type: x.type,
+      taille: x.taille,
+      ajouteeLe: x.createdAt.toISOString(),
+      ajouteePar: x.ajouteParNom,
+      commentaire: x.commentaire,
+      diffuserEquipe: x.diffuserEquipe,
+      diffuserSousTraitant: x.diffuserSousTraitant,
+    })),
     suivi: p.suivi.map((e) => ({ id: e.id, date: e.createdAt.toISOString(), auteur: e.auteurNom, etape: e.etape as StatutPreparation, texte: e.texte })),
     creeLe: p.createdAt.toISOString(),
     modifieLe: p.updatedAt.toISOString(),
@@ -495,7 +505,8 @@ preparationsRouter.post('/:id/pieces', validate({ params: idParams }), corpsPiec
   if (!Buffer.isBuffer(contenu) || !contenu.length) throw new ValidationError(null, 'Fichier vide')
   const { nom, type, ext } = lireNom(req.header('x-nom-fichier'))
   const fichier = await ecrirePiece(contenu, ext)
-  await prisma.piecePreparation.create({ data: { preparationId: p.id, nom, type, taille: contenu.length, fichier, ajouteParNom: nomDe(u) } }).catch(async (err) => {
+  const ordre = p.pieces.reduce((m, x) => Math.max(m, x.ordre + 1), 0)
+  await prisma.piecePreparation.create({ data: { preparationId: p.id, nom, type, taille: contenu.length, fichier, ajouteParNom: nomDe(u), ordre } }).catch(async (err) => {
     await effacerPieces([fichier])
     throw err
   })
@@ -516,6 +527,40 @@ preparationsRouter.get('/pieces/:pieceId', validate({ params: pieceParams }), as
   res.setHeader('Content-Disposition', `${affichable ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(x.nom)}`)
   res.setHeader('Cache-Control', 'private, max-age=31536000, immutable')
   res.sendFile(path.join(dossierPieces(), path.basename(x.fichier)))
+})
+
+/** Commentaire sous la photo et cases de diffusion */
+preparationsRouter.patch(
+  '/pieces/:pieceId',
+  validate({
+    params: pieceParams,
+    body: z.object({
+      commentaire: z.preprocess((v) => (typeof v === 'string' && !v.trim() ? null : v), z.string().trim().max(2000).nullable()).optional(),
+      diffuserEquipe: z.boolean().optional(),
+      diffuserSousTraitant: z.boolean().optional(),
+    }),
+  }),
+  async (_req, res) => {
+    const u = res.locals.user!
+    const x = await prisma.piecePreparation.findUnique({ where: { id: res.locals.params.pieceId } })
+    if (!x) throw new NotFoundError('Pièce introuvable')
+    const p = await trouver(x.preparationId, u)
+    if (!peutJoindre(p.statut, u, p)) throw new ForbiddenError()
+    await prisma.piecePreparation.update({ where: { id: x.id }, data: res.locals.body as Prisma.PiecePreparationUpdateInput })
+    ok(res, await dto(await trouver(p.id, u), u))
+  },
+)
+
+/** Nouvel ordre des pièces (toutes les pièces de la fiche, dans l'ordre voulu) */
+preparationsRouter.put('/:id/pieces/ordre', validate({ params: idParams, body: z.object({ ids: z.array(z.string().min(1)).max(100) }) }), async (_req, res) => {
+  const u = res.locals.user!
+  const p = await trouver(res.locals.params.id, u)
+  if (!peutJoindre(p.statut, u, p)) throw new ForbiddenError()
+  const { ids: ordre } = res.locals.body as { ids: string[] }
+  const actuelles = new Set(p.pieces.map((x) => x.id))
+  if (ordre.length !== actuelles.size || !ordre.every((i) => actuelles.has(i))) throw new ConflictError('La liste des pièces a changé : rechargez la fiche')
+  await prisma.$transaction(ordre.map((id, i) => prisma.piecePreparation.update({ where: { id }, data: { ordre: i } })))
+  ok(res, await dto(await trouver(p.id, u), u))
 })
 
 preparationsRouter.delete('/pieces/:pieceId', validate({ params: pieceParams }), async (_req, res) => {
