@@ -2349,16 +2349,23 @@ model SuiviPreparation {
 /// Photo ou document joint à une préparation (plans, photos de visite…), stocké sur disque comme les pièces
 /// d'intervention (PIECES_INTERVENTIONS_STOCKAGE) sous un nom aléatoire
 model PiecePreparation {
-  id            String              @id @default(cuid())
-  preparationId String
-  preparation   PreparationChantier @relation(fields: [preparationId], references: [id], onDelete: Cascade)
+  id                   String              @id @default(cuid())
+  preparationId        String
+  preparation          PreparationChantier @relation(fields: [preparationId], references: [id], onDelete: Cascade)
   /// Nom d'origine du fichier, affiché et proposé au téléchargement
-  nom           String              @db.VarChar(255)
-  type          String              @db.VarChar(100)
-  taille        Int
-  fichier       String              @db.VarChar(255)
-  ajouteParNom  String              @db.VarChar(200)
-  createdAt     DateTime            @default(now())
+  nom                  String              @db.VarChar(255)
+  type                 String              @db.VarChar(100)
+  taille               Int
+  fichier              String              @db.VarChar(255)
+  ajouteParNom         String              @db.VarChar(200)
+  /// Commentaire sous la photo (repris dans la diffusion)
+  commentaire          String?             @db.Text
+  /// Ordre d'affichage dans la fiche
+  ordre                Int                 @default(0)
+  /// Diffusion cochée : la pièce reste interne tant que rien n'est coché
+  diffuserEquipe       Boolean             @default(false)
+  diffuserSousTraitant Boolean             @default(false)
+  createdAt            DateTime            @default(now())
 
   @@index([preparationId])
   @@map("pieces_preparation")

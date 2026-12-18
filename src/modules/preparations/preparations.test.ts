@@ -126,6 +126,20 @@ describe('préparation des travaux', () => {
     expect((await agents.adv.delete(`/api/preparations/pieces/${pieceId}`).expect(200)).body.data.pieces).toEqual([])
   })
 
+  it('photos : commentaire, cases de diffusion et ordre', async () => {
+    const envoyer = (nom: string) =>
+      agents.adv.post(`/api/preparations/${prepId}/pieces`).set('Content-Type', 'application/octet-stream').set('X-Nom-Fichier', encodeURIComponent(nom)).send(Buffer.from('img'))
+    await envoyer('gouttiere.jpg').expect(200)
+    const [a, b] = (await envoyer('solin.jpg').expect(200)).body.data.pieces
+    expect([a.nom, b.nom, a.diffuserEquipe, a.commentaire]).toEqual(['gouttiere.jpg', 'solin.jpg', false, null])
+    const m = (await agents.ca.patch(`/api/preparations/pieces/${b.id}`).send({ commentaire: ' Solin · priorité 1 ', diffuserEquipe: true }).expect(200)).body.data.pieces[1]
+    expect(m).toMatchObject({ commentaire: 'Solin · priorité 1', diffuserEquipe: true, diffuserSousTraitant: false })
+    await agents.adv.put(`/api/preparations/${prepId}/pieces/ordre`).send({ ids: [b.id] }).expect(409) // liste incomplète
+    const o = (await agents.adv.put(`/api/preparations/${prepId}/pieces/ordre`).send({ ids: [b.id, a.id] }).expect(200)).body.data.pieces
+    expect(o.map((x: { nom: string }) => x.nom)).toEqual(['solin.jpg', 'gouttiere.jpg'])
+    for (const x of o) await agents.adv.delete(`/api/preparations/pieces/${x.id}`).expect(200)
+  })
+
   it('déboursé visible et modifiable seulement avec l’habilitation « Marges et déboursés »', async () => {
     const debourse = { chiffrage: { MO: 840, FRN: 320, LOC: 400, ST: 0 }, preparation: { MO: 980, FRN: 350, LOC: 400, ST: 0 } }
     await agents.adv.patch(`/api/preparations/${prepId}`).send({ debourse }).expect(200)
