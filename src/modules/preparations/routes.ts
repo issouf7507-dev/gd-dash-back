@@ -9,6 +9,7 @@ import {
   heuresEstimees,
   MATERIELS,
   ORGANISATIONS,
+  PIECES_MAX_PREPARATION,
   POSTES_DEBOURSE,
   PREPARATEURS,
   REFERENTS_PREPARATION,
@@ -21,6 +22,7 @@ import {
   type StatutPreparation,
 } from '@gd/shared/preparations'
 import { Router } from 'express'
+import path from 'node:path'
 import { z } from 'zod'
 import type { Prisma, Utilisateur } from '../../generated/prisma/client.ts'
 import { env } from '../../config/env.ts'
@@ -38,6 +40,7 @@ import { requireAuth, requirePage } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { heure } from '../devis/schema.ts'
 import { notifier } from '../notifications/routes.ts'
+import { corpsPiece, dossierPieces, ecrirePiece, effacerPieces, lireNom, TYPES_AFFICHABLES } from '../interventions/pieces.ts'
 
 export const preparationsRouter = Router()
 preparationsRouter.use(requireAuth, requirePage('chantiers'))
@@ -54,6 +57,7 @@ const inclure = {
   chefEquipe: { select: { id: true, nom: true, habilitations: { select: { libelle: true } } } },
   sousTraitant: { select: { id: true, nom: true, societe: true } },
   suivi: { orderBy: { createdAt: 'asc' } },
+  pieces: { orderBy: { createdAt: 'asc' } },
 } satisfies Prisma.PreparationChantierInclude
 type Fiche = Prisma.PreparationChantierGetPayload<{ include: typeof inclure }>
 
@@ -102,6 +106,11 @@ function saisie(p: Fiche): PreparationSaisie {
 const modifiable = (statut: string, u: Utilisateur, p: { referentId: string | null }) =>
   statut !== 'Validée' && (statut === 'À valider' ? superviseur(u) : preparateur(u) || p.referentId === u.id)
 
+/** Relance par mail : l'avis est attendu, la personne prépare (bureau) et n'est pas elle-même la référente */
+const peutRelancer = (statut: string, u: Utilisateur, p: { referentId: string | null }) => statut === 'Avis demandé' && !!p.referentId && p.referentId !== u.id && preparateur(u)
+/** Photos et documents : jusqu'à la validation, par le bureau, le référent ou un superviseur */
+const peutJoindre = (statut: string, u: Utilisateur, p: { referentId: string | null }) => statut !== 'Validée' && (preparateur(u) || superviseur(u) || p.referentId === u.id)
+
 async function dto(p: Fiche, u: Utilisateur): Promise<Preparation> {
   const s = saisie(p)
   const membres = s.membresIds.length
@@ -141,10 +150,13 @@ async function dto(p: Fiche, u: Utilisateur): Promise<Preparation> {
     droits: {
       modifier: modifiable(statut, u, p),
       solliciter: ['Brouillon', 'Avis demandé', 'À corriger'].includes(statut) && preparateur(u),
+      relancer: peutRelancer(statut, u, p),
+      joindre: peutJoindre(statut, u, p),
       transmettre: ['Brouillon', 'Avis demandé', 'À corriger'].includes(statut) && (preparateur(u) || p.referentId === u.id),
       valider: statut === 'À valider' || statut === 'Validée' ? superviseur(u) : false,
       voitDebourse: marges,
     },
+    pieces: p.pieces.map((x) => ({ id: x.id, nom: x.nom, type: x.type, taille: x.taille, ajouteeLe: x.createdAt.toISOString(), ajouteePar: x.ajouteParNom })),
     suivi: p.suivi.map((e) => ({ id: e.id, date: e.createdAt.toISOString(), auteur: e.auteurNom, etape: e.etape as StatutPreparation, texte: e.texte })),
     creeLe: p.createdAt.toISOString(),
     modifieLe: p.updatedAt.toISOString(),
@@ -378,7 +390,7 @@ preparationsRouter.post('/:id/solliciter', validate({ params: idParams }), async
       `Merci de confirmer l’équipe, la durée et les moyens nécessaires avant le ${quand}.`,
       `Chantier ${p.chantier.numero}${p.chantier.designation ? ` – ${p.chantier.designation}` : ''}, ${[p.chantier.adresse, p.chantier.codePostal, p.chantier.ville].filter(Boolean).join(' ')}.`,
       ...(p.propositionBureau ? [`Proposition du bureau : ${p.propositionBureau}`] : []),
-      'Consultez la fiche et ses photos dans votre espace GKF.',
+      p.pieces.length ? `${p.pieces.length} photo${p.pieces.length > 1 ? 's ou documents joints' : ' ou document joint'} à consulter sur la fiche.` : 'Consultez la fiche dans votre espace GKF.',
     ].join('\n'),
     lienFiche(p.id),
     u,
@@ -442,3 +454,77 @@ preparationsRouter.post('/:id/suivi', validate({ params: idParams, body: z.objec
   ok(res, await dto(await trouver(p.id, u), u))
 })
 
+
+/** Relance du référent par mail (et notification), avec un message facultatif du bureau */
+preparationsRouter.post('/:id/relancer', validate({ params: idParams, body: z.object({ message: z.string().trim().max(2000).optional() }) }), async (_req, res) => {
+  const u = res.locals.user!
+  const p = await trouver(res.locals.params.id, u)
+  if (!peutRelancer(p.statut, u, p)) throw new ForbiddenError('La relance est possible tant que l’avis du référent est attendu')
+  const referent = await prisma.utilisateur.findUnique({ where: { id: p.referentId! } })
+  if (!referent?.actif) throw new ConflictError('Le référent n’a plus accès à GKF : choisissez-en un autre puis sollicitez-le')
+  const { message } = res.locals.body as { message?: string }
+  const quand = jourFr(isoDate(p.reponseAttendueLe))
+  await noter(p.id, u, 'Avis demandé', `Relance envoyée par mail à ${nomDe(referent)}${message ? ` : ${message}` : ''}`)
+  await prisma.preparationChantier.update({ where: { id: p.id }, data: { updatedAt: new Date() } })
+  await prevenir(
+    referent,
+    `Relance — Avis technique : chantier ${p.chantier.numero}`,
+    [
+      ...(message ? [message, ''] : []),
+      `Votre avis technique est attendu${quand ? ` pour le ${quand}` : ''} : équipe, durée et moyens nécessaires.`,
+      `Chantier ${p.chantier.numero}${p.chantier.designation ? ` – ${p.chantier.designation}` : ''}, ${[p.chantier.adresse, p.chantier.codePostal, p.chantier.ville].filter(Boolean).join(' ')}.`,
+      ...(p.pieces.length ? [`${p.pieces.length} photo${p.pieces.length > 1 ? 's ou documents joints' : ' ou document joint'} à consulter sur la fiche.`] : []),
+    ].join('\n'),
+    lienFiche(p.id),
+    u,
+  )
+  ok(res, await dto(await trouver(p.id, u), u))
+})
+
+// ─── Photos et documents ─────────────────────────────────────
+
+const pieceParams = z.object({ pieceId: z.string().min(1) })
+
+/** Ajout d'un fichier (corps brut, nom d'origine dans l'en-tête X-Nom-Fichier) */
+preparationsRouter.post('/:id/pieces', validate({ params: idParams }), corpsPiece, async (req, res) => {
+  const u = res.locals.user!
+  const p = await trouver(res.locals.params.id, u)
+  if (!peutJoindre(p.statut, u, p)) throw new ForbiddenError(p.statut === 'Validée' ? 'La préparation est validée : rouvrez-la pour ajouter des pièces' : undefined)
+  if (p.pieces.length >= PIECES_MAX_PREPARATION) throw new ConflictError(`${PIECES_MAX_PREPARATION} pièces jointes au plus par préparation`)
+  const contenu = req.body as Buffer
+  if (!Buffer.isBuffer(contenu) || !contenu.length) throw new ValidationError(null, 'Fichier vide')
+  const { nom, type, ext } = lireNom(req.header('x-nom-fichier'))
+  const fichier = await ecrirePiece(contenu, ext)
+  await prisma.piecePreparation.create({ data: { preparationId: p.id, nom, type, taille: contenu.length, fichier, ajouteParNom: nomDe(u) } }).catch(async (err) => {
+    await effacerPieces([fichier])
+    throw err
+  })
+  ok(res, await dto(await trouver(p.id, u), u))
+})
+
+/** Ouverture (PDF, images) ou téléchargement : réservé aux personnes qui lisent la fiche */
+preparationsRouter.get('/pieces/:pieceId', validate({ params: pieceParams }), async (_req, res) => {
+  const u = res.locals.user!
+  const x = await prisma.piecePreparation.findUnique({ where: { id: res.locals.params.pieceId } })
+  if (!x) throw new NotFoundError('Pièce introuvable')
+  await trouver(x.preparationId, u)
+  const affichable = TYPES_AFFICHABLES.has(x.type)
+  // Comme les pièces d'intervention : la visionneuse PDF a besoin de lever la CSP stricte ; le reste est isolé
+  if (x.type === 'application/pdf') res.removeHeader('Content-Security-Policy')
+  else res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
+  res.setHeader('Content-Type', affichable ? x.type : 'application/octet-stream')
+  res.setHeader('Content-Disposition', `${affichable ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(x.nom)}`)
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable')
+  res.sendFile(path.join(dossierPieces(), path.basename(x.fichier)))
+})
+
+preparationsRouter.delete('/pieces/:pieceId', validate({ params: pieceParams }), async (_req, res) => {
+  const u = res.locals.user!
+  const x = await prisma.piecePreparation.findUnique({ where: { id: res.locals.params.pieceId } })
+  if (!x) throw new NotFoundError('Pièce introuvable')
+  const p = await trouver(x.preparationId, u)
+  if (!peutJoindre(p.statut, u, p)) throw new ForbiddenError()
+  await prisma.piecePreparation.delete({ where: { id: x.id } })
+  await effacerPieces([x.fichier])
+  ok(res, await dto(await trouver(p.id, u), u))
+})

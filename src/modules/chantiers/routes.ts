@@ -16,6 +16,7 @@ import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { requireAuth, requireRole, requireDroit } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
+import { effacerPieces } from '../interventions/pieces.ts'
 import { dossierPhotos, ecrirePhoto, effacerPhotos, PHOTOS_MAX_PAR_OBSERVATION, TAILLE_MAX_PHOTO, typeImage } from './photos.ts'
 import { siteDto, siteSchema } from '../../lib/site.ts'
 import { heure, verifierPlage } from '../devis/schema.ts'
@@ -215,11 +216,13 @@ export const mapChantierError = erreurEcriture('Ce numéro de chantier existe d�
 /** Supprime des chantiers (et leur journal, photos comprises) ; refusé tant qu'il reste des factures. */
 async function supprimer(ids: string[]) {
   const photos = await prisma.photoObservation.findMany({ where: { observation: { chantierId: { in: ids } } }, select: { fichier: true } })
+  const pieces = await prisma.piecePreparation.findMany({ where: { preparation: { chantierId: { in: ids } } }, select: { fichier: true } })
   const resultat = await prisma.chantier.deleteMany({ where: { id: { in: ids } } }).catch((err) => {
     if (isForeignKeyViolation(err)) throw new ConflictError('Ce chantier a encore des factures ou des contrats : supprimez-les ou rattachez-les ailleurs d’abord')
     throw err
   })
   await effacerPhotos(photos.map((p) => p.fichier))
+  await effacerPieces(pieces.map((p) => p.fichier))
   return resultat
 }
 
