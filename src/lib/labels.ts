@@ -37,6 +37,8 @@ import {
   StatutFacture,
   StatutDemande,
   BoiteDemande,
+  StatutSav,
+  PriseEnChargeSav,
   StatutImport,
   TypeSuiviDevis,
   TypeClient,
@@ -59,6 +61,10 @@ import type {
   OrigineIntervention as OrigineInterventionCle,
   TypeIntervention as TypeInterventionCle,
 } from '../generated/prisma/client.ts'
+import type { StatutRetenue as StatutRetenueCle } from '../generated/prisma/client.ts'
+import type { StatutRetenue as StatutRetenueLabel } from '@gd/shared/retenues'
+import type { EtatRapport as EtatRapportCle } from '../generated/prisma/client.ts'
+import type { EtatRapport as EtatRapportLabel } from '@gd/shared/rapports'
 
 export const ROLE_LABELS: Record<Role, RoleLabel> = {
   DIRECTION: 'Direction',
@@ -142,7 +148,7 @@ export const statutImport = mapping<StatutImport, 'À vérifier' | 'Importé' | 
   IGNORE: 'Ignoré',
   ERREUR: 'Erreur',
 })
-export const statutDemande = mapping<StatutDemande, 'À traiter' | 'Devis créé' | 'Intervention créée' | 'Chantier créé' | 'Facture rattachée' | 'Ignorée' | 'Erreur'>({
+export const statutDemande = mapping<StatutDemande, 'À traiter' | 'Devis créé' | 'Intervention créée' | 'Chantier créé' | 'Facture rattachée' | 'Ignorée' | 'Erreur' | 'Dossier SAV'>({
   A_TRAITER: 'À traiter',
   DEVIS_CREE: 'Devis créé',
   INTERVENTION_CREEE: 'Intervention créée',
@@ -150,8 +156,9 @@ export const statutDemande = mapping<StatutDemande, 'À traiter' | 'Devis créé
   FACTURE_RATTACHEE: 'Facture rattachée',
   IGNOREE: 'Ignorée',
   ERREUR: 'Erreur',
+  SAV_RATTACHE: 'Dossier SAV',
 })
-export const boiteDemande = mapping<BoiteDemande, 'Devis' | 'Intervention' | 'Chantier' | 'Facture' | 'Règlement' | 'Relance devis' | 'CR chantier'>({
+export const boiteDemande = mapping<BoiteDemande, 'Devis' | 'Intervention' | 'Chantier' | 'Facture' | 'Règlement' | 'Relance devis' | 'CR chantier' | 'SAV'>({
   DEVIS: 'Devis',
   INTERVENTION: 'Intervention',
   CHANTIER: 'Chantier',
@@ -159,6 +166,18 @@ export const boiteDemande = mapping<BoiteDemande, 'Devis' | 'Intervention' | 'Ch
   REGLEMENT: 'Règlement',
   RELANCE_DEVIS: 'Relance devis',
   CR_CHANTIER: 'CR chantier',
+  SAV: 'SAV',
+})
+export const statutSav = mapping<StatutSav, 'Ouvert' | 'Planifié' | 'Résolu' | 'Clos'>({
+  OUVERT: 'Ouvert',
+  PLANIFIE: 'Planifié',
+  RESOLU: 'Résolu',
+  CLOS: 'Clos',
+})
+export const priseEnChargeSav = mapping<PriseEnChargeSav, 'À définir' | 'Sous garantie' | 'Facturable'>({
+  A_DEFINIR: 'À définir',
+  GARANTIE: 'Sous garantie',
+  FACTURABLE: 'Facturable',
 })
 export const typeClient = mapping<TypeClient, TypeClientLabel>({
   SYNDIC: 'Syndic / Gestionnaire',
@@ -271,3 +290,20 @@ export const motifAbsence = mapping<MotifAbsenceCle, MotifAbsenceLabel>({
   AUTRE: 'Autre',
 })
 export const periodeAbsence = mapping<PeriodeAbsenceCle, PeriodeAbsenceLabel>({ JOURNEE: 'Journée', MATIN: 'Matin', APRES_MIDI: 'Après-midi' })
+
+// ─── Retenues de garantie ────────────────────────────────────
+export const statutRetenue = mapping<StatutRetenueCle, StatutRetenueLabel>({ RETENUE: 'Retenue', A_RECLAMER: 'À réclamer', RECLAMEE: 'Réclamée', LIBEREE: 'Libérée' })
+
+// ─── Rapports d'intervention ─────────────────────────────────
+export const etatRapport = mapping<EtatRapportCle, EtatRapportLabel>({ A_RELIRE: 'À relire', CORRIGE: 'Corrigé', TRANSFERE: 'Transféré en facture' })
+
+// ─── Rapports photo ──────────────────────────────────────────
+import type { ModeleRapportPhoto as ModeleRapportPhotoCle, StatutRapportPhoto as StatutRapportPhotoCle } from '../generated/prisma/client.ts'
+import type { ModeleRapportPhoto as ModeleRapportPhotoLabel, StatutRapportPhoto as StatutRapportPhotoLabel } from '@gd/shared/rapports-photo'
+
+export const modeleRapportPhoto = mapping<ModeleRapportPhotoCle, ModeleRapportPhotoLabel>({
+  AVANT_APRES: 'Avant / Après',
+  SYNTHESE: 'Synthèse de visite',
+  DETAIL: 'Détail technique',
+})
+export const statutRapportPhoto = mapping<StatutRapportPhotoCle, StatutRapportPhotoLabel>({ BROUILLON: 'Brouillon', A_VALIDER: 'À valider', VALIDE: 'Validé' })

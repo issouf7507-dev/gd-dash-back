@@ -16,7 +16,7 @@ function fauxGoogle({ echec = false } = {}) {
   const agenda = new Map<string, Record<string, unknown>>()
   const appels: string[] = []
   const espion = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-    const u = String(url)
+    const u = String(url).split('?')[0]
     const methode = init?.method ?? 'GET'
     if (u.includes('oauth2')) return Response.json({ access_token: 'jeton', expires_in: 3600 })
     appels.push(`${methode} ${u.replace('https://www.googleapis.com/calendar/v3', '')}`)
@@ -219,6 +219,31 @@ describe('synchronisation', () => {
     g.appels.length = 0
     expect(await synchroniser(cfg())).toMatchObject({ ecrits: 0, inchanges: 1 })
     expect(g.appels).toEqual([])
+  })
+
+  it('fichiers du Drive : en pièces jointes de l’événement, retirés de l’agenda quand on les retire', async () => {
+    const g = fauxGoogle()
+    const i = await intervention('INT-PJ', '2026-12-08')
+    await synchroniser(cfg())
+    const id = idEvenement('intervention', i.id)
+    expect(g.agenda.get(id)).toMatchObject({ attachments: [] })
+    expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u).includes('supportsAttachments=true'))).toBe(true)
+
+    const f = await prisma.fichierDrive.create({
+      data: { interventionId: i.id, fichierId: 'drv-1', nom: 'Photos toiture.pdf', typeMime: 'application/pdf', url: 'https://drive.google.com/file/d/drv-1/view', icone: 'https://drive-thirdparty.googleusercontent.com/16/type/application/pdf' },
+    })
+    expect(await synchroniser(cfg())).toMatchObject({ ecrits: 1 })
+    expect(g.agenda.get(id)).toMatchObject({
+      attachments: [{ fileUrl: 'https://drive.google.com/file/d/drv-1/view', title: 'Photos toiture.pdf', mimeType: 'application/pdf', fileId: 'drv-1', iconLink: expect.stringContaining('https://') }],
+    })
+    // Rien de changé : pas de réécriture
+    expect(await synchroniser(cfg())).toMatchObject({ ecrits: 0 })
+
+    await prisma.fichierDrive.delete({ where: { id: f.id } })
+    expect(await synchroniser(cfg())).toMatchObject({ ecrits: 1 })
+    expect(g.agenda.get(id)).toMatchObject({ attachments: [] })
+    await prisma.intervention.delete({ where: { id: i.id } })
+    await synchroniser(cfg())
   })
 
   it('modification : remplace l’événement ; date retirée ou suppression : retire l’événement', async () => {

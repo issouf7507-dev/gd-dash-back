@@ -5,7 +5,7 @@ import express, { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
 import type { Intervention, PieceIntervention, Prisma } from '../../generated/prisma/client.ts'
-import { ValidationIntervention } from '../../generated/prisma/client.ts'
+import { StatutSav, ValidationIntervention } from '../../generated/prisma/client.ts'
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { defini, erreurEcriture } from '../../lib/crud.ts'
 import { isoDate, toDate } from '../../lib/dates.ts'
@@ -24,6 +24,7 @@ import { ADRESSE_A_COMPLETER, CLIENT_A_COMPLETER, cle } from '../chantiers/impor
 import { typeDepuisFamille } from '../clients/routes.ts'
 import { StatutADCI } from '../../generated/prisma/client.ts'
 import { heure, verifierPlage } from '../devis/schema.ts'
+import { aControler, verifierHabilitationsExigees } from '../intervenants/habilitations-exigees.ts'
 import { corpsPiece, dossierPieces, ecrirePiece, effacerPieces, lireNom, PIECES_MAX_PAR_INTERVENTION, TYPES_AFFICHABLES } from './pieces.ts'
 
 /** L'équipe (autres techniciens) et les pièces jointes sont chargées avec l'intervention */
@@ -58,6 +59,7 @@ export const toInterventionDto = (i: AvecEquipe) => ({
   numeroFacture: i.numeroFacture,
   numeroDevis: i.numeroDevis,
   devisADCI: i.devisADCI,
+  dossierSavId: i.dossierSavId,
   commentaires: i.commentaires,
   /** Contrat d'entretien ; contratCode : code lu à l'import tant que le contrat n'existe pas */
   contratId: i.contratId,
@@ -116,6 +118,8 @@ export const interventionSchema = z.object({
   numeroDevis: texte(50).nullable().default(null),
   devisADCI: z.boolean().default(false),
   contratId: z.string().min(1).nullable().default(null),
+  /** Dossier SAV dont l'intervention découle */
+  dossierSavId: z.string().min(1).nullable().default(null),
   commentaires: texte(10_000).default(''),
 })
 export type InterventionInput = z.infer<typeof interventionSchema>
@@ -216,9 +220,19 @@ interventionsRouter.post('/supprimer', canDelete, validate({ body: idsSchema }),
 
 interventionsRouter.post('/', canWrite, validate({ body: interventionSchema }), async (_req, res) => {
   const user = res.locals.user!
-  verifierPlage(res.locals.body as Input)
-  const data = { ...(await toInterventionData(res.locals.body as Input, true)), ...validationCreation(user) } as Prisma.InterventionUncheckedCreateInput
+  const corps = res.locals.body as Input
+  verifierPlage(corps)
+  // Habilitation exigée par la catégorie expirée : affectation refusée (E34)
+  await verifierHabilitationsExigees({
+    categorie: corps.categorie,
+    date: corps.datePassage,
+    ids: [...(corps.technicienId ? [corps.technicienId] : []), ...(corps.equipeIds ?? [])],
+    technicienId: corps.technicienId,
+  })
+  const data = { ...(await toInterventionData(corps, true)), ...validationCreation(user) } as Prisma.InterventionUncheckedCreateInput
   const i = await prisma.intervention.create({ data, include: avecEquipe }).catch(mapInterventionError)
+  // Dossier SAV encore ouvert : il passe « Planifié »
+  if (i.dossierSavId) await prisma.dossierSav.updateMany({ where: { id: i.dossierSavId, statut: StatutSav.OUVERT }, data: { statut: StatutSav.PLANIFIE } })
   if (i.validation === ValidationIntervention.A_VALIDER) await demanderValidation(i, user, false)
   // Tâche « Affecter les ressources » tant qu'il manque la date ou le technicien
   await regleAffectationIntervention(i)
@@ -247,6 +261,17 @@ interventionsRouter.patch('/:id', canWrite, validate({ params: idParams, body: m
   verifierPlage({ heureDebut: v.heureDebut === undefined ? avant.heureDebut : v.heureDebut, heureFin: v.heureFin === undefined ? avant.heureFin : v.heureFin })
   if (v.heuresPrevues === null && avant.heuresPrevues !== null)
     throw new ValidationError({ body: { fieldErrors: { heuresPrevues: ['Indiquez la durée prévue'] } } }, 'Durée prévue obligatoire')
+  // Habilitation exigée expirée pour une personne qui arrive sur l'intervention (ou toute l'équipe si catégorie ou date change) : refus (E34)
+  const membres = (technicien: string | null, equipe: string[]) => [...new Set([...(technicien ? [technicien] : []), ...equipe])]
+  const equipeAvant = (avant.equipe ?? []).map((e) => e.id)
+  const avantH = { ids: membres(avant.technicienId, equipeAvant), categorie: categorie.label(avant.categorie), date: isoDate(avant.datePassage) }
+  const technicienApres = v.technicienId !== undefined ? v.technicienId : avant.technicienId
+  const apresH = {
+    ids: membres(technicienApres, v.equipeIds ?? equipeAvant),
+    categorie: v.categorie ?? avantH.categorie,
+    date: v.datePassage !== undefined ? v.datePassage : avantH.date,
+  }
+  await verifierHabilitationsExigees({ categorie: apresH.categorie, date: apresH.date, ids: aControler(avantH, apresH), technicienId: technicienApres })
   // Équipe, heures ou budget changés par quelqu'un d'autre que la Direction ou l'Admin : à valider de nouveau
   const aRevalider = !valideIntervention(user.role) && avant.validation !== ValidationIntervention.A_VALIDER && changeValidation(avant, v)
   const data = {

@@ -4,13 +4,14 @@ import { exerciceVide, realiseVide, douze, TYPES_SALARIE, type ExerciceGestion a
 import express, { Router } from 'express'
 import { z } from 'zod'
 import type { ExerciceGestion, Prisma, Utilisateur } from '../../generated/prisma/client.ts'
-import { ConflictError, NotFoundError, ForbiddenError } from '../../lib/app-error.ts'
+import { ConflictError, NotFoundError, ForbiddenError, ValidationError } from '../../lib/app-error.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { aLeDroit, requireAuth, requireDroit, requirePage } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { lireClasseurGestion } from './import-classeur.ts'
-import { acomptesRouter } from './acomptes/routes.ts'
+import { acomptesRouter, importerAcomptes } from './acomptes/routes.ts'
+import { lireAcomptes } from './acomptes/lecture.ts'
 import { pennylaneRouter } from './pennylane/routes.ts'
 
 export const gestionRouter = Router()
@@ -194,7 +195,16 @@ gestionRouter.delete('/exercices/:annee', requireDroit('suppression'), validate(
 gestionRouter.post('/import', requireDroit('rh'), express.raw({ type: () => true, limit: '25mb' }), async (req, res) => {
   const simulation = req.query.simulation === '1'
   const anneeParDefaut = Number(req.query.annee) || new Date().getFullYear()
-  const { exercice: ex, resume } = lireClasseurGestion(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), anneeParDefaut)
+  const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)
+  const { exercice: ex, resume } = lireClasseurGestion(buf, anneeParDefaut)
+  // Feuilles d'acomptes de démarrage du classeur (« Acomptes auto », « Échéancier auto », « Détail reprise acomptes ») :
+  // reprises dans le registre des acomptes ; un classeur sans ces feuilles n'en importe aucun.
+  let lectureAcomptes: ReturnType<typeof lireAcomptes> | null = null
+  try {
+    lectureAcomptes = lireAcomptes(buf)
+  } catch (e) {
+    if (!(e instanceof ValidationError)) throw e
+  }
   const existe = !!(await prisma.exerciceGestion.findUnique({ where: { annee: ex.annee }, select: { id: true } }))
   if (!simulation) {
     const data = {
@@ -207,5 +217,30 @@ gestionRouter.post('/import', requireDroit('rh'), express.raw({ type: () => true
     }
     await prisma.exerciceGestion.upsert({ where: { annee: ex.annee }, create: { annee: ex.annee, ...data }, update: data })
   }
-  ok(res, { simulation, remplace: existe, ...resume })
+  const acomptes = lectureAcomptes?.acomptes.length
+    ? await importerAcomptes({
+        buf,
+        lecture: lectureAcomptes,
+        simulation,
+        nomFichier: (decodeURIComponent(req.get('x-nom-fichier') ?? '') || 'Tableau de bord.xlsx').slice(0, 255),
+        dureeDefaut: null,
+        user: res.locals.user!,
+      })
+    : null
+  ok(res, {
+    simulation,
+    remplace: existe,
+    ...resume,
+    acomptes: acomptes && {
+      feuilles: acomptes.feuilles,
+      lignes: acomptes.lignes,
+      aCreer: acomptes.aCreer,
+      dejaPresents: acomptes.dejaPresents,
+      ignores: acomptes.ignores,
+      // Un numéro en double l'est souvent dans plusieurs feuilles : compté une fois
+      doublons: new Set(acomptes.doublons.map((d) => d.facture)).size,
+      aVerifier: acomptes.aVerifier,
+      totaux: acomptes.totaux,
+    },
+  })
 })
