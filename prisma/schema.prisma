@@ -503,7 +503,8 @@ model Fournisseur {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
-  facturesAchat FactureAchat[]
+  facturesAchat   FactureAchat[]
+  bonsPreparation BonFournisseurPreparation[]
 
   @@index([nom])
   @@map("fournisseurs")
@@ -2269,62 +2270,74 @@ model LienRapportChantier {
 /// Préparation des travaux d'un chantier (@gd/shared/preparations) : accès, avis technique du référent, équipe ou
 /// sous-traitance, mission et moyens, validation par un superviseur. Aucun code d'accès ici (fiche immeuble).
 model PreparationChantier {
-  id                     String             @id @default(cuid())
-  chantierId             String             @unique
-  chantier               Chantier           @relation(fields: [chantierId], references: [id], onDelete: Cascade)
-  /// Brouillon, Avis demandé, À valider, À corriger, Validée
-  statut                 String             @default("Brouillon") @db.VarChar(20)
-  typeActivite           String?            @db.VarChar(40)
+  id                     String                      @id @default(cuid())
+  chantierId             String                      @unique
+  chantier               Chantier                    @relation(fields: [chantierId], references: [id], onDelete: Cascade)
+  /// Brouillon, Avis demandé, À valider, À corriger, Validée, Transmise, Acceptée, Refusée
+  statut                 String                      @default("Brouillon") @db.VarChar(20)
+  typeActivite           String?                     @db.VarChar(40)
   referentId             String?
-  referent               Utilisateur?       @relation("PreparationReferent", fields: [referentId], references: [id], onDelete: SetNull)
-  reponseAttendueLe      DateTime?          @db.Date
+  referent               Utilisateur?                @relation("PreparationReferent", fields: [referentId], references: [id], onDelete: SetNull)
+  reponseAttendueLe      DateTime?                   @db.Date
   /// Équipe interne ou Sous-traitance
-  organisation           String             @default("Équipe interne") @db.VarChar(20)
-  propositionBureau      String?            @db.Text
-  contactSite            String?            @db.VarChar(200)
-  telephoneSite          String?            @db.VarChar(30)
-  accesTexte             String?            @db.Text
+  organisation           String                      @default("Équipe interne") @db.VarChar(20)
+  propositionBureau      String?                     @db.Text
+  contactSite            String?                     @db.VarChar(200)
+  telephoneSite          String?                     @db.VarChar(30)
+  accesTexte             String?                     @db.Text
   /// [{ repere, mode }] dans l'ordre de passage
   parcoursAcces          Json?
-  accesConfirme          Boolean            @default(false)
-  avisReferent           String?            @db.Text
+  accesConfirme          Boolean                     @default(false)
+  avisReferent           String?                     @db.Text
   chefEquipeId           String?
-  chefEquipe             Intervenant?       @relation("PreparationChef", fields: [chefEquipeId], references: [id], onDelete: SetNull)
+  chefEquipe             Intervenant?                @relation("PreparationChef", fields: [chefEquipeId], references: [id], onDelete: SetNull)
   /// Identifiants des intervenants de l'équipe (hors chef)
   membresIds             Json?
-  dureeJours             Decimal?           @db.Decimal(6, 2)
-  heuresParJour          Decimal?           @db.Decimal(5, 2)
+  dureeJours             Decimal?                    @db.Decimal(6, 2)
+  heuresParJour          Decimal?                    @db.Decimal(5, 2)
   sousTraitantId         String?
-  sousTraitant           Intervenant?       @relation("PreparationSousTraitant", fields: [sousTraitantId], references: [id], onDelete: SetNull)
-  forfaitHT              Decimal?           @db.Decimal(12, 2)
+  sousTraitant           Intervenant?                @relation("PreparationSousTraitant", fields: [sousTraitantId], references: [id], onDelete: SetNull)
+  forfaitHT              Decimal?                    @db.Decimal(12, 2)
   /// Numéro du bon de commande ADCI (créé dans ADCI), à reporter sur la facture du sous-traitant
-  bonAdci                String?            @db.VarChar(50)
-  bonAdciVerifie         Boolean            @default(false)
-  repartitionFournitures String?            @db.Text
-  besoinCordiste         Boolean            @default(false)
-  cordisteConfirme       Boolean            @default(false)
-  dateDebut              DateTime?          @db.Date
-  dateFin                DateTime?          @db.Date
-  heureRdv               String?            @db.VarChar(5)
-  descriptif             String?            @db.Text
-  specificites           String?            @db.Text
-  remarquesInternes      String?            @db.Text
+  bonAdci                String?                     @db.VarChar(50)
+  bonAdciVerifie         Boolean                     @default(false)
+  repartitionFournitures String?                     @db.Text
+  besoinCordiste         Boolean                     @default(false)
+  cordisteConfirme       Boolean                     @default(false)
+  dateDebut              DateTime?                   @db.Date
+  dateFin                DateTime?                   @db.Date
+  heureRdv               String?                     @db.VarChar(5)
+  descriptif             String?                     @db.Text
+  specificites           String?                     @db.Text
+  remarquesInternes      String?                     @db.Text
   materiel               Json?
-  autreMateriel          String?            @db.VarChar(300)
-  moyensConfirmes        Boolean            @default(false)
-  materiaux              String?            @db.Text
+  autreMateriel          String?                     @db.VarChar(300)
+  moyensConfirmes        Boolean                     @default(false)
+  materiaux              String?                     @db.Text
   /// { chiffrage: { MO, FRN, LOC, ST }, preparation: { … } } : habilitation « Marges et déboursés »
   debourse               Json?
   superviseurId          String?
-  superviseur            Utilisateur?       @relation("PreparationSuperviseur", fields: [superviseurId], references: [id], onDelete: SetNull)
+  superviseur            Utilisateur?                @relation("PreparationSuperviseur", fields: [superviseurId], references: [id], onDelete: SetNull)
   valideLe               DateTime?
-  motifRetour            String?            @db.Text
+  motifRetour            String?                     @db.Text
   creeParId              String?
-  creePar                Utilisateur?       @relation("PreparationCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
+  creePar                Utilisateur?                @relation("PreparationCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
+  /// Le référent a ouvert la demande d'avis (remis à vide à chaque sollicitation)
+  demandeLueLe           DateTime?
+  /// Membres (intervenants) qui reçoivent le mail de mission ; null : toute l'équipe
+  destinatairesIds       Json?
+  /// Envois de la fiche validée (équipe ou sous-traitant) : nombre, dernier envoi
+  envois                 Int                         @default(0)
+  transmiseLe            DateTime?
+  transmiseParNom        String?                     @db.VarChar(120)
+  /// Réponse du sous-traitant, saisie par le bureau : Acceptée ou Refusée
+  reponseLe              DateTime?
+  motifRefus             String?                     @db.Text
   suivi                  SuiviPreparation[]
   pieces                 PiecePreparation[]
-  createdAt              DateTime           @default(now())
-  updatedAt              DateTime           @updatedAt
+  bonsFournisseur        BonFournisseurPreparation[]
+  createdAt              DateTime                    @default(now())
+  updatedAt              DateTime                    @updatedAt
 
   @@index([statut])
   @@index([referentId])
@@ -2369,4 +2382,34 @@ model PiecePreparation {
 
   @@index([preparationId])
   @@map("pieces_preparation")
+}
+
+/// Bon de commande de matériaux d'une préparation (numéro créé dans ADCI, distinct de celui de la sous-traitance),
+/// transmis au fournisseur par mail
+model BonFournisseurPreparation {
+  id                String              @id @default(cuid())
+  preparationId     String
+  preparation       PreparationChantier @relation(fields: [preparationId], references: [id], onDelete: Cascade)
+  fournisseurId     String?
+  fournisseur       Fournisseur?        @relation(fields: [fournisseurId], references: [id], onDelete: SetNull)
+  /// Livraison au chantier ou Enlèvement par l'équipe
+  modeRemise        String              @default("Livraison au chantier") @db.VarChar(40)
+  lieu              String?             @db.VarChar(300)
+  equipe            String?             @db.VarChar(200)
+  creneau           String?             @db.VarChar(100)
+  bonAdci           String?             @db.VarChar(50)
+  dateSouhaitee     DateTime?           @db.Date
+  contactLogistique String?             @db.VarChar(200)
+  /// [{ article, quantite, unite }]
+  lignes            Json
+  verifie           Boolean             @default(false)
+  /// Brouillon ou Transmis
+  statut            String              @default("Brouillon") @db.VarChar(20)
+  transmisLe        DateTime?
+  transmisParNom    String?             @db.VarChar(120)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  @@index([preparationId])
+  @@map("bons_fournisseur_preparation")
 }
