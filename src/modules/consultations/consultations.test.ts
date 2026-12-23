@@ -22,6 +22,7 @@ let chantierId = ''
 let cfId = ''
 
 async function nettoyer() {
+  await prisma.commandeFournisseur.deleteMany({ where: { creeParNom: { endsWith: ' CONS' } } })
   await prisma.consultationFournisseur.deleteMany({ where: { OR: [{ chantier: { numero: { startsWith: 'CCONS-' } } }, { creeParNom: { endsWith: ' CONS' } }] } })
   await prisma.chantier.deleteMany({ where: { numero: { startsWith: 'CCONS-' } } })
   await prisma.client.deleteMany({ where: { nom: 'CLIENT CONSULTATION' } })
@@ -173,14 +174,16 @@ describe('consultations fournisseurs', () => {
 
     const k = c.commandes[0]
     expect(k.numero).toMatch(/^BC-\d{7}$/)
-    const ap = (await agents.adv.get(`/api/consultations/commandes/${k.id}/apercu`).expect(200)).body.data
+    const ap = (await agents.adv.get(`/api/commandes/${k.id}/apercu`).expect(200)).body.data
     expect(ap.html).toContain('Crochets')
     expect(ap.html).not.toContain('Bande de rive') // ligne retenue chez l'autre fournisseur
     const dossier = await mkdtemp(path.join(os.tmpdir(), 'gd-cons-'))
     Object.assign(env, { ENVOI_MAIL: 'dossier', ENVOI_MAIL_DOSSIER: dossier })
     try {
-      c = (await agents.adv.post(`/api/consultations/commandes/${k.id}/envoyer`).expect(200)).body.data
-      expect(c.commandes[0]).toMatchObject({ statut: 'Envoyée', envoyeePar: 'adv CONS' })
+      const cmd = (await agents.adv.post(`/api/commandes/${k.id}/envoyer`).expect(200)).body.data
+      expect(cmd).toMatchObject({ statut: 'Commandée', consultation: { id: cfId }, envoi: { par: 'adv CONS' } })
+      c = (await agents.adv.get(`/api/consultations/${cfId}`).expect(200)).body.data
+      expect(c.commandes[0]).toMatchObject({ statut: 'Commandée', envoyeePar: 'adv CONS' })
       const eml = await readFile(path.join(dossier, (await readdir(dossier))[0]), 'utf8')
       expect(eml).toContain('To: devis@negoce.example.com')
     } finally {

@@ -3,7 +3,8 @@
 // reçus et choix des offres → une commande par fournisseur retenu (BC-AA00001), envoyée par mail → clôture.
 // Lecture : périmètre des chantiers (un chargé d'affaires voit les consultations de ses chantiers et les siennes).
 // Le budget du chantier (prévu, engagé, droit à dépenses) n'est donné qu'avec l'habilitation « Marges et déboursés ».
-import { POSTE_BUDGET_ACHAT, POSTES_ACHAT, type BudgetChantier, type PosteAchat } from '@gd/shared/budget'
+import { POSTES_ACHAT, type PosteAchat } from '@gd/shared/budget'
+import type { LigneCommande, StatutCommande } from '@gd/shared/commandes'
 import {
   ACHETEURS,
   bloquantsCommandes,
@@ -14,7 +15,6 @@ import {
   NB_FOURNISSEURS_MAX,
   NB_LIGNES_MAX,
   recapParticipant,
-  totalLigne,
   TYPES_ACHAT,
   type CommandeConsultation,
   type Consultation,
@@ -28,6 +28,7 @@ import { Router } from 'express'
 import { z } from 'zod'
 import type { Prisma, Utilisateur } from '../../generated/prisma/client.ts'
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
+import { numeroAnnuel, prochain } from '../../lib/compteurs.ts'
 import { voitMarges } from '../../lib/confidentiel.ts'
 import { montant } from '../../lib/crud.ts'
 import { isoDate, toDate } from '../../lib/dates.ts'
@@ -41,7 +42,8 @@ import { aLeDroit, requireAuth, requirePage } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
 import { enHtml, enTexte, type Contenu } from '../preparations/mails.ts'
 import { signaturesDe } from '../signatures/routes.ts'
-import { contenuCommande, contenuDemande } from './mails.ts'
+import { budgetPoste, noterCommande } from '../commandes/routes.ts'
+import { contenuDemande } from './mails.ts'
 
 export const consultationsRouter = Router()
 consultationsRouter.use(requireAuth, requirePage('chantiers'))
@@ -55,7 +57,7 @@ const inclure = {
   chantier: { select: { id: true, numero: true, adresse: true, codePostal: true, ville: true, budget: true, client: { select: { nom: true } } } },
   acheteur: { select: { id: true, prenom: true, nom: true } },
   participants: { orderBy: [{ ordre: 'asc' }, { createdAt: 'asc' }], include: { fournisseur: { select: { email: true, telephone: true } } } },
-  commandes: { orderBy: { createdAt: 'asc' }, include: { fournisseur: { select: { email: true } } } },
+  commandes: { orderBy: { createdAt: 'asc' }, include: { fournisseur: { select: { email: true } }, _count: { select: { livraisons: true } } } },
   suivi: { orderBy: { createdAt: 'asc' } },
 } satisfies Prisma.ConsultationFournisseurInclude
 type Fiche = Prisma.ConsultationFournisseurGetPayload<{ include: typeof inclure }>
@@ -70,20 +72,6 @@ async function trouver(id: string, u: Utilisateur) {
   const c = await prisma.consultationFournisseur.findFirst({ where: { id, ...lisibles(u) }, include: inclure })
   if (!c) throw new NotFoundError('Consultation introuvable')
   return c
-}
-
-/** Prochain numéro d'une série (compteur par préfixe et par année) */
-async function prochain(prefixe: string, annee: number) {
-  const c = await prisma.compteur.upsert({
-    where: { prefixe_annee: { prefixe, annee } },
-    create: { prefixe, annee, valeur: 1 },
-    update: { valeur: { increment: 1 } },
-  })
-  return c.valeur
-}
-const numeroAnnuel = async (prefixe: string) => {
-  const aa = new Date().getFullYear() % 100
-  return `${prefixe}-${String(aa).padStart(2, '0')}${String(await prochain(prefixe, aa)).padStart(5, '0')}`
 }
 
 async function noter(consultationId: string, u: Utilisateur, texte: string) {
@@ -109,35 +97,24 @@ function participantDto(p: Fiche['participants'][number]): ParticipantConsultati
 function commandeDto(k: Fiche['commandes'][number]): CommandeConsultation {
   return {
     id: k.id,
-    numero: k.numero,
+    numero: k.numero ?? '',
     participantId: k.participantId,
     fournisseurNom: k.fournisseurNom,
     email: k.fournisseur?.email ?? null,
     montantHT: Number(k.montantHT),
     fraisPort: Number(k.fraisPort),
-    lignes: Array.isArray(k.lignes) ? (k.lignes as CommandeConsultation['lignes']) : [],
-    statut: k.statut as CommandeConsultation['statut'],
+    statut: k.statut as StatutCommande,
     envoyeeLe: k.envoyeeLe?.toISOString() ?? null,
     envoyeePar: k.envoyeeParNom,
     creeLe: k.createdAt.toISOString(),
   }
 }
 
-/** Budget du poste sur le chantier : prévu (étude + avenants), engagé (commandes générées), droit à dépenses */
-async function budgetDe(c: Fiche) {
-  if (!c.chantier) return null
-  const poste = POSTE_BUDGET_ACHAT[c.poste as PosteAchat] ?? 'fournitures'
-  const b = c.chantier.budget as BudgetChantier | null
-  const prevu = (b?.etude?.[poste] ?? 0) + (b?.avenants?.[poste] ?? 0)
-  const s = await prisma.commandeFournisseur.aggregate({ where: { chantierId: c.chantier.id, poste: c.poste }, _sum: { montantHT: true, fraisPort: true } })
-  const engage = Number(s._sum.montantHT ?? 0) + Number(s._sum.fraisPort ?? 0)
-  return { prevu, engage, droit: Math.round((prevu - engage) * 100) / 100 }
-}
-
 async function dto(c: Fiche, u: Utilisateur): Promise<Consultation> {
   const statut = c.statut as StatutConsultation
   const a = acheteur(u)
-  const commandesEnvoyees = c.commandes.some((k) => k.statut === 'Envoyée')
+  // Retour au comparatif tant qu'aucune commande n'est partie, confirmée ou livrée
+  const commandesEngagees = c.commandes.some((k) => k.envoyeeLe || k.statut !== 'Commandée' || k._count.livraisons > 0)
   return {
     id: c.id,
     numero: c.numero,
@@ -159,7 +136,7 @@ async function dto(c: Fiche, u: Utilisateur): Promise<Consultation> {
     lignes: lignesDe(c),
     commandes: c.commandes.map(commandeDto),
     suivi: c.suivi.map((e) => ({ id: e.id, texte: e.texte, auteur: e.auteurNom, le: e.createdAt.toISOString() })),
-    budget: voitMarges(u) ? await budgetDe(c) : null,
+    budget: voitMarges(u) && c.chantier ? await budgetPoste(c.chantier, c.poste) : null,
     creePar: c.creeParNom,
     creeLe: c.createdAt.toISOString(),
     modifieLe: c.updatedAt.toISOString(),
@@ -170,7 +147,7 @@ async function dto(c: Fiche, u: Utilisateur): Promise<Consultation> {
       envoyer: a && statut === 'En cours',
       generer: a && statut === 'En cours',
       cloturer: a && (statut === 'En cours' || statut === 'En commande'),
-      rouvrir: a && (statut === 'Clôturée' || (statut === 'En commande' && !commandesEnvoyees)),
+      rouvrir: a && (statut === 'Clôturée' || (statut === 'En commande' && !commandesEngagees)),
     },
   }
 }
@@ -181,7 +158,6 @@ const exiger = (ok: boolean, message = 'Action non autorisée à cette étape') 
 
 const idParams = z.object({ id: z.string().min(1) })
 const pidParams = z.object({ pid: z.string().min(1) })
-const kidParams = z.object({ kid: z.string().min(1) })
 const texte = (max: number) => z.preprocess((v) => (typeof v === 'string' && !v.trim() ? null : v), z.string().trim().max(max).nullable())
 const date = z.preprocess((v) => (v === '' ? null : v), z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date invalide').nullable())
 const prixSchema = z.number().min(0).max(100_000_000)
@@ -538,26 +514,37 @@ consultationsRouter.post('/:id/generer', validate({ params: idParams }), async (
   if (b.length) throw new ValidationError({ bloquants: b }, `Commandes impossibles : ${b.join(' · ')}`)
   const retenus = d.participants.filter((p) => recapParticipant(p, d.lignes).nbRetenues > 0)
   const creees: string[] = []
+  const jour = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`)
   for (const p of retenus) {
-    const lignes = d.lignes
+    const lignes: LigneCommande[] = d.lignes
       .filter((l) => l.type === 'article' && l.retenuId === p.id)
-      .map((l) => ({ designation: l.designation, reference: l.reference, quantite: l.quantite, unite: l.unite, prixUnitaire: l.prix[p.id]!, totalHT: totalLigne(l, p.id) ?? 0 }))
-    const montantHT = Math.round(lignes.reduce((s, l) => s + l.totalHT, 0) * 100) / 100
+      .map((l) => ({ id: crypto.randomUUID(), type: 'article', designation: l.designation, reference: l.reference, quantite: l.quantite, unite: l.unite, prixUnitaire: l.prix[p.id]!, remise: null }))
+    const montantHT = Math.round(lignes.reduce((s, l) => s + (l.quantite ?? 0) * (l.prixUnitaire ?? 0), 0) * 100) / 100
     const numero = await numeroAnnuel('BC')
-    await prisma.commandeFournisseur.create({
+    const k = await prisma.commandeFournisseur.create({
       data: {
         numero,
+        type: c.type,
+        statut: 'Commandée',
+        objet: c.objet,
         consultationId: c.id,
         participantId: p.id,
         fournisseurId: p.fournisseurId,
         fournisseurNom: p.nom,
         chantierId: c.chantierId,
         poste: c.poste,
-        lignes,
+        demandeur: c.demandeur,
+        dateCommande: jour,
+        dateLivraison: c.dateLivraison,
+        adresseLivraison: c.adresseLivraison,
+        lignes: lignes as unknown as Prisma.InputJsonValue,
         montantHT,
         fraisPort: p.fraisPort ?? 0,
+        creeParId: u.id,
+        creeParNom: nomDe(u),
       },
     })
+    await noterCommande(k.id, u, `Commande ${numero} générée par la consultation ${c.numero}`)
     creees.push(`${numero} (${p.nom})`)
   }
   await prisma.consultationFournisseur.update({ where: { id: c.id }, data: { statut: 'En commande' } })
@@ -599,51 +586,4 @@ consultationsRouter.delete('/:id', validate({ params: idParams }), async (_req, 
   exiger((await dto(c, u)).droits.supprimer, 'Seul un brouillon se supprime, par la personne qui l’a créé ou avec l’habilitation « Suppression »')
   await prisma.consultationFournisseur.delete({ where: { id: c.id } })
   ok(res, { id: c.id })
-})
-
-// ─── Commandes ───────────────────────────────────────────────
-
-async function trouverCommande(kid: string, u: Utilisateur) {
-  const k = await prisma.commandeFournisseur.findUnique({ where: { id: kid }, select: { id: true, consultationId: true } })
-  if (!k) throw new NotFoundError('Commande introuvable')
-  const c = await trouver(k.consultationId, u)
-  return { c, k: c.commandes.find((x) => x.id === k.id)! }
-}
-
-async function commandeMail(c: Fiche, k: Fiche['commandes'][number], u: Utilisateur) {
-  const d = commandeDto(k)
-  return contenuCommande(
-    {
-      numero: d.numero,
-      consultation: c.numero ?? libelleConsultation(c),
-      objet: c.objet,
-      chantier: c.chantier ? `${c.chantier.numero} · ${adresse(c.chantier)}` : null,
-      adresseLivraison: c.adresseLivraison,
-      dateLivraison: c.dateLivraison,
-      lignes: d.lignes,
-      montantHT: d.montantHT,
-      fraisPort: d.fraisPort,
-    },
-    await signaturesDe(u),
-  )
-}
-
-consultationsRouter.get('/commandes/:kid/apercu', validate({ params: kidParams }), async (_req, res) => {
-  const u = res.locals.user!
-  const { c, k } = await trouverCommande(res.locals.params.kid, u)
-  const m = await commandeMail(c, k, u)
-  const email = k.fournisseur?.email?.trim()
-  ok(res, { a: email ? [{ nom: k.fournisseurNom, email }] : [], objet: m.objet, html: enHtml(m), bloquants: email ? [] : [`Adresse mail de ${k.fournisseurNom} (fiche fournisseur)`] })
-})
-
-consultationsRouter.post('/commandes/:kid/envoyer', validate({ params: kidParams }), async (_req, res) => {
-  const u = res.locals.user!
-  const { c, k } = await trouverCommande(res.locals.params.kid, u)
-  exiger(acheteur(u) && c.statut === 'En commande', 'Commande non envoyable à cette étape')
-  const email = k.fournisseur?.email?.trim()
-  if (!email) throw new ConflictError(`Envoi impossible : ${k.fournisseurNom} n’a pas d’adresse mail`)
-  await envoyer([email], await commandeMail(c, k, u))
-  await prisma.commandeFournisseur.update({ where: { id: k.id }, data: { statut: 'Envoyée', envoyeeLe: new Date(), envoyeeParNom: nomDe(u) } })
-  await noter(c.id, u, `${k.statut === 'Envoyée' ? 'Commande renvoyée' : 'Commande envoyée'} par mail : ${k.numero} à ${k.fournisseurNom}`)
-  ok(res, await dto(await trouver(c.id, u), u))
 })

@@ -35,6 +35,7 @@ import { reglagesRouter } from './modules/reglages/routes.ts'
 import { signaturesRouter } from './modules/signatures/routes.ts'
 import { preparationsRouter } from './modules/preparations/routes.ts'
 import { consultationsRouter } from './modules/consultations/routes.ts'
+import { commandesRouter } from './modules/commandes/routes.ts'
 import { tachesRouter } from './modules/taches/routes.ts'
 import { immeublesApresEcriture } from './modules/immeubles/auto.ts'
 import { immeublesRouter } from './modules/immeubles/routes.ts'
@@ -98,4 +99,5 @@ apiRouter.use('/imports-adci', importsAdciRouter)
 apiRouter.use('/signatures', signaturesRouter)
 apiRouter.use('/preparations', preparationsRouter)
 apiRouter.use('/consultations', consultationsRouter)
+apiRouter.use('/commandes', commandesRouter)
 apiRouter.use('/taches', tachesRouter)
