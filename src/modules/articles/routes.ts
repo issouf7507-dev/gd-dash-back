@@ -23,24 +23,26 @@ const rechercheSchema = z.object({
   q: z.string().trim().max(100).default(''),
   regroupement: z.string().trim().max(20).default(''),
   page: z.coerce.number().int().min(1).max(1000).default(1),
+  /** Suggestions de saisie : moins de résultats, sans le décompte des regroupements */
+  limite: z.coerce.number().int().min(1).max(PAR_PAGE).default(PAR_PAGE),
 })
 
 /** Recherche : chaque mot doit figurer dans le code ou la désignation ; 100 articles par page, par code */
 articlesRouter.get('/', validate({ query: rechercheSchema }), async (_req, res) => {
-  const { q, regroupement, page } = res.locals.query as z.infer<typeof rechercheSchema>
+  const { q, regroupement, page, limite } = res.locals.query as z.infer<typeof rechercheSchema>
   const mots = q.split(/\s+/).filter(Boolean).slice(0, 6)
   const where: Prisma.ArticleWhereInput = {
     AND: [...mots.map((m) => ({ OR: [{ code: { contains: m } }, { designation: { contains: m } }] })), ...(regroupement ? [{ regroupement: regroupement === 'sans' ? null : regroupement }] : [])],
   }
   const [total, articles, groupes] = await Promise.all([
     prisma.article.count({ where }),
-    prisma.article.findMany({ where, orderBy: { code: 'asc' }, skip: (page - 1) * PAR_PAGE, take: PAR_PAGE }),
-    prisma.article.groupBy({ by: ['regroupement'], _count: { _all: true }, orderBy: { regroupement: 'asc' } }),
+    prisma.article.findMany({ where, orderBy: limite < PAR_PAGE ? [{ designation: 'asc' }] : { code: 'asc' }, skip: (page - 1) * limite, take: limite }),
+    limite < PAR_PAGE ? Promise.resolve([]) : prisma.article.groupBy({ by: ['regroupement'], _count: { _all: true }, orderBy: { regroupement: 'asc' } }),
   ])
   const r: ListeArticles = {
     total,
     page,
-    parPage: PAR_PAGE,
+    parPage: limite,
     regroupements: groupes.map((g) => ({ code: g.regroupement, nombre: g._count._all })),
     articles: articles.map(
       (a): ArticleLigne => ({

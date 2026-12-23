@@ -283,6 +283,9 @@ describe('Bibliothèque des articles', () => {
     const ac = (await adci.get('/api/articles?regroupement=AC').expect(200)).body.data
     expect(ac.total).toBe(3)
     expect(ac.regroupements).toEqual(expect.arrayContaining([{ code: 'MAG', nombre: 1 }]))
+    const sugg = (await adci.get('/api/articles?q=ART&limite=2').expect(200)).body.data
+    expect(sugg).toMatchObject({ total: 4, parPage: 2, regroupements: [] })
+    expect(sugg.articles).toHaveLength(2)
     await prisma.article.deleteMany()
   })
 })
