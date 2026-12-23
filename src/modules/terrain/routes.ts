@@ -27,12 +27,25 @@ import {
   TAILLE_MAX_MEDIA_TERRAIN,
   texteRapportTerrain,
   UUID_RE,
+  ACCES_TRAVAUX,
+  FORMES_MAX,
+  heuresLigneChantier,
+  MATERIEL_MAX,
+  OUTILS_ANNOTATION,
+  PAUSES_MINUTES,
+  POINTS_MAX,
+  RAPPEL_TRAVAUX,
+  texteDemandeDevis,
+  type ActiviteTerrain,
+  type AnnotationsPhoto,
+  type ChantierTerrain,
   type InterventionTerrain,
   type JourneeTerrain,
   type MediaTerrainDto,
+  type PersonneTerrain,
 } from '@gd/shared/terrain'
 import { env } from '../../config/env.ts'
-import { NatureHeure, Role, TypeMediaTerrain, TypePointageTerrain, type Intervenant, type MediaTerrain, type Prisma } from '../../generated/prisma/client.ts'
+import { Categorie, NatureHeure, OrigineDevis, Prisma, Role, TypeMediaTerrain, TypePointageTerrain, type Intervenant, type MediaTerrain } from '../../generated/prisma/client.ts'
 import { AppError, ConflictError, NotFoundError, UnauthenticatedError, ValidationError } from '../../lib/app-error.ts'
 import { dechiffrer } from '../../lib/chiffrement.ts'
 import { isoDate } from '../../lib/dates.ts'
@@ -43,6 +56,8 @@ import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { validate } from '../../middleware/validate.ts'
 import { notifier } from '../notifications/routes.ts'
+import { devisLieIntervention } from '../../lib/interventions-cycle.ts'
+import { isUniqueViolation } from '../../lib/prisma-errors.ts'
 import { dossierPieces, TYPES_AFFICHABLES } from '../interventions/pieces.ts'
 import { fermerSessionTerrain, ouvrirSessionTerrain, requireTerrain } from './session.ts'
 
@@ -131,6 +146,7 @@ const mediaDto = (m: MediaTerrain): MediaTerrainDto => ({
   dureeSecondes: m.dureeSecondes,
   prisLe: m.prisLe.toISOString(),
   taille: m.taille,
+  annotations: (m.annotations as AnnotationsPhoto | null) ?? null,
 })
 
 /** Journée (semaine glissante) du technicien : tout ce qu'il faut pour travailler hors connexion */
@@ -209,7 +225,45 @@ terrainRouter.get('/journee', async (_req, res) => {
         .map((p) => ({ numero: p.numero, date: isoDate(p.datePassage) })),
     }
   })
-  const journee: JourneeTerrain = { technicien: technicienDto(t), le: new Date().toISOString(), interventions }
+  // Chantiers en cours ou à venir où il est chef ou dans l'équipe, sur la fenêtre
+  const chantiersBruts = await prisma.chantier.findMany({
+    where: {
+      OR: [{ technicienId: t.id }, { equipe: { some: { id: t.id } } }],
+      statut: { in: ['A_VENIR', 'EN_COURS', 'EN_ATTENTE_SIGNATURE'] },
+      AND: [{ OR: [{ dateDebut: null }, { dateDebut: { lte: au } }] }, { OR: [{ dateFin: null }, { dateFin: { gte: du } }] }],
+    },
+    orderBy: { dateDebut: 'asc' },
+    include: {
+      client: { select: { nom: true } },
+      technicien: { select: { id: true, nom: true, pseudo: true, poste: true, type: true } },
+      equipe: { select: { id: true, nom: true, pseudo: true, poste: true, type: true }, where: { actif: true } },
+      journeesTerrain: { where: { date: { gte: du, lte: au } }, select: { date: true } },
+    },
+  })
+  const personne = (p: { id: string; nom: string; pseudo: string | null; poste: string | null; type: string }): PersonneTerrain => ({
+    id: p.id,
+    nom: p.pseudo || p.nom,
+    poste: p.poste,
+    type: p.type === 'SOUS_TRAITANT' ? 'Sous-traitant' : 'Interne',
+  })
+  const chantiers: ChantierTerrain[] = chantiersBruts.map((c) => ({
+    id: c.id,
+    numero: c.numero,
+    adresse: c.adresse,
+    latitude: c.latitude,
+    longitude: c.longitude,
+    clientNom: c.client.nom,
+    dateDebut: isoDate(c.dateDebut),
+    dateFin: isoDate(c.dateFin),
+    statut: c.statut === 'EN_COURS' ? 'En cours' : c.statut === 'A_VENIR' ? 'À venir' : 'En attente signature',
+    chef: c.technicienId === t.id,
+    equipe: [...(c.technicien ? [c.technicien] : []), ...c.equipe.filter((e) => e.id !== c.technicienId)].map(personne),
+    joursPointes: c.journeesTerrain.map((j) => isoDate(j.date)!),
+  }))
+  const personnes = chantiers.some((c) => c.chef)
+    ? (await prisma.intervenant.findMany({ where: { actif: true }, orderBy: { nom: 'asc' }, select: { id: true, nom: true, pseudo: true, poste: true, type: true } })).map(personne)
+    : []
+  const journee: JourneeTerrain = { technicien: technicienDto(t), le: new Date().toISOString(), interventions, chantiers, personnes }
   // Le téléphone ouvre l'appli chaque jour : la session est renouvelée pour 60 jours
   ouvrirSessionTerrain(res, t)
   ok(res, journee)
@@ -382,14 +436,42 @@ async function mediaSien(id: string, t: Intervenant) {
   return m
 }
 
-/** Étape et commentaire d'une photo, modifiables jusqu'à la clôture */
+const coord = z.number().min(-0.2).max(1.2)
+const annotationsSchema = z.object({
+  ratio: z.number().min(0.1).max(10),
+  formes: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(40),
+        t: z.enum(OUTILS_ANNOTATION.map((o) => o.cle) as [string, ...string[]]),
+        c: z.string().regex(/^#[0-9a-f]{6}$/i),
+        pts: z.array(z.tuple([coord, coord])).min(1).max(POINTS_MAX),
+        texte: z.string().trim().max(120).nullish(),
+        repere: z.string().trim().max(300).nullish(),
+      }),
+    )
+    .max(FORMES_MAX),
+})
+
+/** Étape, commentaire et annotations d'une photo, modifiables jusqu'à la clôture */
 terrainRouter.patch(
   '/medias/:id',
-  validate({ params: idParams, body: z.object({ etape: z.enum(ETAPES_PHOTO_TERRAIN).nullable().optional(), commentaire: z.string().trim().max(COMMENTAIRE_PHOTO_MAX).nullable().optional() }) }),
+  validate({
+    params: idParams,
+    body: z.object({ etape: z.enum(ETAPES_PHOTO_TERRAIN).nullable().optional(), commentaire: z.string().trim().max(COMMENTAIRE_PHOTO_MAX).nullable().optional(), annotations: annotationsSchema.nullable().optional() }),
+  }),
   async (_req, res) => {
     const m = await mediaSien(res.locals.params.id, tech(res))
-    const v = res.locals.body as { etape?: string | null; commentaire?: string | null }
-    const maj = await prisma.mediaTerrain.update({ where: { id: m.id }, data: { ...(v.etape !== undefined && { etape: v.etape }), ...(v.commentaire !== undefined && { commentaire: v.commentaire || null }) } })
+    const v = res.locals.body as { etape?: string | null; commentaire?: string | null; annotations?: AnnotationsPhoto | null }
+    if (v.annotations !== undefined && m.type !== TypeMediaTerrain.PHOTO) throw new ValidationError(null, 'Seules les photos s’annotent')
+    const maj = await prisma.mediaTerrain.update({
+      where: { id: m.id },
+      data: {
+        ...(v.etape !== undefined && { etape: v.etape }),
+        ...(v.commentaire !== undefined && { commentaire: v.commentaire || null }),
+        ...(v.annotations !== undefined && { annotations: v.annotations && v.annotations.formes.length ? (v.annotations as unknown as Prisma.InputJsonObject) : Prisma.DbNull }),
+      },
+    })
     ok(res, mediaDto(maj))
   },
 )
@@ -439,6 +521,21 @@ const clotureSchema = z.object({
   signeLe: horodatage.nullable().default(null),
   signatureId: uuid.nullable().default(null),
   cloturee: horodatage,
+  materiel: z
+    .array(z.object({ code: z.string().trim().max(50).nullable(), designation: z.string().trim().min(1).max(300), unite: z.string().trim().max(20).nullable(), quantite: z.number().min(0).max(100_000).nullable() }))
+    .max(MATERIEL_MAX)
+    .default([]),
+  trajetMinutes: z.number().int().min(0).max(600).nullable().default(null),
+  devis: z
+    .object({
+      metiers: z.array(z.string().trim().min(1).max(60)).max(10),
+      ouvrages: z.array(z.object({ metier: z.string().trim().max(60), libelle: z.string().trim().min(1).max(200), unite: z.string().trim().max(20), quantite: z.number().min(0).max(100_000).nullable() })).max(40),
+      acces: z.array(z.enum(ACCES_TRAVAUX)).max(3),
+      rappel: z.enum(RAPPEL_TRAVAUX).nullable(),
+      photos: z.array(uuid).max(PHOTOS_MAX_TERRAIN),
+    })
+    .nullable()
+    .default(null),
 })
 
 terrainRouter.post('/interventions/:id/cloture', validate({ params: idParams, body: clotureSchema }), async (_req, res) => {
@@ -475,8 +572,16 @@ terrainRouter.post('/interventions/:id/cloture', validate({ params: idParams, bo
         arriveeTerrain: arrivee,
         departTerrain: depart,
         clotureTerrainLe: new Date(v.cloturee),
+        materielTerrain: v.materiel.length ? v.materiel : Prisma.DbNull,
+        trajetMinutes: v.trajetMinutes,
+        demandeDevisTerrain: v.devis ?? Prisma.DbNull,
       },
     })
+    if (v.trajetMinutes) {
+      await db.heureTechnicien.create({
+        data: { intervenantId: t.id, date: new Date(`${jourParis(arrivee ?? new Date(v.cloturee))}T00:00:00Z`), heures: Math.round((v.trajetMinutes / 60) * 4) / 4, nature: NatureHeure.NON_PRODUCTIVE, interventionId: i.id, commentaire: `Trajet appli terrain ${i.numero}` },
+      })
+    }
     // Heures pointées (arrivée → départ) de chaque personne de l'intervention, au réalisé
     const parPersonne = new Map<string, { a: Date | null; d: Date | null }>()
     for (const p of pointages) {
@@ -495,8 +600,17 @@ terrainRouter.post('/interventions/:id/cloture', validate({ params: idParams, bo
     return r
   })
 
-  // Prévenir le bureau : assistante (ADCI) et chargé d'affaires du client
+  // Travaux à prévoir : demande de devis (devis « Suite à intervention ») pour le chargé d'affaires du client
   const client = await prisma.client.findUnique({ where: { id: i.clientId }, select: { chargeAffairesId: true } })
+  let devis: { id: string; numero: string } | null = null
+  if (v.issue === 'Devis à faire' && v.devis) {
+    devis = await creerDevisTerrain(i, t, v.devis, v.sections.preconisations, client?.chargeAffairesId ?? null)
+    await prisma.rapportIntervention.update({ where: { id: rapport.id }, data: { devisTerrainId: devis.id } })
+    if (client?.chargeAffairesId)
+      await notifier({ utilisateurId: client.chargeAffairesId, type: 'devis-terrain', titre: `Devis à faire : ${devis.numero}`, texte: `${t.pseudo || t.nom} signale des travaux à prévoir après ${i.numero} (${i.adresse})`, lien: `/devis/${devis.id}`, par: t.pseudo || t.nom })
+  }
+
+  // Prévenir le bureau : assistante (ADCI) et chargé d'affaires du client
   const destinataires = await prisma.utilisateur.findMany({ where: { actif: true, OR: [{ role: Role.ADCI }, ...(client?.chargeAffairesId ? [{ id: client.chargeAffairesId }] : [])] }, select: { id: true } })
   for (const u of destinataires) {
     await notifier({
@@ -508,5 +622,148 @@ terrainRouter.post('/interventions/:id/cloture', validate({ params: idParams, bo
       par: t.pseudo || t.nom,
     })
   }
-  ok(res, { rapportId: rapport.id, deja: false }, { status: 201 })
+  ok(res, { rapportId: rapport.id, devisId: devis?.id ?? null, deja: false }, { status: 201 })
+})
+
+/** Prochain numéro de devis DGDaa-nnnn, comme au bureau ; réessayé si deux créations se croisent */
+async function creerDevisTerrain(
+  i: Awaited<ReturnType<typeof interventionSienne>>,
+  t: Intervenant,
+  d: NonNullable<z.infer<typeof clotureSchema>['devis']>,
+  preconisations: string,
+  chargeAffairesId: string | null,
+) {
+  const aa = String(new Date().getFullYear()).slice(2)
+  for (let essai = 0; essai < 5; essai++) {
+    const pris = await prisma.devis.findMany({ where: { numero: { startsWith: `DGD${aa}-` } }, select: { numero: true } })
+    const max = pris.reduce((m, x) => Math.max(m, Number(/^DGD\d{2}-(\d+)/.exec(x.numero)?.[1] ?? 0)), 0)
+    const numero = `DGD${aa}-${String(max + 1 + essai).padStart(4, '0')}`
+    try {
+      const cree = await prisma.devis.create({
+        data: {
+          numero,
+          dateReception: new Date(`${jourParis()}T00:00:00Z`),
+          categorie: i.categorie as Categorie,
+          clientId: i.clientId,
+          adresse: i.adresse,
+          codePostal: i.codePostal,
+          ville: i.ville,
+          latitude: i.latitude,
+          longitude: i.longitude,
+          immeubleId: i.immeubleId,
+          descriptif: texteDemandeDevis(d, preconisations, i.numero, t.pseudo || t.nom),
+          commentaires: `Demande créée depuis l'appli terrain par ${t.pseudo || t.nom}`,
+          origine: OrigineDevis.SUITE_INTERVENTION,
+          interventionOrigineId: i.id,
+          chargeAffairesId,
+        },
+        select: { id: true, numero: true },
+      })
+      await devisLieIntervention(i.id)
+      return cree
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err
+    }
+  }
+  throw new ConflictError('Numéro de devis introuvable : réessayez')
+}
+
+// ─── Articles (matériel utilisé) ─────────────────────────────
+
+terrainRouter.get('/articles', validate({ query: z.object({ q: z.string().trim().max(100).default('') }) }), async (_req, res) => {
+  const { q } = res.locals.query as { q: string }
+  const mots = q.split(/\s+/).filter(Boolean).slice(0, 5)
+  if (!mots.length) return ok(res, [])
+  const liste = await prisma.article.findMany({
+    where: { AND: mots.map((m) => ({ OR: [{ code: { startsWith: m } }, { designation: { contains: m } }] })) },
+    orderBy: { designation: 'asc' },
+    take: 20,
+    select: { code: true, designation: true, unite: true },
+  })
+  ok(res, liste)
+})
+
+// ─── Pointage d'équipe sur chantier ──────────────────────────
+
+const heureHM = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+const journeeChantierSchema = z.object({
+  id: uuid,
+  date: z.iso.date(),
+  lignes: z.array(z.object({ intervenantId: z.string().min(1).max(40), debut: heureHM.nullable(), fin: heureHM.nullable() })).min(1).max(40),
+  pauseMinutes: z.number().int().refine((n) => (PAUSES_MINUTES as readonly number[]).includes(n), 'Pause invalide'),
+  travail: z.string().trim().max(300).default(''),
+  observation: z.string().trim().max(5000).default(''),
+  latitude: z.number().min(-90).max(90).nullable().default(null),
+  longitude: z.number().min(-180).max(180).nullable().default(null),
+  distance: z.number().int().min(0).max(20_000_000).nullable().default(null),
+})
+
+terrainRouter.post('/chantiers/:id/journee', validate({ params: idParams, body: journeeChantierSchema }), async (_req, res) => {
+  const t = tech(res)
+  const v = res.locals.body as z.infer<typeof journeeChantierSchema>
+  const deja = await prisma.journeeChantierTerrain.findUnique({ where: { id: v.id } })
+  if (deja) return ok(res, { id: deja.id, deja: true })
+  const c = await prisma.chantier.findFirst({ where: { id: res.locals.params.id, technicienId: t.id } })
+  if (!c) throw new NotFoundError('Chantier introuvable (ou vous n’en êtes pas le chef)')
+  if (v.date > jourParis()) throw new ValidationError(null, 'Journée dans le futur')
+  const ids = [...new Set(v.lignes.map((l) => l.intervenantId))]
+  if (ids.length !== v.lignes.length) throw new ValidationError(null, 'Une personne figure deux fois')
+  if ((await prisma.intervenant.count({ where: { id: { in: ids } } })) !== ids.length) throw new ValidationError(null, 'Personne inconnue')
+  const lignes = v.lignes.map((l) => ({ ...l, heures: heuresLigneChantier(l.debut, l.fin, v.pauseMinutes) }))
+  const date = new Date(`${v.date}T00:00:00Z`)
+  const commentaire = `Appli terrain${v.travail ? ` · ${v.travail}` : ''}${v.pauseMinutes ? ` · pause ${v.pauseMinutes} min` : ''}`.slice(0, 300)
+  try {
+    await prisma.$transaction(async (db) => {
+      await db.journeeChantierTerrain.create({
+        data: { id: v.id, chantierId: c.id, chefId: t.id, date, lignes, pauseMinutes: v.pauseMinutes, travail: v.travail, observation: v.observation || null, latitude: v.latitude, longitude: v.longitude, distance: v.distance },
+      })
+      for (const l of lignes) if (l.heures) await db.heureTechnicien.create({ data: { intervenantId: l.intervenantId, date, heures: l.heures, nature: NatureHeure.PRODUCTIVE, chantierId: c.id, commentaire } })
+      if (v.observation) await db.observation.create({ data: { chantierId: c.id, date, texte: `${t.pseudo || t.nom} (appli terrain) : ${v.observation}` } })
+    })
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new ConflictError('Cette journée est déjà pointée pour ce chantier')
+    throw err
+  }
+  ok(res, { id: v.id, heures: lignes.reduce((n, l) => n + l.heures, 0), deja: false }, { status: 201 })
+})
+
+// ─── Mes heures et mon activité ──────────────────────────────
+
+terrainRouter.get('/activite', async (_req, res) => {
+  const t = tech(res)
+  const auj = jourParis()
+  const jour = new Date(`${auj}T00:00:00Z`)
+  const lundi = new Date(jour.getTime() - ((jour.getUTCDay() + 6) % 7) * 86_400_000)
+  const debutMois = new Date(`${auj.slice(0, 7)}-01T00:00:00Z`)
+  const depuis = lundi < debutMois ? lundi : debutMois
+  const heures = await prisma.heureTechnicien.findMany({
+    where: { intervenantId: t.id, date: { gte: depuis, lte: jour }, nature: { in: [NatureHeure.PRODUCTIVE, NatureHeure.NON_PRODUCTIVE] } },
+    select: { date: true, heures: true, validee: true },
+  })
+  const somme = (f: (h: (typeof heures)[number]) => boolean) => Math.round(heures.filter(f).reduce((n, h) => n + Number(h.heures), 0) * 100) / 100
+  const hebdo = Number(t.heuresHebdo)
+  // Heures supplémentaires du mois : au-delà du contrat, semaine par semaine
+  const parSemaine = new Map<number, number>()
+  for (const h of heures) {
+    if (h.date < debutMois) continue
+    const l = h.date.getTime() - ((h.date.getUTCDay() + 6) % 7) * 86_400_000
+    parSemaine.set(l, (parSemaine.get(l) ?? 0) + Number(h.heures))
+  }
+  const passees = await prisma.intervention.findMany({
+    where: { ...siennes(t), datePassage: { gte: debutMois, lte: jour } },
+    select: { datePassage: true, rapport: { select: { clotureTerrainLe: true, auteurTerrainId: true } } },
+  })
+  const rapports = passees.filter((i) => i.rapport)
+  const activite: ActiviteTerrain = {
+    aujourdhui: somme((h) => h.date.getTime() === jour.getTime()),
+    semaine: somme((h) => h.date >= lundi),
+    mois: somme((h) => h.date >= debutMois),
+    hebdo,
+    supplementairesMois: Math.round([...parSemaine.values()].reduce((n, x) => n + Math.max(0, x - hebdo), 0) * 100) / 100,
+    valideesMois: somme((h) => h.date >= debutMois && h.validee),
+    interventionsMois: passees.length,
+    rapportsMois: rapports.length,
+    rapportsJourMeme: rapports.filter((i) => i.rapport!.clotureTerrainLe && i.datePassage && jourParis(i.rapport!.clotureTerrainLe) === isoDate(i.datePassage)).length,
+  }
+  ok(res, activite)
 })

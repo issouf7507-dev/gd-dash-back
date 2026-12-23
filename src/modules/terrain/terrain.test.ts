@@ -16,7 +16,7 @@ if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests 
 const app = createApp()
 const PASSWORD = 'MotDePasse-Test-123'
 let direction: ReturnType<typeof request.agent>
-const ids = { client: '', tech: '', autre: '', immeuble: '', auj: '', futur: '', autreInt: '' }
+const ids = { client: '', tech: '', autre: '', immeuble: '', auj: '', futur: '', autreInt: '', lot2: '', chantier: '', ouvrier: '' }
 const fichiers: string[] = []
 
 const jour = (n: number) => new Date(Date.parse(`${jourParis()}T00:00:00Z`) + n * 86_400_000)
@@ -25,7 +25,10 @@ const nettoyer = async () => {
   const m = await prisma.mediaTerrain.findMany({ where: { intervention: { numero: { startsWith: 'INT-TER' } } }, select: { fichier: true } })
   fichiers.push(...m.map((x) => x.fichier))
   await prisma.notification.deleteMany({ where: { type: 'rapport-terrain', titre: { contains: 'INT-TER' } } })
+  await prisma.devis.deleteMany({ where: { interventionOrigine: { numero: { startsWith: 'INT-TER' } } } })
   await prisma.intervention.deleteMany({ where: { numero: { startsWith: 'INT-TER' } } })
+  await prisma.chantier.deleteMany({ where: { numero: { startsWith: 'CHT-TER' } } })
+  await prisma.article.deleteMany({ where: { code: { startsWith: 'TER-' } } })
   await prisma.immeuble.deleteMany({ where: { cle: 'terrain test|75008' } })
   await prisma.intervenant.deleteMany({ where: { nom: { startsWith: 'TECH TERRAIN' } } })
   await prisma.client.deleteMany({ where: { nom: 'SYNDIC TERRAIN' } })
@@ -50,6 +53,14 @@ beforeAll(async () => {
   ids.auj = (await intervention('INT-TER1', jour(0))).id
   ids.futur = (await intervention('INT-TER2', jour(5))).id
   ids.autreInt = (await intervention('INT-TER3', jour(0), ids.autre)).id
+  ids.lot2 = (await intervention('INT-TER4', jour(0))).id
+  ids.ouvrier = (await prisma.intervenant.create({ data: { nom: 'TECH TERRAIN OUVRIER', poste: 'compagnon', specialites: [] } })).id
+  ids.chantier = (
+    await prisma.chantier.create({
+      data: { numero: 'CHT-TER-1', devisNumeros: [], adresse: '11 rue La Boétie', latitude: 48.87, longitude: 2.31, clientId: ids.client, categorie: Categorie.COUVERTURE, equipes: '', statut: 'EN_COURS', technicienId: ids.tech, dateDebut: jour(-2), dateFin: jour(10), equipe: { connect: [{ id: ids.ouvrier }] } },
+    })
+  ).id
+  await prisma.article.create({ data: { code: 'TER-MORTIER', designation: 'Mortier de réparation terrain test', unite: 'kg' } })
 })
 
 afterAll(async () => {
@@ -90,8 +101,8 @@ describe('Appli terrain', () => {
   it('journée : ses interventions seulement, codes d’accès le jour même et pas pour J+5', async () => {
     const r = await tel.get('/api/terrain/journee').expect(200)
     const nums = r.body.data.interventions.map((i: { numero: string }) => i.numero)
-    expect(nums).toEqual(['INT-TER1', 'INT-TER2'])
-    const [auj, futur] = r.body.data.interventions
+    expect(nums).toEqual(['INT-TER1', 'INT-TER4', 'INT-TER2'])
+    const [auj, , futur] = r.body.data.interventions
     expect(auj.acces).toMatchObject({ codes: 'Digicode 4521B', gardien: 'M. Martin 06 00 00 00 00', toiture: 'Trappe 6e étage' })
     expect(futur.acces).toMatchObject({ codes: null, codesPlusTard: true })
     expect(auj.historique).toEqual([])
@@ -157,6 +168,80 @@ describe('Appli terrain', () => {
     const j = await tel.get('/api/terrain/journee').expect(200)
     expect(j.body.data.interventions[0]).toMatchObject({ acces: { codes: null }, cloture: { parTerrain: true } })
     await tel.delete(`/api/terrain/medias/${photoId}`).expect(409)
+  })
+
+  it('lot 2 : annotations, matériel, trajet et demande de devis à la clôture', async () => {
+    const photo = { id: randomUUID(), interventionId: ids.lot2, type: 'Photo', etape: 'Constat', prisLe: new Date().toISOString() }
+    await tel.post('/api/terrain/medias').set('Content-Type', 'image/jpeg').set('X-Media', encodeURIComponent(JSON.stringify(photo))).send(Buffer.from([0xff, 0xd8, 0xff])).expect(201)
+    const annotations = { ratio: 1.5, formes: [{ id: 'f1', t: 'cercle', c: '#dc2626', pts: [[0.6, 0.2], [0.7, 0.3]], repere: 'Souche : chapeau à remplacer' }, { id: 'f2', t: 'cote', c: '#2563eb', pts: [[0.1, 0.8], [0.9, 0.8]], texte: '≈ 8,5 ml' }] }
+    const a = await tel.patch(`/api/terrain/medias/${photo.id}`).send({ annotations }).expect(200)
+    expect(a.body.data.annotations.formes).toHaveLength(2)
+    await tel.patch(`/api/terrain/medias/${photo.id}`).send({ annotations: { ratio: 1, formes: [{ id: 'x', t: 'laser', c: '#000000', pts: [[0, 0]] }] } }).expect(400)
+
+    const articles = await tel.get('/api/terrain/articles?q=mortier terrain').expect(200)
+    expect(articles.body.data).toEqual([{ code: 'TER-MORTIER', designation: 'Mortier de réparation terrain test', unite: 'kg' }])
+
+    await tel.post('/api/terrain/pointages').send({ id: randomUUID(), interventionId: ids.lot2, type: 'Arrivée', horodatage: new Date(Date.now() - 2 * 3600_000).toISOString() }).expect(201)
+    await tel.post('/api/terrain/pointages').send({ id: randomUUID(), interventionId: ids.lot2, type: 'Départ', horodatage: new Date(Date.now() - 60_000).toISOString() }).expect(201)
+    const r = await tel
+      .post(`/api/terrain/interventions/${ids.lot2}/cloture`)
+      .send({
+        id: randomUUID(),
+        sections: { constat: 'Fissures façade', travaux: 'Rebouchage', preconisations: 'Habillage zinc des dessus de mur' },
+        issue: 'Devis à faire',
+        cloturee: new Date().toISOString(),
+        materiel: [{ code: 'TER-MORTIER', designation: 'Mortier de réparation terrain test', unite: 'kg', quantite: 5 }],
+        trajetMinutes: 35,
+        devis: { metiers: ['Ravalement · peinture'], ouvrages: [{ metier: 'Ravalement · peinture', libelle: 'Traitement de fissures', unite: 'ml', quantite: 12 }, { metier: 'Ravalement · peinture', libelle: 'Peinture de façade', unite: 'm²', quantite: null }], acces: ['Travaux en rappel'], rappel: 'à décider', photos: [photo.id] },
+      })
+      .expect(201)
+    const devis = await prisma.devis.findUniqueOrThrow({ where: { id: r.body.data.devisId } })
+    expect(devis).toMatchObject({ interventionOrigineId: ids.lot2, origine: 'SUITE_INTERVENTION', clientId: ids.client })
+    expect(devis.numero).toMatch(/^DGD\d{2}-\d{4}$/)
+    expect(devis.descriptif).toContain('- Traitement de fissures : 12 ml')
+    expect(devis.descriptif).toContain('- Peinture de façade : quantité à métrer (m²)')
+    expect(devis.descriptif).toContain('Accès : Travaux en rappel (rappel : à décider)')
+    const heures = await prisma.heureTechnicien.findMany({ where: { interventionId: ids.lot2 }, orderBy: { nature: 'asc' } })
+    expect(heures.map((h) => [h.nature, Number(h.heures)])).toEqual([['PRODUCTIVE', 2], ['NON_PRODUCTIVE', 0.5]])
+
+    const file = await direction.get('/api/rapports').expect(200)
+    const ligne = file.body.data.find((x: { interventionNumero: string }) => x.interventionNumero === 'INT-TER4')
+    expect(ligne.terrain.materiel).toHaveLength(1)
+    expect(ligne.terrain.trajetMinutes).toBe(35)
+    expect(ligne.terrain.devis).toMatchObject({ devisNumero: devis.numero, rappel: 'à décider' })
+    expect(ligne.terrain.medias[0].annotations.formes[0].repere).toBe('Souche : chapeau à remplacer')
+  })
+
+  it('lot 2 : pointage d’équipe sur chantier (chef seulement, une journée par jour) et mes heures', async () => {
+    const j = await tel.get('/api/terrain/journee').expect(200)
+    const c = j.body.data.chantiers.find((x: { numero: string }) => x.numero === 'CHT-TER-1')
+    expect(c).toMatchObject({ chef: true, joursPointes: [] })
+    expect(c.equipe.map((p: { nom: string }) => p.nom)).toEqual(['Adama G', 'TECH TERRAIN OUVRIER'])
+    expect(j.body.data.personnes.length).toBeGreaterThan(1)
+    const journee = {
+      id: randomUUID(),
+      date: jourParis(),
+      lignes: [
+        { intervenantId: ids.tech, debut: '07:30', fin: '16:30' },
+        { intervenantId: ids.ouvrier, debut: '08:00', fin: '16:00' },
+        { intervenantId: ids.autre, debut: '07:30', fin: null },
+      ],
+      pauseMinutes: 60,
+      travail: 'Couverture zinc',
+      observation: 'Livraison zinc reçue',
+    }
+    const r = await tel.post(`/api/terrain/chantiers/${ids.chantier}/journee`).send(journee).expect(201)
+    expect(r.body.data.heures).toBe(15)
+    await tel.post(`/api/terrain/chantiers/${ids.chantier}/journee`).send(journee).expect(200)
+    await tel.post(`/api/terrain/chantiers/${ids.chantier}/journee`).send({ ...journee, id: randomUUID() }).expect(409)
+    const heures = await prisma.heureTechnicien.findMany({ where: { chantierId: ids.chantier } })
+    expect(heures.map((h) => Number(h.heures)).sort()).toEqual([7, 8])
+    expect(heures[0].commentaire).toBe('Appli terrain · Couverture zinc · pause 60 min')
+    expect(await prisma.observation.count({ where: { chantierId: ids.chantier } })).toBe(1)
+
+    const act = await tel.get('/api/terrain/activite').expect(200)
+    expect(act.body.data.aujourdhui).toBe(2.5 + 2 + 0.5 + 8)
+    expect(act.body.data.rapportsMois).toBeGreaterThanOrEqual(2)
   })
 
   it('un nouveau code ou une coupure déconnecte le téléphone', async () => {

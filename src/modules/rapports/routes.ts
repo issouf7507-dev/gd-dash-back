@@ -11,7 +11,7 @@ import { totauxLignes, montantLigne } from '@gd/shared/lignes-facture'
 import { LIBELLES_TYPES_INTERVENTION } from '@gd/shared/interventions'
 import { ETATS_RAPPORT, PHASES_DEFAUT, REGLAGE_PHASES, lignesDePhase, phaseDuType, texteFactureRapport, type ApercuFactureRapport, type PhaseIntervention } from '@gd/shared/rapports'
 import type { Intervention, MediaTerrain, Prisma } from '../../generated/prisma/client.ts'
-import { heuresPointees, manquesRapportTerrain, texteRapportTerrain, type MediaTerrainDto, type RapportTerrainBureau, type SectionsRapportTerrain } from '@gd/shared/terrain'
+import { heuresPointees, manquesRapportTerrain, texteRapportTerrain, type AnnotationsPhoto, type DemandeDevisTerrain, type MaterielTerrain, type MediaTerrainDto, type RapportTerrainBureau, type SectionsRapportTerrain } from '@gd/shared/terrain'
 import { envoyerMedia } from '../terrain/routes.ts'
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { isoDate } from '../../lib/dates.ts'
@@ -94,7 +94,9 @@ const etatDe = (r: { etat: RapportComplet['etat']; version: number; facture: unk
   etatRapport.label(r.etat === 'TRANSFERE' && !r.facture ? (r.version > 1 ? 'CORRIGE' : 'A_RELIRE') : r.etat)
 
 /** Contenu remonté de l'appli terrain (null : rapport saisi au bureau) */
-function terrainDto(r: Pick<RapportComplet, 'clotureTerrainId' | 'auteurTerrain' | 'sectionsTerrain' | 'issueTerrain' | 'signataire' | 'signeLe' | 'arriveeTerrain' | 'departTerrain' | 'clotureTerrainLe'> & { intervention: { mediasTerrain: MediaTerrain[] } }): RapportTerrainBureau | null {
+function terrainDto(r: Pick<RapportComplet, 'clotureTerrainId' | 'auteurTerrain' | 'sectionsTerrain' | 'issueTerrain' | 'signataire' | 'signeLe' | 'arriveeTerrain' | 'departTerrain' | 'clotureTerrainLe' | 'materielTerrain' | 'trajetMinutes' | 'demandeDevisTerrain' | 'devisTerrainId'> & { intervention: { mediasTerrain: MediaTerrain[] } },
+  devis: Map<string, string> = new Map(),
+): RapportTerrainBureau | null {
   if (!r.clotureTerrainId) return null
   const s = (r.sectionsTerrain ?? {}) as Partial<SectionsRapportTerrain>
   const sections: SectionsRapportTerrain = { constat: s.constat ?? '', travaux: s.travaux ?? '', preconisations: s.preconisations ?? '' }
@@ -107,6 +109,7 @@ function terrainDto(r: Pick<RapportComplet, 'clotureTerrainId' | 'auteurTerrain'
     dureeSecondes: m.dureeSecondes,
     prisLe: m.prisLe.toISOString(),
     taille: m.taille,
+    annotations: (m.annotations as AnnotationsPhoto | null) ?? null,
   }))
   const arrivee = r.arriveeTerrain?.toISOString() ?? null
   const depart = r.departTerrain?.toISOString() ?? null
@@ -121,8 +124,18 @@ function terrainDto(r: Pick<RapportComplet, 'clotureTerrainId' | 'auteurTerrain'
     heures: heuresPointees(arrivee, depart),
     clotureLe: r.clotureTerrainLe?.toISOString() ?? null,
     medias,
+    materiel: (r.materielTerrain as MaterielTerrain[] | null) ?? [],
+    trajetMinutes: r.trajetMinutes,
+    devis: r.demandeDevisTerrain ? { ...(r.demandeDevisTerrain as unknown as DemandeDevisTerrain), devisId: r.devisTerrainId, devisNumero: r.devisTerrainId ? (devis.get(r.devisTerrainId) ?? null) : null } : null,
     manques: manquesRapportTerrain({ photos: medias.filter((m) => m.type === 'Photo').length, arrivee, depart, texte: texteRapportTerrain(sections), signature: medias.some((m) => m.type === 'Signature') }),
   }
+}
+
+/** Numéros des devis créés depuis le téléphone (id → numéro) */
+async function numerosDevis(ids: (string | null)[]) {
+  const u = [...new Set(ids.filter((x): x is string => !!x))]
+  if (!u.length) return new Map<string, string>()
+  return new Map((await prisma.devis.findMany({ where: { id: { in: u } }, select: { id: true, numero: true } })).map((d) => [d.id, d.numero]))
 }
 
 async function toRapportDto(r: RapportComplet) {
@@ -140,7 +153,7 @@ async function toRapportDto(r: RapportComplet) {
     factureNumero: r.facture?.numero ?? null,
     factureStatut: r.facture ? statutFacture.label(r.facture.statut) : null,
     transfereLe: r.transfereLe?.toISOString() ?? null,
-    terrain: terrainDto(r),
+    terrain: terrainDto(r, await numerosDevis([r.devisTerrainId])),
     corrections: r.corrections.map((c) => ({
       id: c.id,
       version: c.version,
@@ -210,6 +223,7 @@ rapportsRouter.get('/', validate({ query: z.object({ etat: z.enum(ETATS_RAPPORT)
       intervention: { select: { numero: true, adresse: true, datePassage: true, client: { select: { nom: true } }, technicien: { select: { nom: true } }, mediasTerrain: { orderBy: { prisLe: 'asc' } } } },
     },
   })
+  const numeros = await numerosDevis(list.map((r) => r.devisTerrainId))
   ok(
     res,
     list.filter((r) => !etat || etatDe(r) === etat).map((r) => ({
@@ -225,7 +239,7 @@ rapportsRouter.get('/', validate({ query: z.object({ etat: z.enum(ETATS_RAPPORT)
       factureId: r.facture?.id ?? null,
       factureNumero: r.facture?.numero ?? null,
       adresse: r.intervention.adresse,
-      terrain: terrainDto(r),
+      terrain: terrainDto(r, numeros),
     })),
   )
 })
