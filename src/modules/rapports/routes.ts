@@ -10,7 +10,9 @@ import { z } from 'zod'
 import { totauxLignes, montantLigne } from '@gd/shared/lignes-facture'
 import { LIBELLES_TYPES_INTERVENTION } from '@gd/shared/interventions'
 import { ETATS_RAPPORT, PHASES_DEFAUT, REGLAGE_PHASES, lignesDePhase, phaseDuType, texteFactureRapport, type ApercuFactureRapport, type PhaseIntervention } from '@gd/shared/rapports'
-import type { Intervention, Prisma } from '../../generated/prisma/client.ts'
+import type { Intervention, MediaTerrain, Prisma } from '../../generated/prisma/client.ts'
+import { heuresPointees, manquesRapportTerrain, texteRapportTerrain, type MediaTerrainDto, type RapportTerrainBureau, type SectionsRapportTerrain } from '@gd/shared/terrain'
+import { envoyerMedia } from '../terrain/routes.ts'
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { isoDate } from '../../lib/dates.ts'
 import { etatRapport, Role, statutFacture, typeIntervention } from '../../lib/labels.ts'
@@ -74,6 +76,8 @@ rapportsRouter.patch('/reglages', requireRole(Role.DIRECTION, Role.ADMIN), valid
 const avecDetails = {
   corrections: { orderBy: { version: 'asc' } },
   facture: { select: { id: true, numero: true, statut: true } },
+  auteurTerrain: { select: { nom: true, pseudo: true } },
+  intervention: { select: { mediasTerrain: { orderBy: { prisLe: 'asc' } } } },
 } satisfies Prisma.RapportInterventionInclude
 type RapportComplet = Prisma.RapportInterventionGetPayload<{ include: typeof avecDetails }>
 
@@ -88,6 +92,38 @@ async function noms(ids: (string | null)[]): Promise<Map<string, string>> {
 /** État affiché : un rapport dont la facture a été supprimée redevient à transférer (corrigé, ou à relire) */
 const etatDe = (r: { etat: RapportComplet['etat']; version: number; facture: unknown }) =>
   etatRapport.label(r.etat === 'TRANSFERE' && !r.facture ? (r.version > 1 ? 'CORRIGE' : 'A_RELIRE') : r.etat)
+
+/** Contenu remonté de l'appli terrain (null : rapport saisi au bureau) */
+function terrainDto(r: Pick<RapportComplet, 'clotureTerrainId' | 'auteurTerrain' | 'sectionsTerrain' | 'issueTerrain' | 'signataire' | 'signeLe' | 'arriveeTerrain' | 'departTerrain' | 'clotureTerrainLe'> & { intervention: { mediasTerrain: MediaTerrain[] } }): RapportTerrainBureau | null {
+  if (!r.clotureTerrainId) return null
+  const s = (r.sectionsTerrain ?? {}) as Partial<SectionsRapportTerrain>
+  const sections: SectionsRapportTerrain = { constat: s.constat ?? '', travaux: s.travaux ?? '', preconisations: s.preconisations ?? '' }
+  const medias = r.intervention.mediasTerrain.map((m) => ({
+    id: m.id,
+    type: (m.type === 'PHOTO' ? 'Photo' : m.type === 'AUDIO' ? 'Audio' : 'Signature') as MediaTerrainDto['type'],
+    etape: m.etape,
+    commentaire: m.commentaire,
+    section: m.section,
+    dureeSecondes: m.dureeSecondes,
+    prisLe: m.prisLe.toISOString(),
+    taille: m.taille,
+  }))
+  const arrivee = r.arriveeTerrain?.toISOString() ?? null
+  const depart = r.departTerrain?.toISOString() ?? null
+  return {
+    auteur: r.auteurTerrain ? r.auteurTerrain.pseudo || r.auteurTerrain.nom : null,
+    sections,
+    issue: r.issueTerrain,
+    signataire: r.signataire,
+    signeLe: r.signeLe?.toISOString() ?? null,
+    arrivee,
+    depart,
+    heures: heuresPointees(arrivee, depart),
+    clotureLe: r.clotureTerrainLe?.toISOString() ?? null,
+    medias,
+    manques: manquesRapportTerrain({ photos: medias.filter((m) => m.type === 'Photo').length, arrivee, depart, texte: texteRapportTerrain(sections), signature: medias.some((m) => m.type === 'Signature') }),
+  }
+}
 
 async function toRapportDto(r: RapportComplet) {
   const n = await noms([r.saisiParId, ...r.corrections.map((c) => c.auteurId)])
@@ -104,6 +140,7 @@ async function toRapportDto(r: RapportComplet) {
     factureNumero: r.facture?.numero ?? null,
     factureStatut: r.facture ? statutFacture.label(r.facture.statut) : null,
     transfereLe: r.transfereLe?.toISOString() ?? null,
+    terrain: terrainDto(r),
     corrections: r.corrections.map((c) => ({
       id: c.id,
       version: c.version,
@@ -156,7 +193,7 @@ const interventionVisible = async (id: string, user: Parameters<typeof dansPerim
 
 /** Rapport visible par la personne (périmètre des interventions) */
 async function rapportVisible(id: string, user: Parameters<typeof dansPerimetre>[0]) {
-  const r = await prisma.rapportIntervention.findFirst({ where: { id, intervention: dansPerimetre(user, 'interventions') }, include: { ...avecDetails, intervention: true } })
+  const r = await prisma.rapportIntervention.findFirst({ where: { id, intervention: dansPerimetre(user, 'interventions') }, include: { ...avecDetails, intervention: { include: { mediasTerrain: { orderBy: { prisLe: 'asc' } } } } } })
   if (!r) throw new NotFoundError('Rapport introuvable')
   return r
 }
@@ -169,7 +206,8 @@ rapportsRouter.get('/', validate({ query: z.object({ etat: z.enum(ETATS_RAPPORT)
     orderBy: { recuLe: 'desc' },
     include: {
       facture: { select: { id: true, numero: true } },
-      intervention: { select: { numero: true, datePassage: true, client: { select: { nom: true } }, technicien: { select: { nom: true } } } },
+      auteurTerrain: { select: { nom: true, pseudo: true } },
+      intervention: { select: { numero: true, adresse: true, datePassage: true, client: { select: { nom: true } }, technicien: { select: { nom: true } }, mediasTerrain: { orderBy: { prisLe: 'asc' } } } },
     },
   })
   ok(
@@ -186,8 +224,17 @@ rapportsRouter.get('/', validate({ query: z.object({ etat: z.enum(ETATS_RAPPORT)
       version: r.version,
       factureId: r.facture?.id ?? null,
       factureNumero: r.facture?.numero ?? null,
+      adresse: r.intervention.adresse,
+      terrain: terrainDto(r),
     })),
   )
+})
+
+/** Photo, dictée ou signature envoyée de l'appli terrain (périmètre des interventions) */
+rapportsRouter.get('/medias/:id', validate({ params: z.object({ id: z.string().min(1).max(40) }) }), async (_req, res) => {
+  const m = await prisma.mediaTerrain.findFirst({ where: { id: res.locals.params.id, intervention: dansPerimetre(res.locals.user, 'interventions') } })
+  if (!m) throw new NotFoundError('Fichier introuvable')
+  envoyerMedia(res, m)
 })
 
 const interventionParams = z.object({ interventionId: z.string().min(1) })

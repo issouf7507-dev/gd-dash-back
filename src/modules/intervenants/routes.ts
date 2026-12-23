@@ -3,6 +3,9 @@ import { alertes, coutHoraire, MODES_TARIF, NATURES_HEURE, THEMES_SUIVI, venteHo
 import { profilEmploi } from '@gd/shared/absences'
 import { normaliserHabilitation } from '@gd/shared/habilitations'
 import { Router } from 'express'
+import { randomInt } from 'node:crypto'
+import { LONGUEUR_PIN } from '@gd/shared/terrain'
+import { hashPassword } from '../../lib/password.ts'
 import path from 'node:path'
 import { z } from 'zod'
 import type { Intervenant, Prisma, Utilisateur } from '../../generated/prisma/client.ts'
@@ -306,7 +309,73 @@ intervenantsRouter.get('/:id/fiche', validate({ params: idParams }), async (_req
     commentaires: t.commentairesSuivi.map((c) => ({ id: c.id, theme: themeSuivi.label(c.theme), texte: c.texte, auteurId: c.auteurId, auteur: c.auteurNom, createdAt: c.createdAt.toISOString() })),
     heures: t.heures.map(toHeureDto),
     planifiees,
+    terrain: gestionnaire ? accesTerrainDto(t) : null,
   })
+})
+
+// ─── Accès à l'appli terrain (identifiant + code PIN) ────────
+
+const accesTerrainDto = (t: Intervenant) => ({
+  identifiant: t.identifiantTerrain,
+  actif: !!t.pinTerrain && !!t.identifiantTerrain,
+  derniereConnexion: t.derniereConnexionTerrain?.toISOString() ?? null,
+  bloqueJusqua: t.pinBloqueJusqua && t.pinBloqueJusqua > new Date() ? t.pinBloqueJusqua.toISOString() : null,
+})
+
+/** Identifiant proposé : pseudo ou nom, en minuscules sans accents (« adama.g ») */
+export const identifiantPropose = (t: Pick<Intervenant, 'nom' | 'pseudo'>) =>
+  (t.pseudo || t.nom)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.+|\.+$/g, '')
+    .slice(0, 30) || 'technicien'
+
+const accesTerrainSchema = z.object({
+  identifiant: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9][a-z0-9.-]{1,38}[a-z0-9]$/, '3 à 40 caractères : lettres, chiffres, point ou tiret')
+    .optional(),
+})
+
+/**
+ * Donne (ou renouvelle) l'accès à l'appli terrain : nouveau code PIN à 6 chiffres, affiché une seule fois.
+ * Les téléphones déjà connectés avec l'ancien code sont déconnectés.
+ */
+intervenantsRouter.post('/:id/acces-terrain', canWrite, validate({ params: idParams, body: accesTerrainSchema }), async (_req, res) => {
+  const t = await prisma.intervenant.findUnique({ where: { id: res.locals.params.id } })
+  if (!t) throw new NotFoundError('Technicien introuvable')
+  if (!t.actif) throw new ConflictError('Le technicien est inactif : réactivez-le d’abord')
+  const { identifiant: demande } = res.locals.body as z.infer<typeof accesTerrainSchema>
+  let identifiant = demande ?? t.identifiantTerrain ?? identifiantPropose(t)
+  if (!demande && !t.identifiantTerrain) {
+    // Identifiant libre : « adama.g », sinon « adama.g2 », « adama.g3 »…
+    for (let n = 2; await prisma.intervenant.findFirst({ where: { identifiantTerrain: identifiant, id: { not: t.id } } }); n++) identifiant = `${identifiantPropose(t)}${n}`
+  }
+  const pin = Array.from({ length: LONGUEUR_PIN }, () => randomInt(10)).join('')
+  try {
+    const maj = await prisma.intervenant.update({
+      where: { id: t.id },
+      data: { identifiantTerrain: identifiant, pinTerrain: await hashPassword(pin), sessionTerrainVersion: { increment: 1 }, essaisPinTerrain: 0, pinBloqueJusqua: null },
+    })
+    await prisma.auditLog.create({ data: { userId: res.locals.user!.id, action: 'UPDATE', entite: 'Intervenant', entiteId: t.id, changements: { accesTerrain: 'nouveau code', identifiant } } })
+    ok(res, { ...accesTerrainDto(maj), pin })
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new ConflictError(`L’identifiant « ${identifiant} » est déjà pris`)
+    throw err
+  }
+})
+
+/** Coupe l'accès à l'appli terrain : le téléphone est déconnecté à sa prochaine requête */
+intervenantsRouter.delete('/:id/acces-terrain', canWrite, validate({ params: idParams }), async (_req, res) => {
+  const t = await prisma.intervenant.findUnique({ where: { id: res.locals.params.id } })
+  if (!t) throw new NotFoundError('Technicien introuvable')
+  const maj = await prisma.intervenant.update({ where: { id: t.id }, data: { pinTerrain: null, sessionTerrainVersion: { increment: 1 } } })
+  await prisma.auditLog.create({ data: { userId: res.locals.user!.id, action: 'UPDATE', entite: 'Intervenant', entiteId: t.id, changements: { accesTerrain: 'coupé' } } })
+  ok(res, accesTerrainDto(maj))
 })
 
 // ─── Habilitations ───────────────────────────────────────────
