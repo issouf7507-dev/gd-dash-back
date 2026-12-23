@@ -330,6 +330,7 @@ model Utilisateur {
   preparationsReferent    PreparationChantier[]       @relation("PreparationReferent")
   preparationsSupervisees PreparationChantier[]       @relation("PreparationSuperviseur")
   preparationsCreees      PreparationChantier[]       @relation("PreparationCreePar")
+  consultationsAchetees   ConsultationFournisseur[]   @relation("ConsultationAcheteur")
   validationsPointage     ValidationPointage[]        @relation("ValidationsPointage")
   observations            Observation[]
   relancesEnvoyees        Relance[]
@@ -505,6 +506,8 @@ model Fournisseur {
 
   facturesAchat   FactureAchat[]
   bonsPreparation BonFournisseurPreparation[]
+  consultations   ParticipantConsultation[]
+  commandes       CommandeFournisseur[]
 
   @@index([nom])
   @@map("fournisseurs")
@@ -852,6 +855,8 @@ model Chantier {
   heuresTechniciens   HeureTechnicien[]
   validationsPointage ValidationPointage[]
   preparation         PreparationChantier?
+  consultations       ConsultationFournisseur[]
+  commandes           CommandeFournisseur[]
 
   /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
   immeubleId String?
@@ -2412,4 +2417,105 @@ model BonFournisseurPreparation {
 
   @@index([preparationId])
   @@map("bons_fournisseur_preparation")
+}
+
+/// Consultation fournisseurs : demande de prix à plusieurs fournisseurs (@gd/shared/consultations)
+model ConsultationFournisseur {
+  id               String                    @id @default(cuid())
+  /// CF-2600001, attribué à la validation du brouillon
+  numero           String?                   @unique @db.VarChar(20)
+  /// Numéro du brouillon (#n)
+  provisoire       Int
+  /// Chantier ou Stock
+  type             String                    @default("Chantier") @db.VarChar(20)
+  /// Brouillon, En cours, En commande, Clôturée
+  statut           String                    @default("Brouillon") @db.VarChar(20)
+  objet            String                    @default("") @db.VarChar(300)
+  chantierId       String?
+  chantier         Chantier?                 @relation(fields: [chantierId], references: [id], onDelete: SetNull)
+  acheteurId       String?
+  acheteur         Utilisateur?              @relation("ConsultationAcheteur", fields: [acheteurId], references: [id], onDelete: SetNull)
+  demandeur        String?                   @db.VarChar(120)
+  /// Poste d'achat du budget (Fournitures, Matériels…)
+  poste            String                    @default("Fournitures") @db.VarChar(30)
+  dateLivraison    DateTime?                 @db.Date
+  dateReponse      DateTime?                 @db.Date
+  adresseLivraison String?                   @db.VarChar(500)
+  remarques        String?                   @db.Text
+  /// [{ id, type, designation, reference, quantite, unite, prix: { participantId: PU HT }, retenuId }]
+  lignes           Json
+  creeParId        String?                   @db.VarChar(30)
+  creeParNom       String?                   @db.VarChar(120)
+  createdAt        DateTime                  @default(now())
+  updatedAt        DateTime                  @updatedAt
+  participants     ParticipantConsultation[]
+  commandes        CommandeFournisseur[]
+  suivi            SuiviConsultation[]
+
+  @@index([statut])
+  @@index([chantierId])
+  @@index([acheteurId])
+  @@map("consultations_fournisseurs")
+}
+
+/// Fournisseur consulté : prix et frais de port saisis par le bureau à réception de l'offre
+model ParticipantConsultation {
+  id             String                  @id @default(cuid())
+  consultationId String
+  consultation   ConsultationFournisseur @relation(fields: [consultationId], references: [id], onDelete: Cascade)
+  fournisseurId  String?
+  fournisseur    Fournisseur?            @relation(fields: [fournisseurId], references: [id], onDelete: SetNull)
+  /// Nom gardé si la fiche fournisseur est supprimée
+  nom            String                  @db.VarChar(191)
+  fraisPort      Decimal?                @db.Decimal(12, 2)
+  envoyeLe       DateTime?
+  reponduLe      DateTime?
+  remarque       String?                 @db.VarChar(500)
+  ordre          Int                     @default(0)
+  createdAt      DateTime                @default(now())
+
+  @@index([consultationId])
+  @@map("participants_consultation")
+}
+
+/// Commande générée pour un fournisseur retenu (BC-2600001), envoyée par mail
+model CommandeFournisseur {
+  id             String                  @id @default(cuid())
+  numero         String                  @unique @db.VarChar(20)
+  consultationId String
+  consultation   ConsultationFournisseur @relation(fields: [consultationId], references: [id], onDelete: Cascade)
+  participantId  String?                 @db.VarChar(30)
+  fournisseurId  String?
+  fournisseur    Fournisseur?            @relation(fields: [fournisseurId], references: [id], onDelete: SetNull)
+  fournisseurNom String                  @db.VarChar(191)
+  chantierId     String?
+  chantier       Chantier?               @relation(fields: [chantierId], references: [id], onDelete: SetNull)
+  poste          String                  @db.VarChar(30)
+  /// [{ designation, reference, quantite, unite, prixUnitaire, totalHT }]
+  lignes         Json
+  montantHT      Decimal                 @db.Decimal(12, 2)
+  fraisPort      Decimal                 @default(0) @db.Decimal(12, 2)
+  /// À envoyer ou Envoyée
+  statut         String                  @default("À envoyer") @db.VarChar(20)
+  envoyeeLe      DateTime?
+  envoyeeParNom  String?                 @db.VarChar(120)
+  createdAt      DateTime                @default(now())
+
+  @@index([consultationId])
+  @@index([chantierId])
+  @@index([fournisseurId])
+  @@map("commandes_fournisseurs")
+}
+
+/// Historique d'une consultation
+model SuiviConsultation {
+  id             String                  @id @default(cuid())
+  consultationId String
+  consultation   ConsultationFournisseur @relation(fields: [consultationId], references: [id], onDelete: Cascade)
+  texte          String                  @db.VarChar(1000)
+  auteurNom      String?                 @db.VarChar(120)
+  createdAt      DateTime                @default(now())
+
+  @@index([consultationId])
+  @@map("suivi_consultations")
 }
