@@ -1,7 +1,11 @@
 // Préparation des travaux : bureau → avis du référent → validation par un superviseur, contrôles bloquants, déboursé habilité.
 import request from 'supertest'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../../app.ts'
+import { env } from '../../config/env.ts'
 import { Categorie, Role, TypeClient, TypeIntervenant } from '../../generated/prisma/client.ts'
 import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
@@ -24,6 +28,7 @@ async function nettoyer() {
   await prisma.habilitationTechnicien.deleteMany({ where: { intervenant: { nom: { startsWith: 'PREP ' } } } })
   await prisma.intervenant.deleteMany({ where: { nom: { startsWith: 'PREP ' } } })
   await prisma.client.deleteMany({ where: { nom: 'CLIENT PREPARATION' } })
+  await prisma.fournisseur.deleteMany({ where: { nom: { startsWith: 'PREP ' } } })
   await prisma.notification.deleteMany({ where: { utilisateur: { email: { endsWith: DOMAINE } } } })
   await prisma.utilisateur.deleteMany({ where: { email: { endsWith: DOMAINE } } })
 }
@@ -158,7 +163,7 @@ describe('préparation des travaux', () => {
       .expect(200)
       .then((r) => {
         expect(r.body.data.heuresEstimees).toBe(28)
-        expect(r.body.data.membres).toEqual([{ id: ids.sami, nom: 'PREP Sami', habilitations: ['Travaux sur cordes'] }])
+        expect(r.body.data.membres).toEqual([{ id: ids.sami, nom: 'PREP Sami', email: null, habilitations: ['Travaux sur cordes'] }])
       })
     const t = (await agents.ca.post(`/api/preparations/${prepId}/transmettre`).expect(200)).body.data
     expect(t.statut).toBe('À valider')
@@ -185,7 +190,7 @@ describe('préparation des travaux', () => {
     await agents.ca.post(`/api/preparations/${prepId}/transmettre`).expect(200)
     const v = (await agents.cond.post(`/api/preparations/${prepId}/valider`).expect(200)).body.data
     expect(v).toMatchObject({ statut: 'Validée', superviseur: { id: ids.cond }, motifRetour: null })
-    expect(v.suivi.map((e: { etape: string }) => e.etape)).toEqual(['Brouillon', 'Avis demandé', 'Avis demandé', 'À valider', 'À corriger', 'À valider', 'Validée'])
+    expect(v.suivi.map((e: { etape: string }) => e.etape)).toEqual(['Brouillon', 'Avis demandé', 'Avis demandé', 'Avis demandé', 'À valider', 'À corriger', 'À valider', 'Validée'])
     await agents.adv.patch(`/api/preparations/${prepId}`).send({ descriptif: 'x' }).expect(403)
     await agents.adv.post(`/api/preparations/${prepId}/suivi`).send({ texte: 'Matériel vérifié la veille.' }).expect(200)
   })
@@ -197,6 +202,109 @@ describe('préparation des travaux', () => {
     expect(r.bloquants).not.toContain('Choisir le chef d’équipe')
     const ok = (await agents.dir.patch(`/api/preparations/${prepId}`).send({ sousTraitantId: ids.toits, forfaitHT: 2400, bonAdci: 'BC-2027-015', bonAdciVerifie: true }).expect(200)).body.data
     expect(ok.bloquants).toEqual([])
-    expect(ok.sousTraitant).toEqual({ id: ids.toits, nom: 'Toits Démo' })
+    expect(ok.sousTraitant).toEqual({ id: ids.toits, nom: 'Toits Démo', email: null })
+  })
+
+  it('espace référent : la demande reçue, marquée lue à l’ouverture de la fiche', async () => {
+    const d = (await agents.ca.get('/api/preparations/mes-demandes').expect(200)).body.data
+    expect(d).toEqual([expect.objectContaining({ id: prepId, chantierNumero: 'CPREP-1', lue: true, attendu: true, demandeePar: 'adv PREP', propositionBureau: 'Léa et Sami sur deux jours.' })])
+    expect((await agents.adv.get('/api/preparations/mes-demandes').expect(200)).body.data).toEqual([])
+    const suivi = (await agents.adv.get(`/api/preparations/${prepId}`).expect(200)).body.data.suivi
+    expect(suivi.filter((e: { texte: string }) => e.texte === 'Demande consultée dans GKF')).toHaveLength(1)
+  })
+
+  it('envoi au sous-traitant : bloqué sans validation, sans adresse ou photo sans commentaire ; puis réponse saisie par le bureau', async () => {
+    const photo = (
+      await agents.dir.post(`/api/preparations/${prepId}/pieces`).set('Content-Type', 'application/octet-stream').set('X-Nom-Fichier', encodeURIComponent('solin.jpg')).send(Buffer.from('img')).expect(200)
+    ).body.data.pieces[0]
+    await agents.dir.patch(`/api/preparations/pieces/${photo.id}`).send({ diffuserSousTraitant: true }).expect(200)
+    expect((await agents.adv.get(`/api/preparations/${prepId}/diffusion`).expect(200)).body.data.bloquants).toContain('Préparation à valider d’abord (onglet 3)')
+    await agents.adv.post(`/api/preparations/${prepId}/diffuser`).expect(403)
+    await agents.dir.post(`/api/preparations/${prepId}/transmettre`).expect(200)
+    await agents.dir.post(`/api/preparations/${prepId}/valider`).expect(200)
+
+    const a = (await agents.adv.get(`/api/preparations/${prepId}/diffusion`).expect(200)).body.data
+    expect(a.bloquants).toEqual(['Adresse mail du sous-traitant à renseigner (fiche intervenant)', 'Commenter chaque photo cochée pour le sous-traitant (1 sans commentaire)'])
+    expect(a.objet).toBe('CPREP-1 · 12 rue Exemple 75012 · Commande BC-2027-015 · V1')
+    expect(a.html).toContain('Merci de faire figurer le numéro de bon de commande BC-2027-015 sur votre facture.')
+    expect(a.html).not.toContain('Matériel vérifié') // remarques et fil internes jamais envoyés
+    await agents.adv.post(`/api/preparations/${prepId}/diffuser`).expect(400)
+    await agents.adv.patch(`/api/preparations/pieces/${photo.id}`).send({ commentaire: 'Solin côté cour' }).expect(200)
+    await prisma.intervenant.update({ where: { id: ids.toits }, data: { email: 'contact@toits.example.com' } })
+
+    const dossier = await mkdtemp(path.join(os.tmpdir(), 'gd-prep-'))
+    Object.assign(env, { ENVOI_MAIL: 'dossier', ENVOI_MAIL_DOSSIER: dossier })
+    try {
+      const r = (await agents.adv.post(`/api/preparations/${prepId}/diffuser`).expect(200)).body.data
+      expect(r).toMatchObject({ statut: 'Transmise', diffusion: { envois: 1, transmisePar: 'adv PREP' } })
+      expect(r.suivi.at(-1).texte).toBe('Fiche envoyée par mail à Toits Démo · 1 pièce jointe')
+      const [fichier] = await readdir(dossier)
+      const eml = await readFile(path.join(dossier, fichier), 'utf8')
+      expect(eml).toContain('To: contact@toits.example.com')
+      expect(eml).toContain('Content-Disposition: attachment')
+      expect(eml).not.toContain('1234') // jamais de code d'accès
+    } finally {
+      Object.assign(env, { ENVOI_MAIL: 'off' })
+      await rm(dossier, { recursive: true, force: true })
+    }
+
+    await agents.adv.post(`/api/preparations/${prepId}/reponse`).send({ reponse: 'Refusée' }).expect(400) // motif exigé
+    const refus = (await agents.adv.post(`/api/preparations/${prepId}/reponse`).send({ reponse: 'Refusée', motif: 'Pas disponible avant février' }).expect(200)).body.data
+    expect(refus).toMatchObject({ statut: 'Refusée', diffusion: { motifRefus: 'Pas disponible avant février' } })
+    expect((await agents.adv.get(`/api/preparations/${prepId}/diffusion`).expect(200)).body.data.bloquants).toContain('Commande refusée : rouvrir la préparation pour changer de sous-traitant')
+    // Rouverte par un superviseur : la réponse est effacée
+    const c = (await agents.dir.post(`/api/preparations/${prepId}/corriger`).send({ motif: 'Changer de sous-traitant' }).expect(200)).body.data
+    expect(c).toMatchObject({ statut: 'À corriger', diffusion: { motifRefus: null, reponseLe: null } })
+  })
+
+  it('bons de commande de matériaux : préremplis, contrôlés, transmis au fournisseur, puis figés', async () => {
+    const f = await prisma.fournisseur.create({ data: { nom: 'PREP Négoce', famille: 'NEGOCE MATERIAUX' } })
+    const p = (await agents.adv.post(`/api/preparations/${prepId}/bons`).expect(200)).body.data
+    const bon = p.bonsFournisseur[0]
+    expect(bon).toMatchObject({ statut: 'Brouillon', modeRemise: 'Livraison au chantier', lieu: '12 rue Exemple 75012', dateSouhaitee: '2027-01-12', contactLogistique: 'adv PREP', lignes: [] })
+
+    const saisie = { fournisseurId: f.id, bonAdci: 'BC-2027-015', creneau: '8 h – 10 h', equipe: 'Équipe Léa', lignes: [{ article: 'Zinc naturel 0,65 mm', quantite: 2, unite: 'feuille' }, { article: '', quantite: null, unite: '' }], verifie: true }
+    const b = (await agents.adv.patch(`/api/preparations/bons/${bon.id}`).send(saisie).expect(200)).body.data.bonsFournisseur[0]
+    expect(b.lignes).toEqual([{ article: 'Zinc naturel 0,65 mm', quantite: 2, unite: 'feuille' }]) // ligne vide retirée
+    const apercu = (await agents.adv.get(`/api/preparations/bons/${bon.id}/apercu`).expect(200)).body.data
+    expect(apercu.bloquants).toEqual(['Adresse mail du fournisseur à renseigner (Référentiels › Fournisseurs)', 'Le bon fournisseur doit être distinct du bon de sous-traitance'])
+    await agents.adv.post(`/api/preparations/bons/${bon.id}/transmettre`).expect(400)
+    await prisma.fournisseur.update({ where: { id: f.id }, data: { email: 'ventes@negoce.example.com' } })
+    await agents.adv.patch(`/api/preparations/bons/${bon.id}`).send({ bonAdci: 'BC-2027-016' }).expect(200)
+
+    const dossier = await mkdtemp(path.join(os.tmpdir(), 'gd-prep-'))
+    Object.assign(env, { ENVOI_MAIL: 'dossier', ENVOI_MAIL_DOSSIER: dossier })
+    try {
+      const t = (await agents.adv.post(`/api/preparations/bons/${bon.id}/transmettre`).expect(200)).body.data
+      expect(t.bonsFournisseur[0]).toMatchObject({ statut: 'Transmis', transmisPar: 'adv PREP' })
+      expect(t.suivi.at(-1).texte).toBe('Bon fournisseur BC-2027-016 transmis par mail à PREP Négoce · livraison au chantier')
+      const eml = await readFile(path.join(dossier, (await readdir(dossier))[0]), 'utf8')
+      expect(eml).toContain('To: ventes@negoce.example.com')
+    } finally {
+      Object.assign(env, { ENVOI_MAIL: 'off' })
+      await rm(dossier, { recursive: true, force: true })
+    }
+    await agents.adv.post(`/api/preparations/bons/${bon.id}/transmettre`).expect(409)
+    await agents.adv.delete(`/api/preparations/bons/${bon.id}`).expect(409)
+    // Modifié après l'envoi : repart en brouillon, à retransmettre
+    const m = (await agents.adv.patch(`/api/preparations/bons/${bon.id}`).send({ creneau: '10 h – 12 h' }).expect(200)).body.data
+    expect(m.bonsFournisseur[0].statut).toBe('Brouillon')
+    expect((await agents.adv.delete(`/api/preparations/bons/${bon.id}`).expect(200)).body.data.bonsFournisseur).toEqual([])
+  })
+
+  it('création rapide d’un technicien ou d’un sous-traitant depuis la fiche, sans doublon', async () => {
+    const t = (await agents.adv.post('/api/preparations/intervenants').send({ type: 'Interne', nom: 'PREP Nouveau', email: 'nouveau@example.com' }).expect(201)).body.data
+    expect(t).toMatchObject({ nom: 'PREP Nouveau', email: 'nouveau@example.com' })
+    await agents.adv.post('/api/preparations/intervenants').send({ type: 'Interne', nom: 'PREP Nouveau' }).expect(409)
+    await agents.adv.post('/api/preparations/intervenants').send({ type: 'Interne', nom: 'PREP X', email: 'pas-un-mail' }).expect(400)
+    const st = (await agents.adv.post('/api/preparations/intervenants').send({ type: 'Sous-traitant', nom: 'PREP Couvreurs', contact: 'PREP Jean', telephone: '0600000000' }).expect(201)).body.data
+    expect(st.nom).toBe('PREP Couvreurs')
+    expect(await prisma.intervenant.findUnique({ where: { id: st.id }, select: { nom: true, societe: true, type: true } })).toEqual({ nom: 'PREP Jean (PREP Couvreurs)', societe: 'PREP Couvreurs', type: 'SOUS_TRAITANT' })
+    // Même société : refusée
+    const r = await agents.adv.post('/api/preparations/intervenants').send({ type: 'Sous-traitant', nom: 'PREP Couvreurs' }).expect(409)
+    expect(r.body.error.message).toBe('« PREP Jean (PREP Couvreurs) » existe déjà')
+    const a = (await agents.adv.get('/api/preparations/annuaire').expect(200)).body.data
+    expect(a.techniciens.some((x: { id: string }) => x.id === t.id)).toBe(true)
+    expect(a.sousTraitants.find((x: { id: string }) => x.id === st.id).nom).toBe('PREP Couvreurs')
   })
 })

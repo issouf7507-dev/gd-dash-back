@@ -330,6 +330,7 @@ model Utilisateur {
   preparationsReferent    PreparationChantier[]       @relation("PreparationReferent")
   preparationsSupervisees PreparationChantier[]       @relation("PreparationSuperviseur")
   preparationsCreees      PreparationChantier[]       @relation("PreparationCreePar")
+  consultationsAchetees   ConsultationFournisseur[]   @relation("ConsultationAcheteur")
   validationsPointage     ValidationPointage[]        @relation("ValidationsPointage")
   observations            Observation[]
   relancesEnvoyees        Relance[]
@@ -503,7 +504,10 @@ model Fournisseur {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
-  facturesAchat FactureAchat[]
+  facturesAchat   FactureAchat[]
+  bonsPreparation BonFournisseurPreparation[]
+  consultations   ParticipantConsultation[]
+  commandes       CommandeFournisseur[]
 
   @@index([nom])
   @@map("fournisseurs")
@@ -851,6 +855,8 @@ model Chantier {
   heuresTechniciens   HeureTechnicien[]
   validationsPointage ValidationPointage[]
   preparation         PreparationChantier?
+  consultations       ConsultationFournisseur[]
+  commandes           CommandeFournisseur[]
 
   /// Immeuble (adresse de chantier unique), rattaché d'après l'adresse
   immeubleId String?
@@ -2269,62 +2275,74 @@ model LienRapportChantier {
 /// Préparation des travaux d'un chantier (@gd/shared/preparations) : accès, avis technique du référent, équipe ou
 /// sous-traitance, mission et moyens, validation par un superviseur. Aucun code d'accès ici (fiche immeuble).
 model PreparationChantier {
-  id                     String             @id @default(cuid())
-  chantierId             String             @unique
-  chantier               Chantier           @relation(fields: [chantierId], references: [id], onDelete: Cascade)
-  /// Brouillon, Avis demandé, À valider, À corriger, Validée
-  statut                 String             @default("Brouillon") @db.VarChar(20)
-  typeActivite           String?            @db.VarChar(40)
+  id                     String                      @id @default(cuid())
+  chantierId             String                      @unique
+  chantier               Chantier                    @relation(fields: [chantierId], references: [id], onDelete: Cascade)
+  /// Brouillon, Avis demandé, À valider, À corriger, Validée, Transmise, Acceptée, Refusée
+  statut                 String                      @default("Brouillon") @db.VarChar(20)
+  typeActivite           String?                     @db.VarChar(40)
   referentId             String?
-  referent               Utilisateur?       @relation("PreparationReferent", fields: [referentId], references: [id], onDelete: SetNull)
-  reponseAttendueLe      DateTime?          @db.Date
+  referent               Utilisateur?                @relation("PreparationReferent", fields: [referentId], references: [id], onDelete: SetNull)
+  reponseAttendueLe      DateTime?                   @db.Date
   /// Équipe interne ou Sous-traitance
-  organisation           String             @default("Équipe interne") @db.VarChar(20)
-  propositionBureau      String?            @db.Text
-  contactSite            String?            @db.VarChar(200)
-  telephoneSite          String?            @db.VarChar(30)
-  accesTexte             String?            @db.Text
+  organisation           String                      @default("Équipe interne") @db.VarChar(20)
+  propositionBureau      String?                     @db.Text
+  contactSite            String?                     @db.VarChar(200)
+  telephoneSite          String?                     @db.VarChar(30)
+  accesTexte             String?                     @db.Text
   /// [{ repere, mode }] dans l'ordre de passage
   parcoursAcces          Json?
-  accesConfirme          Boolean            @default(false)
-  avisReferent           String?            @db.Text
+  accesConfirme          Boolean                     @default(false)
+  avisReferent           String?                     @db.Text
   chefEquipeId           String?
-  chefEquipe             Intervenant?       @relation("PreparationChef", fields: [chefEquipeId], references: [id], onDelete: SetNull)
+  chefEquipe             Intervenant?                @relation("PreparationChef", fields: [chefEquipeId], references: [id], onDelete: SetNull)
   /// Identifiants des intervenants de l'équipe (hors chef)
   membresIds             Json?
-  dureeJours             Decimal?           @db.Decimal(6, 2)
-  heuresParJour          Decimal?           @db.Decimal(5, 2)
+  dureeJours             Decimal?                    @db.Decimal(6, 2)
+  heuresParJour          Decimal?                    @db.Decimal(5, 2)
   sousTraitantId         String?
-  sousTraitant           Intervenant?       @relation("PreparationSousTraitant", fields: [sousTraitantId], references: [id], onDelete: SetNull)
-  forfaitHT              Decimal?           @db.Decimal(12, 2)
+  sousTraitant           Intervenant?                @relation("PreparationSousTraitant", fields: [sousTraitantId], references: [id], onDelete: SetNull)
+  forfaitHT              Decimal?                    @db.Decimal(12, 2)
   /// Numéro du bon de commande ADCI (créé dans ADCI), à reporter sur la facture du sous-traitant
-  bonAdci                String?            @db.VarChar(50)
-  bonAdciVerifie         Boolean            @default(false)
-  repartitionFournitures String?            @db.Text
-  besoinCordiste         Boolean            @default(false)
-  cordisteConfirme       Boolean            @default(false)
-  dateDebut              DateTime?          @db.Date
-  dateFin                DateTime?          @db.Date
-  heureRdv               String?            @db.VarChar(5)
-  descriptif             String?            @db.Text
-  specificites           String?            @db.Text
-  remarquesInternes      String?            @db.Text
+  bonAdci                String?                     @db.VarChar(50)
+  bonAdciVerifie         Boolean                     @default(false)
+  repartitionFournitures String?                     @db.Text
+  besoinCordiste         Boolean                     @default(false)
+  cordisteConfirme       Boolean                     @default(false)
+  dateDebut              DateTime?                   @db.Date
+  dateFin                DateTime?                   @db.Date
+  heureRdv               String?                     @db.VarChar(5)
+  descriptif             String?                     @db.Text
+  specificites           String?                     @db.Text
+  remarquesInternes      String?                     @db.Text
   materiel               Json?
-  autreMateriel          String?            @db.VarChar(300)
-  moyensConfirmes        Boolean            @default(false)
-  materiaux              String?            @db.Text
+  autreMateriel          String?                     @db.VarChar(300)
+  moyensConfirmes        Boolean                     @default(false)
+  materiaux              String?                     @db.Text
   /// { chiffrage: { MO, FRN, LOC, ST }, preparation: { … } } : habilitation « Marges et déboursés »
   debourse               Json?
   superviseurId          String?
-  superviseur            Utilisateur?       @relation("PreparationSuperviseur", fields: [superviseurId], references: [id], onDelete: SetNull)
+  superviseur            Utilisateur?                @relation("PreparationSuperviseur", fields: [superviseurId], references: [id], onDelete: SetNull)
   valideLe               DateTime?
-  motifRetour            String?            @db.Text
+  motifRetour            String?                     @db.Text
   creeParId              String?
-  creePar                Utilisateur?       @relation("PreparationCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
+  creePar                Utilisateur?                @relation("PreparationCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
+  /// Le référent a ouvert la demande d'avis (remis à vide à chaque sollicitation)
+  demandeLueLe           DateTime?
+  /// Membres (intervenants) qui reçoivent le mail de mission ; null : toute l'équipe
+  destinatairesIds       Json?
+  /// Envois de la fiche validée (équipe ou sous-traitant) : nombre, dernier envoi
+  envois                 Int                         @default(0)
+  transmiseLe            DateTime?
+  transmiseParNom        String?                     @db.VarChar(120)
+  /// Réponse du sous-traitant, saisie par le bureau : Acceptée ou Refusée
+  reponseLe              DateTime?
+  motifRefus             String?                     @db.Text
   suivi                  SuiviPreparation[]
   pieces                 PiecePreparation[]
-  createdAt              DateTime           @default(now())
-  updatedAt              DateTime           @updatedAt
+  bonsFournisseur        BonFournisseurPreparation[]
+  createdAt              DateTime                    @default(now())
+  updatedAt              DateTime                    @updatedAt
 
   @@index([statut])
   @@index([referentId])
@@ -2369,4 +2387,196 @@ model PiecePreparation {
 
   @@index([preparationId])
   @@map("pieces_preparation")
+}
+
+/// Bon de commande de matériaux d'une préparation (numéro créé dans ADCI, distinct de celui de la sous-traitance),
+/// transmis au fournisseur par mail
+model BonFournisseurPreparation {
+  id                String              @id @default(cuid())
+  preparationId     String
+  preparation       PreparationChantier @relation(fields: [preparationId], references: [id], onDelete: Cascade)
+  fournisseurId     String?
+  fournisseur       Fournisseur?        @relation(fields: [fournisseurId], references: [id], onDelete: SetNull)
+  /// Livraison au chantier ou Enlèvement par l'équipe
+  modeRemise        String              @default("Livraison au chantier") @db.VarChar(40)
+  lieu              String?             @db.VarChar(300)
+  equipe            String?             @db.VarChar(200)
+  creneau           String?             @db.VarChar(100)
+  bonAdci           String?             @db.VarChar(50)
+  dateSouhaitee     DateTime?           @db.Date
+  contactLogistique String?             @db.VarChar(200)
+  /// [{ article, quantite, unite }]
+  lignes            Json
+  verifie           Boolean             @default(false)
+  /// Brouillon ou Transmis
+  statut            String              @default("Brouillon") @db.VarChar(20)
+  transmisLe        DateTime?
+  transmisParNom    String?             @db.VarChar(120)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  @@index([preparationId])
+  @@map("bons_fournisseur_preparation")
+}
+
+/// Consultation fournisseurs : demande de prix à plusieurs fournisseurs (@gd/shared/consultations)
+model ConsultationFournisseur {
+  id               String                    @id @default(cuid())
+  /// CF-2600001, attribué à la validation du brouillon
+  numero           String?                   @unique @db.VarChar(20)
+  /// Numéro du brouillon (#n)
+  provisoire       Int
+  /// Chantier ou Stock
+  type             String                    @default("Chantier") @db.VarChar(20)
+  /// Brouillon, En cours, En commande, Clôturée
+  statut           String                    @default("Brouillon") @db.VarChar(20)
+  objet            String                    @default("") @db.VarChar(300)
+  chantierId       String?
+  chantier         Chantier?                 @relation(fields: [chantierId], references: [id], onDelete: SetNull)
+  acheteurId       String?
+  acheteur         Utilisateur?              @relation("ConsultationAcheteur", fields: [acheteurId], references: [id], onDelete: SetNull)
+  demandeur        String?                   @db.VarChar(120)
+  /// Poste d'achat du budget (Fournitures, Matériels…)
+  poste            String                    @default("Fournitures") @db.VarChar(30)
+  dateLivraison    DateTime?                 @db.Date
+  dateReponse      DateTime?                 @db.Date
+  adresseLivraison String?                   @db.VarChar(500)
+  remarques        String?                   @db.Text
+  /// [{ id, type, designation, reference, quantite, unite, prix: { participantId: PU HT }, retenuId }]
+  lignes           Json
+  creeParId        String?                   @db.VarChar(30)
+  creeParNom       String?                   @db.VarChar(120)
+  createdAt        DateTime                  @default(now())
+  updatedAt        DateTime                  @updatedAt
+  participants     ParticipantConsultation[]
+  commandes        CommandeFournisseur[]
+  suivi            SuiviConsultation[]
+
+  @@index([statut])
+  @@index([chantierId])
+  @@index([acheteurId])
+  @@map("consultations_fournisseurs")
+}
+
+/// Fournisseur consulté : prix et frais de port saisis par le bureau à réception de l'offre
+model ParticipantConsultation {
+  id             String                  @id @default(cuid())
+  consultationId String
+  consultation   ConsultationFournisseur @relation(fields: [consultationId], references: [id], onDelete: Cascade)
+  fournisseurId  String?
+  fournisseur    Fournisseur?            @relation(fields: [fournisseurId], references: [id], onDelete: SetNull)
+  /// Nom gardé si la fiche fournisseur est supprimée
+  nom            String                  @db.VarChar(191)
+  fraisPort      Decimal?                @db.Decimal(12, 2)
+  envoyeLe       DateTime?
+  reponduLe      DateTime?
+  remarque       String?                 @db.VarChar(500)
+  ordre          Int                     @default(0)
+  createdAt      DateTime                @default(now())
+
+  @@index([consultationId])
+  @@map("participants_consultation")
+}
+
+/// Commande fournisseur (@gd/shared/commandes) : saisie directement ou générée par une consultation.
+/// Brouillon (#n) → Commandée (BC-2600001) → Confirmée → Reliquat → Livrée → Clôturée ; Annulée.
+model CommandeFournisseur {
+  id               String                   @id @default(cuid())
+  /// BC-2600001, attribué à la validation
+  numero           String?                  @unique @db.VarChar(20)
+  /// Numéro du brouillon (#n)
+  provisoire       Int                      @default(0)
+  /// Chantier ou Stock
+  type             String                   @default("Chantier") @db.VarChar(20)
+  statut           String                   @default("Brouillon") @db.VarChar(20)
+  objet            String                   @default("") @db.VarChar(300)
+  consultationId   String?
+  consultation     ConsultationFournisseur? @relation(fields: [consultationId], references: [id], onDelete: SetNull)
+  participantId    String?                  @db.VarChar(30)
+  fournisseurId    String?
+  fournisseur      Fournisseur?             @relation(fields: [fournisseurId], references: [id], onDelete: SetNull)
+  /// Nom gardé si la fiche fournisseur est supprimée
+  fournisseurNom   String                   @default("") @db.VarChar(191)
+  contact          String?                  @db.VarChar(191)
+  chantierId       String?
+  chantier         Chantier?                @relation(fields: [chantierId], references: [id], onDelete: SetNull)
+  /// Poste d'achat du budget (Fournitures, Sous-traitances…)
+  poste            String                   @default("Fournitures") @db.VarChar(30)
+  demandeur        String?                  @db.VarChar(120)
+  dateCommande     DateTime?                @db.Date
+  dateLivraison    DateTime?                @db.Date
+  adresseLivraison String?                  @db.VarChar(500)
+  /// Commande ouverte (cadre) : livrée au fil des besoins, jamais « Livrée » d'elle-même
+  ouverte          Boolean                  @default(false)
+  /// Sous-traitance payée directement par le maître d'ouvrage
+  paiementDirect   Boolean                  @default(false)
+  /// Mentions reprises dans le mail au fournisseur
+  mentions         String?                  @db.Text
+  /// [{ id, type, designation, reference, quantite, unite, prixUnitaire, remise }]
+  lignes           Json
+  /// Total des lignes HT (port à part)
+  montantHT        Decimal                  @default(0) @db.Decimal(12, 2)
+  fraisPort        Decimal                  @default(0) @db.Decimal(12, 2)
+  envoyeeLe        DateTime?
+  envoyeeParNom    String?                  @db.VarChar(120)
+  /// Modifiée depuis le dernier envoi
+  aRenvoyer        Boolean                  @default(false)
+  confirmeeLe      DateTime?
+  relances         Int                      @default(0)
+  relanceeLe       DateTime?
+  creeParId        String?                  @db.VarChar(30)
+  creeParNom       String?                  @db.VarChar(120)
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+  livraisons       LivraisonCommande[]
+  suivi            SuiviCommande[]
+
+  @@index([consultationId])
+  @@index([chantierId])
+  @@index([fournisseurId])
+  @@index([statut])
+  @@map("commandes_fournisseurs")
+}
+
+/// Bon de livraison reçu : quantités livrées par ligne de la commande
+model LivraisonCommande {
+  id         String              @id @default(cuid())
+  commandeId String
+  commande   CommandeFournisseur @relation(fields: [commandeId], references: [id], onDelete: Cascade)
+  numeroBL   String              @db.VarChar(60)
+  date       DateTime            @db.Date
+  /// [{ ligneId, quantite }]
+  lignes     Json
+  remarque   String?             @db.VarChar(500)
+  creeParNom String?             @db.VarChar(120)
+  createdAt  DateTime            @default(now())
+
+  @@index([commandeId])
+  @@map("livraisons_commandes")
+}
+
+/// Historique et commentaires d'une commande
+model SuiviCommande {
+  id         String              @id @default(cuid())
+  commandeId String
+  commande   CommandeFournisseur @relation(fields: [commandeId], references: [id], onDelete: Cascade)
+  texte      String              @db.VarChar(1000)
+  auteurNom  String?             @db.VarChar(120)
+  createdAt  DateTime            @default(now())
+
+  @@index([commandeId])
+  @@map("suivi_commandes")
+}
+
+/// Historique d'une consultation
+model SuiviConsultation {
+  id             String                  @id @default(cuid())
+  consultationId String
+  consultation   ConsultationFournisseur @relation(fields: [consultationId], references: [id], onDelete: Cascade)
+  texte          String                  @db.VarChar(1000)
+  auteurNom      String?                 @db.VarChar(120)
+  createdAt      DateTime                @default(now())
+
+  @@index([consultationId])
+  @@map("suivi_consultations")
 }
