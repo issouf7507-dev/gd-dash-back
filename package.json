@@ -37,6 +37,7 @@
     "vitest": "^5.0.3"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.24.0",
     "@gd/shared": "link:../dgdashboard/shared",
     "@node-rs/argon2": "^2.2.2",
     "@prisma/adapter-mariadb": "7.10.0",

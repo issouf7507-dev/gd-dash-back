@@ -13,7 +13,11 @@ import { ETATS_RAPPORT, PHASES_DEFAUT, REGLAGE_PHASES, lignesDePhase, phaseDuTyp
 import type { Intervention, MediaTerrain, Prisma } from '../../generated/prisma/client.ts'
 import { heuresPointees, manquesRapportTerrain, texteRapportTerrain, type AnnotationsPhoto, type DemandeDevisTerrain, type MaterielTerrain, type MediaTerrainDto, type RapportTerrainBureau, type SectionsRapportTerrain } from '@gd/shared/terrain'
 import { envoyerMedia } from '../terrain/routes.ts'
-import { ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
+import rateLimit from 'express-rate-limit'
+import { LONGUEURS_REFORMULATION, MODES_REFORMULATION, TONS_REFORMULATION } from '@gd/shared/reformulation'
+import { env } from '../../config/env.ts'
+import { AppError, ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
+import { iaDisponible, reformuler } from '../../lib/ia.ts'
 import { isoDate } from '../../lib/dates.ts'
 import { etatRapport, Role, statutFacture, typeIntervention } from '../../lib/labels.ts'
 import { dansPerimetre } from '../../lib/perimetre.ts'
@@ -94,7 +98,7 @@ const etatDe = (r: { etat: RapportComplet['etat']; version: number; facture: unk
   etatRapport.label(r.etat === 'TRANSFERE' && !r.facture ? (r.version > 1 ? 'CORRIGE' : 'A_RELIRE') : r.etat)
 
 /** Contenu remonté de l'appli terrain (null : rapport saisi au bureau) */
-function terrainDto(r: Pick<RapportComplet, 'clotureTerrainId' | 'auteurTerrain' | 'sectionsTerrain' | 'issueTerrain' | 'signataire' | 'signeLe' | 'arriveeTerrain' | 'departTerrain' | 'clotureTerrainLe' | 'materielTerrain' | 'trajetMinutes' | 'demandeDevisTerrain' | 'devisTerrainId'> & { intervention: { mediasTerrain: MediaTerrain[] } },
+function terrainDto(r: Pick<RapportComplet, 'clotureTerrainId' | 'auteurTerrain' | 'sectionsTerrain' | 'issueTerrain' | 'signataire' | 'signeLe' | 'arriveeTerrain' | 'departTerrain' | 'clotureTerrainLe' | 'materielTerrain' | 'trajetMinutes' | 'demandeDevisTerrain' | 'devisTerrainId' | 'relanceMessage' | 'relanceLe' | 'completeLe'> & { intervention: { mediasTerrain: MediaTerrain[] } },
   devis: Map<string, string> = new Map(),
 ): RapportTerrainBureau | null {
   if (!r.clotureTerrainId) return null
@@ -127,6 +131,7 @@ function terrainDto(r: Pick<RapportComplet, 'clotureTerrainId' | 'auteurTerrain'
     materiel: (r.materielTerrain as MaterielTerrain[] | null) ?? [],
     trajetMinutes: r.trajetMinutes,
     devis: r.demandeDevisTerrain ? { ...(r.demandeDevisTerrain as unknown as DemandeDevisTerrain), devisId: r.devisTerrainId, devisNumero: r.devisTerrainId ? (devis.get(r.devisTerrainId) ?? null) : null } : null,
+    relance: r.relanceLe ? { message: r.relanceMessage ?? '', le: r.relanceLe.toISOString(), completeLe: r.completeLe?.toISOString() ?? null } : null,
     manques: manquesRapportTerrain({ photos: medias.filter((m) => m.type === 'Photo').length, arrivee, depart, texte: texteRapportTerrain(sections), signature: medias.some((m) => m.type === 'Signature') }),
   }
 }
@@ -160,6 +165,7 @@ async function toRapportDto(r: RapportComplet) {
       texteAvant: c.texteAvant,
       texteApres: c.texteApres,
       motif: c.motif,
+      propositionIa: c.propositionIa,
       auteurId: c.auteurId,
       auteurNom: c.auteurId ? (n.get(c.auteurId) ?? 'Utilisateur supprimé') : null,
       date: c.createdAt.toISOString(),
@@ -240,6 +246,7 @@ rapportsRouter.get('/', validate({ query: z.object({ etat: z.enum(ETATS_RAPPORT)
       factureNumero: r.facture?.numero ?? null,
       adresse: r.intervention.adresse,
       terrain: terrainDto(r, numeros),
+      transfereLe: r.transfereLe?.toISOString() ?? null,
     })),
   )
 })
@@ -281,7 +288,7 @@ rapportsRouter.post('/intervention/:interventionId', peutCorriger, validate({ pa
   ok(res, await toRapportDto(r), { status: 201 })
 })
 
-const correctionSchema = z.object({ texte, motif: z.string().trim().max(500).nullable().default(null) })
+const correctionSchema = z.object({ texte, motif: z.string().trim().max(500).nullable().default(null), propositionIa: z.string().max(30_000).nullable().default(null) })
 
 /**
  * Correction du rapport : nouvelle version tracée (texte avant, après, auteur, date). Rapport transféré : la facture
@@ -289,16 +296,62 @@ const correctionSchema = z.object({ texte, motif: z.string().trim().max(500).nul
  */
 rapportsRouter.patch('/:id', peutCorriger, validate({ params: idParams, body: correctionSchema }), async (_req, res) => {
   const r = await rapportVisible(res.locals.params.id as string, res.locals.user)
-  const { texte: t, motif } = res.locals.body as z.infer<typeof correctionSchema>
+  const { texte: t, motif, propositionIa } = res.locals.body as z.infer<typeof correctionSchema>
   if (t === r.texteCorrige) throw new ValidationError({ body: { fieldErrors: { texte: ['Le texte n’a pas changé'] } } }, 'Le texte n’a pas changé')
   if (r.facture && r.facture.statut !== 'A_VALIDER') throw new ConflictError(`La facture ${r.facture.numero} est validée : le rapport est verrouillé`)
   const version = r.version + 1
   await prisma.$transaction([
-    prisma.correctionRapport.create({ data: { rapportId: r.id, version, texteAvant: r.texteCorrige, texteApres: t, motif: motif || null, auteurId: res.locals.user!.id } }),
+    prisma.correctionRapport.create({ data: { rapportId: r.id, version, texteAvant: r.texteCorrige, texteApres: t, motif: motif || null, propositionIa, auteurId: res.locals.user!.id } }),
     prisma.rapportIntervention.update({ where: { id: r.id }, data: { texteCorrige: t, version, etat: r.facture ? 'TRANSFERE' : 'CORRIGE' } }),
     ...(r.facture
       ? [prisma.facture.update({ where: { id: r.facture.id }, data: { texteRapport: texteFactureRapport({ numero: r.intervention.numero, datePassage: isoDate(r.intervention.datePassage), adresse: adresseDe(r.intervention) }, t) } })]
       : []),
+  ])
+  const apres = await prisma.rapportIntervention.findUniqueOrThrow({ where: { id: r.id }, include: avecDetails })
+  ok(res, await toRapportDto(apres))
+})
+
+// ─── Reformulation automatique (proposition relue par le bureau) ─
+
+const limiteIa = rateLimit({
+  windowMs: 60_000,
+  limit: 20,
+  skip: () => env.NODE_ENV === 'test',
+  keyGenerator: (_req, res) => res.locals.user?.id ?? 'anonyme',
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  handler: (_req, _res, next) => next(new AppError('Trop de reformulations demandées : réessayez dans une minute', 429, 'TOO_MANY_REQUESTS')),
+})
+
+rapportsRouter.get('/ia', (_req, res) => ok(res, { disponible: iaDisponible() }))
+
+const reformulationSchema = z.object({
+  mode: z.enum(MODES_REFORMULATION),
+  ton: z.enum(TONS_REFORMULATION).default('Syndic / gestionnaire'),
+  longueur: z.enum(LONGUEURS_REFORMULATION).default('Conserver'),
+  /** Version de départ : la version corrigée en vigueur (défaut) ou celle du technicien */
+  depart: z.enum(['corrige', 'origine']).default('corrige'),
+})
+
+/** Proposition seulement : rien n'est enregistré ; l'acceptation passe par la correction (tracée avec la proposition) */
+rapportsRouter.post('/:id/reformuler', peutCorriger, limiteIa, validate({ params: idParams, body: reformulationSchema }), async (_req, res) => {
+  const r = await rapportVisible(res.locals.params.id as string, res.locals.user)
+  const v = res.locals.body as z.infer<typeof reformulationSchema>
+  const texte = (v.depart === 'origine' ? r.texteOrigine : r.texteCorrige).trim()
+  if (!texte) throw new ValidationError(null, 'Le rapport est vide')
+  ok(res, await reformuler({ mode: v.mode, ton: v.ton, longueur: v.longueur, texte }))
+})
+
+// ─── Relance du technicien (rapport incomplet) ───────────────
+
+rapportsRouter.post('/:id/relance', peutCorriger, validate({ params: idParams, body: z.object({ message: z.string().trim().min(1).max(500) }) }), async (_req, res) => {
+  const r = await rapportVisible(res.locals.params.id as string, res.locals.user)
+  if (!r.clotureTerrainId || !r.auteurTerrainId) throw new ConflictError('Ce rapport n’a pas été envoyé depuis l’appli terrain : prévenez le technicien directement')
+  if (r.facture) throw new ConflictError('Le rapport est déjà transféré en facture')
+  const { message } = res.locals.body as { message: string }
+  await prisma.$transaction([
+    prisma.rapportIntervention.update({ where: { id: r.id }, data: { relanceMessage: message, relanceLe: new Date(), relanceParId: res.locals.user!.id, completeLe: null } }),
+    prisma.auditLog.create({ data: { userId: res.locals.user!.id, action: 'UPDATE', entite: 'rapport', entiteId: r.id, changements: { relance: message } } }),
   ])
   const apres = await prisma.rapportIntervention.findUniqueOrThrow({ where: { id: r.id }, include: avecDetails })
   ok(res, await toRapportDto(apres))

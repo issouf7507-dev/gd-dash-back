@@ -167,7 +167,7 @@ terrainRouter.get('/journee', async (_req, res) => {
       fichiersDrive: { orderBy: { createdAt: 'asc' } },
       pointagesTerrain: { where: { intervenantId: t.id }, orderBy: { horodatage: 'asc' } },
       mediasTerrain: { orderBy: { prisLe: 'asc' } },
-      rapport: { select: { recuLe: true, clotureTerrainId: true } },
+      rapport: { select: { recuLe: true, clotureTerrainId: true, relanceMessage: true, relanceLe: true, completeLe: true, version: true, texteCorrige: true } },
     },
   })
   // Passages précédents aux mêmes immeubles (historique utile)
@@ -219,6 +219,8 @@ terrainRouter.get('/journee', async (_req, res) => {
       depart: depart?.horodatage.toISOString() ?? null,
       medias: i.mediasTerrain.map(mediaDto),
       cloture: i.rapport ? { le: i.rapport.recuLe.toISOString(), parTerrain: !!i.rapport.clotureTerrainId } : null,
+      relance: i.rapport?.relanceLe && !i.rapport.completeLe ? { message: i.rapport.relanceMessage ?? '', le: i.rapport.relanceLe.toISOString() } : null,
+      versionBureau: i.rapport && i.rapport.version > 1 ? i.rapport.texteCorrige : null,
       historique: passes
         .filter((p) => p.immeubleId === i.immeubleId && p.id !== i.id && (!i.datePassage || (p.datePassage && p.datePassage < i.datePassage)))
         .slice(0, 3)
@@ -667,6 +669,24 @@ async function creerDevisTerrain(
   }
   throw new ConflictError('Numéro de devis introuvable : réessayez')
 }
+
+// ─── Compléments après relance du bureau ─────────────────────
+
+/** Le technicien a ajouté ce que le bureau demandait (photos, signature) : la relance est close, le bureau prévenu */
+terrainRouter.post('/interventions/:id/complement', validate({ params: idParams, body: z.object({ id: uuid }) }), async (_req, res) => {
+  const t = tech(res)
+  const i = await interventionSienne(res.locals.params.id, t)
+  const r = await prisma.rapportIntervention.findUnique({ where: { interventionId: i.id }, select: { id: true, relanceLe: true, completeLe: true, relanceParId: true } })
+  if (!r?.relanceLe) throw new ConflictError('Aucune relance du bureau sur cette intervention')
+  if (r.completeLe) return ok(res, { deja: true })
+  await prisma.rapportIntervention.update({ where: { id: r.id }, data: { completeLe: new Date() } })
+  const nom = t.pseudo || t.nom
+  const destinataires = new Set([...(r.relanceParId ? [r.relanceParId] : [])])
+  for (const u of await prisma.utilisateur.findMany({ where: { role: Role.ADCI, actif: true }, select: { id: true } })) destinataires.add(u.id)
+  for (const utilisateurId of destinataires)
+    await notifier({ utilisateurId, type: 'rapport-complete', titre: `Rapport complété : ${i.numero}`, texte: `${nom} a complété le rapport (${i.adresse})`, lien: `/interventions/${i.id}`, par: nom })
+  ok(res, { deja: false })
+})
 
 // ─── Articles (matériel utilisé) ─────────────────────────────
 

@@ -2144,6 +2144,11 @@ model RapportIntervention {
   /// Travaux à prévoir décrits sur le téléphone (métiers, ouvrages, accès, photos) et devis créé
   demandeDevisTerrain Json?
   devisTerrainId      String?
+  /// Relance du technicien (rapport incomplet) : message, qui, quand ; complétée depuis le téléphone
+  relanceMessage      String?             @db.VarChar(500)
+  relanceLe           DateTime?
+  relanceParId        String?
+  completeLe          DateTime?
   createdAt           DateTime            @default(now())
   updatedAt           DateTime            @updatedAt
 
@@ -2153,16 +2158,18 @@ model RapportIntervention {
 
 /// Une correction du rapport : texte avant et après, auteur, date (historique complet, jamais modifié)
 model CorrectionRapport {
-  id         String              @id @default(cuid())
-  rapportId  String
-  rapport    RapportIntervention @relation(fields: [rapportId], references: [id], onDelete: Cascade)
+  id            String              @id @default(cuid())
+  rapportId     String
+  rapport       RapportIntervention @relation(fields: [rapportId], references: [id], onDelete: Cascade)
   /// N° de la version créée par la correction (2, 3…)
-  version    Int
-  texteAvant String              @db.Text
-  texteApres String              @db.Text
-  motif      String?             @db.VarChar(500)
-  auteurId   String?
-  createdAt  DateTime            @default(now())
+  version       Int
+  texteAvant    String              @db.Text
+  texteApres    String              @db.Text
+  motif         String?             @db.VarChar(500)
+  /// Proposition de reformulation automatique d'où vient la correction (gardée telle que proposée)
+  propositionIa String?             @db.Text
+  auteurId      String?
+  createdAt     DateTime            @default(now())
 
   @@index([rapportId, version])
   @@map("corrections_rapport")
@@ -2260,6 +2267,8 @@ model PhotoRapport {
   /// Fichier Google Drive d'origine quand la photo a été importée du Drive (contrôle des doublons) ; la photo
   /// elle-même est une copie dans GKF : le rapport reste lisible si l'original est déplacé ou supprimé
   driveFichierId String?      @db.VarChar(200)
+  /// Photo reprise de l'appli terrain (copie, annotations incrustées ou non) : l'original reste dans medias_terrain
+  mediaTerrainId String?      @db.VarChar(36)
   createdAt      DateTime     @default(now())
 
   @@index([rapportId, ordre])
