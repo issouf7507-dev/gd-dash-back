@@ -2584,3 +2584,26 @@ model SuiviConsultation {
   @@index([consultationId])
   @@map("suivi_consultations")
 }
+
+/// Bibliothèque des articles (repris de l'ADCI : Bibliothèque › Articles) : code, désignation, unité, prix d'achat,
+/// prix moyen pondéré (PAMP), stock général et regroupement ADCI. Une reprise suivante met à jour les articles existants
+/// (même code) et ajoute les nouveaux ; un article n'est jamais supprimé.
+model Article {
+  id           String   @id @default(cuid())
+  code         String   @unique @db.VarChar(50)
+  designation  String   @db.VarChar(300)
+  /// UN, PCE, ML, KG… ; null : non renseignée dans l'ADCI
+  unite        String?  @db.VarChar(20)
+  prixAchat    Decimal  @default(0) @db.Decimal(12, 3)
+  /// Prix d'achat moyen pondéré (peut être négatif dans l'ADCI)
+  pamp         Decimal  @default(0) @db.Decimal(12, 3)
+  stock        Decimal  @default(0) @db.Decimal(12, 3)
+  /// Regroupement ADCI (AC, MAG, AFCHT, STCHT, FGCH…)
+  regroupement String?  @db.VarChar(20)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([designation])
+  @@index([regroupement])
+  @@map("articles")
+}
