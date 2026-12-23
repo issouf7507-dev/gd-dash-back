@@ -18,7 +18,10 @@ import { z } from 'zod'
 import {
   REGLAGE_VALIDATION_RAPPORT,
   VALIDATION_RAPPORT_DEFAUT,
+  manquesRapportPhoto,
   motifSiteIncompatible,
+  ouvrageDeLaPhoto,
+  ouvragesDe,
   peutValiderRapportPhoto,
   referenceRapport,
   type ChantierProposeRapport,
@@ -146,14 +149,15 @@ rapportsPhotoSuiteRouter.post('/', depuisUnDevis, ...acces, peutComposer, valida
 // ─── Circuit de validation et versions ───────────────────────
 
 /** Contenu stocké d'une version : celui du document, plus le fichier de chaque photo (jamais renvoyé tel quel) */
-type ContenuStocke = Omit<ContenuVersionRapportPhoto, 'photos'> & { photos: { etape: string; commentaire: string; fichier: string; type: string }[] }
+type ContenuStocke = Omit<ContenuVersionRapportPhoto, 'photos'> & { photos: { etape: string; commentaire: string; fichier: string; type: string; ouvrageId?: string }[] }
 
 rapportsPhotoSuiteRouter.post('/:id/soumettre', ...acces, peutComposer, validate({ params: idParams }), async (_req, res) => {
   const user = res.locals.user!
   const r = await rapportVisible(res.locals.params.id as string, user)
   modifiable(r)
-  if (!r.objet.trim()) throw new ValidationError(null, 'Indiquez l’objet du rapport avant de le soumettre')
-  if (!r.photos.length) throw new ValidationError(null, 'Ajoutez au moins une photo avant de soumettre le rapport')
+  const ouvrages = ouvragesDe(r.ouvrages)
+  const manques = manquesRapportPhoto({ ...r, datePassage: isoDate(r.datePassage), ouvrages })
+  if (manques.length) throw new ValidationError(null, `Avant de soumettre le rapport : ${manques.join(' ; ')}`)
   const { count } = await prisma.rapportPhoto.updateMany({
     where: { id: r.id, statut: 'BROUILLON' },
     data: { statut: 'A_VALIDER', soumisLe: new Date(), soumisParId: user.id, soumisParNom: nomUtilisateur(user), renvoiMotif: null },
@@ -210,7 +214,8 @@ rapportsPhotoSuiteRouter.post('/:id/valider', ...acces, validate({ params: idPar
     suiviTelephone: r.suiviTelephone,
     suiviEmail: r.suiviEmail,
     societe: await societeRapport(),
-    photos: r.photos.map((p) => ({ etape: p.etape, commentaire: p.commentaire, fichier: p.fichier, type: p.type })),
+    ouvrages: ouvragesDe(r.ouvrages),
+    photos: r.photos.map((p) => ({ etape: p.etape, commentaire: p.commentaire, fichier: p.fichier, type: p.type, ouvrageId: ouvrageDeLaPhoto(ouvragesDe(r.ouvrages), p.ouvrageId) })),
   }
   try {
     await prisma.$transaction(async (tx) => {
@@ -277,7 +282,7 @@ rapportsPhotoSuiteRouter.get('/versions/:id', ...acces, validate({ params: idPar
     rapportId: v.rapportId,
     interventionId: v.rapport.interventionId,
     derniereVersion: v.rapport.versions[0]?.numero ?? v.numero,
-    contenu: { ...reste, photos: photos.map((p, i) => ({ url: urlPhotoVersion(v.id, i), etape: p.etape, commentaire: p.commentaire })) },
+    contenu: { ...reste, photos: photos.map((p, i) => ({ url: urlPhotoVersion(v.id, i), etape: p.etape, commentaire: p.commentaire, ouvrageId: p.ouvrageId })) },
   }
   ok(res, dto)
 })

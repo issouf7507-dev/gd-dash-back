@@ -2179,6 +2179,8 @@ model RapportPhoto {
   creeParId      String?
   creePar        Utilisateur?          @relation("RapportPhotoCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
   photos         PhotoRapport[]
+  /// Ouvrages du rapport, dans l'ordre : [{ id, titre, preconisation }] ; null : un seul ouvrage sans nom (rapports d'avant)
+  ouvrages       Json?
   /// Soumission au responsable (statut À valider) : qui et quand (nom figé)
   soumisLe       DateTime?
   soumisParId    String?
@@ -2206,6 +2208,8 @@ model PhotoRapport {
   ordre          Int
   etape          String       @default("") @db.VarChar(40)
   commentaire    String       @db.Text
+  /// Ouvrage du rapport (id dans RapportPhoto.ouvrages) ; null ou inconnu : le premier ouvrage
+  ouvrageId      String?      @db.VarChar(40)
   /// Nom d'origine (non imprimé)
   nom            String       @db.VarChar(255)
   fichier        String       @db.VarChar(255)

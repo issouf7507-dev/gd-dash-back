@@ -17,11 +17,16 @@ import {
   ETAPE_MAX,
   LOGO_MAX_CARACTERES,
   MODELES_RAPPORT_PHOTO,
+  OUVRAGES_MAX,
   PHOTOS_MAX_PAR_RAPPORT,
+  PRECONISATION_MAX,
   REGLAGE_SOCIETE_RAPPORT,
   SOCIETE_RAPPORT_DEFAUT,
   TEXTE_RAPPORT_MAX,
+  TITRE_OUVRAGE_MAX,
   composerSite,
+  ouvrageDeLaPhoto,
+  ouvragesDe,
   modeleParDefaut,
   siteLisible,
   type DossierRapportPhoto,
@@ -280,6 +285,7 @@ export const nomDe = (u: { prenom: string; nom: string } | null) => (u ? `${u.pr
 
 /** Uniquement des champs imprimables ou d'écran : ni prix, ni coûts, ni notes internes, ni chemin de fichier */
 export function toDto(r: RapportComplet): RapportPhotoDto {
+  const ouvrages = ouvragesDe(r.ouvrages)
   return {
     id: r.id,
     statut: statutRapportPhoto.label(r.statut),
@@ -312,7 +318,8 @@ export function toDto(r: RapportComplet): RapportPhotoDto {
     creeParNom: nomDe(r.creePar),
     createdAt: r.createdAt.toISOString(),
     updatedAt: r.updatedAt.toISOString(),
-    photos: r.photos.map((p, i) => ({ id: p.id, etape: p.etape, commentaire: p.commentaire, ordre: i, nom: p.nom })),
+    ouvrages,
+    photos: r.photos.map((p, i) => ({ id: p.id, etape: p.etape, commentaire: p.commentaire, ordre: i, ouvrageId: ouvrageDeLaPhoto(ouvrages, p.ouvrageId), nom: p.nom })),
   }
 }
 
@@ -432,8 +439,16 @@ const modificationSchema = z
     suiviFonction: texte(100),
     suiviTelephone: texte(30),
     suiviEmail: texte(191),
-    /** Photos dans l'ordre affiché, avec leur étape et leur commentaire */
-    photos: z.array(z.object({ id: z.string().min(1), etape: z.string().trim().max(ETAPE_MAX), commentaire: texte(COMMENTAIRE_PHOTO_MAX) })).max(PHOTOS_MAX_PAR_RAPPORT),
+    /** Ouvrages dans l'ordre imprimé (au moins un, identifiants distincts) */
+    ouvrages: z
+      .array(z.object({ id: z.string().trim().min(1).max(40), titre: texte(TITRE_OUVRAGE_MAX), preconisation: texte(PRECONISATION_MAX) }))
+      .min(1, 'Conservez au moins un ouvrage')
+      .max(OUVRAGES_MAX, `${OUVRAGES_MAX} ouvrages au plus`)
+      .refine((l) => new Set(l.map((o) => o.id)).size === l.length, 'Deux ouvrages ont le même identifiant'),
+    /** Photos dans l'ordre affiché, avec leur étape, leur commentaire et leur ouvrage */
+    photos: z
+      .array(z.object({ id: z.string().min(1), etape: z.string().trim().max(ETAPE_MAX), commentaire: texte(COMMENTAIRE_PHOTO_MAX), ouvrageId: z.string().max(40).nullish() }))
+      .max(PHOTOS_MAX_PAR_RAPPORT),
   })
   .partial()
   .strict()
@@ -443,7 +458,15 @@ type Modification = z.infer<typeof modificationSchema>
 rapportsPhotoRouter.patch('/:id', peutComposer, validate({ params: idParams, body: modificationSchema }), async (_req, res) => {
   const r = await rapportVisible(res.locals.params.id as string, res.locals.user)
   modifiable(r)
-  const { photos, modele, datePassage, devisId, suiviParId, ...champs } = res.locals.body as Modification
+  const { photos, ouvrages, modele, datePassage, devisId, suiviParId, ...champs } = res.locals.body as Modification
+  // Un ouvrage ne se retire qu'une fois vide : ses photos ne sont jamais perdues ni rangées ailleurs en silence
+  if (ouvrages) {
+    const gardes = new Set(ouvrages.map((o) => o.id))
+    const avant = ouvragesDe(r.ouvrages)
+    const placees = new Map((photos ?? []).map((p) => [p.id, p.ouvrageId]))
+    const orphelines = r.photos.filter((p) => !gardes.has(placees.get(p.id) ?? ouvrageDeLaPhoto(avant, p.ouvrageId)))
+    if (orphelines.length) throw new ConflictError('Déplacez les photos de l’ouvrage avant de le retirer')
+  }
   if (devisId && !(await prisma.devis.findUnique({ where: { id: devisId }, select: { id: true } }))) throw new ValidationError(null, 'Devis introuvable')
   if (suiviParId && !(await prisma.utilisateur.findUnique({ where: { id: suiviParId }, select: { id: true } }))) throw new ValidationError(null, 'Utilisateur introuvable')
   await prisma.$transaction(async (tx) => {
@@ -455,6 +478,7 @@ rapportsPhotoRouter.patch('/:id', peutComposer, validate({ params: idParams, bod
         ...(datePassage !== undefined && { datePassage: toDate(datePassage) }),
         ...(devisId !== undefined && { devisId }),
         ...(suiviParId !== undefined && { suiviParId }),
+        ...(ouvrages && { ouvrages }),
       },
     })
     if (photos) {
@@ -462,7 +486,8 @@ rapportsPhotoRouter.patch('/:id', peutComposer, validate({ params: idParams, bod
       // Une photo ajoutée entre-temps (absente de la liste) reste après les autres ; une photo déjà retirée est ignorée.
       const existantes = new Set(r.photos.map((p) => p.id))
       const listees = photos.filter((p) => existantes.has(p.id))
-      for (const [ordre, p] of listees.entries()) await tx.photoRapport.update({ where: { id: p.id }, data: { ordre, etape: p.etape, commentaire: p.commentaire } })
+      for (const [ordre, p] of listees.entries())
+        await tx.photoRapport.update({ where: { id: p.id }, data: { ordre, etape: p.etape, commentaire: p.commentaire, ...(p.ouvrageId !== undefined && { ouvrageId: p.ouvrageId }) } })
       const vues = new Set(listees.map((p) => p.id))
       for (const [n, p] of r.photos.filter((p) => !vues.has(p.id)).entries()) await tx.photoRapport.update({ where: { id: p.id }, data: { ordre: listees.length + n } })
     }
