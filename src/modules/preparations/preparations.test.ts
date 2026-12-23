@@ -291,4 +291,20 @@ describe('préparation des travaux', () => {
     expect(m.bonsFournisseur[0].statut).toBe('Brouillon')
     expect((await agents.adv.delete(`/api/preparations/bons/${bon.id}`).expect(200)).body.data.bonsFournisseur).toEqual([])
   })
+
+  it('création rapide d’un technicien ou d’un sous-traitant depuis la fiche, sans doublon', async () => {
+    const t = (await agents.adv.post('/api/preparations/intervenants').send({ type: 'Interne', nom: 'PREP Nouveau', email: 'nouveau@example.com' }).expect(201)).body.data
+    expect(t).toMatchObject({ nom: 'PREP Nouveau', email: 'nouveau@example.com' })
+    await agents.adv.post('/api/preparations/intervenants').send({ type: 'Interne', nom: 'PREP Nouveau' }).expect(409)
+    await agents.adv.post('/api/preparations/intervenants').send({ type: 'Interne', nom: 'PREP X', email: 'pas-un-mail' }).expect(400)
+    const st = (await agents.adv.post('/api/preparations/intervenants').send({ type: 'Sous-traitant', nom: 'PREP Couvreurs', contact: 'PREP Jean', telephone: '0600000000' }).expect(201)).body.data
+    expect(st.nom).toBe('PREP Couvreurs')
+    expect(await prisma.intervenant.findUnique({ where: { id: st.id }, select: { nom: true, societe: true, type: true } })).toEqual({ nom: 'PREP Jean (PREP Couvreurs)', societe: 'PREP Couvreurs', type: 'SOUS_TRAITANT' })
+    // Même société : refusée
+    const r = await agents.adv.post('/api/preparations/intervenants').send({ type: 'Sous-traitant', nom: 'PREP Couvreurs' }).expect(409)
+    expect(r.body.error.message).toBe('« PREP Jean (PREP Couvreurs) » existe déjà')
+    const a = (await agents.adv.get('/api/preparations/annuaire').expect(200)).body.data
+    expect(a.techniciens.some((x: { id: string }) => x.id === t.id)).toBe(true)
+    expect(a.sousTraitants.find((x: { id: string }) => x.id === st.id).nom).toBe('PREP Couvreurs')
+  })
 })

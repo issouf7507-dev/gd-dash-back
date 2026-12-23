@@ -34,7 +34,7 @@ import {
 import { Router } from 'express'
 import path from 'node:path'
 import { z } from 'zod'
-import { Prisma, type Utilisateur } from '../../generated/prisma/client.ts'
+import { Prisma, TypeIntervenant, type Utilisateur } from '../../generated/prisma/client.ts'
 import { env } from '../../config/env.ts'
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { montant } from '../../lib/crud.ts'
@@ -469,6 +469,40 @@ preparationsRouter.patch('/:id', validate({ params: z.object({ id: z.string().mi
 })
 
 // ─── Étapes ──────────────────────────────────────────────────
+
+const nouvelIntervenantSchema = z.object({
+  type: z.enum(['Interne', 'Sous-traitant']),
+  /** Technicien : son nom ; sous-traitant : la société */
+  nom: z.string().trim().min(1, 'Le nom est obligatoire').max(100),
+  /** Sous-traitant : nom du contact (facultatif) */
+  contact: texte(100).optional(),
+  telephone: texte(30).optional(),
+  email: z.preprocess((v) => (typeof v === 'string' && !v.trim() ? null : v), z.email('Adresse e-mail invalide').max(191).nullable()).optional(),
+})
+
+/** Création rapide d'un technicien ou d'un sous-traitant depuis la fiche (bureau ou superviseur), complétée ensuite dans Techniciens */
+preparationsRouter.post('/intervenants', validate({ body: nouvelIntervenantSchema }), async (_req, res) => {
+  const u = res.locals.user!
+  if (!preparateur(u) && !superviseur(u)) throw new ForbiddenError('Réservé au bureau et aux superviseurs')
+  const b = res.locals.body as z.infer<typeof nouvelIntervenantSchema>
+  const st = b.type === 'Sous-traitant'
+  // Le nom est unique : pour un sous-traitant, « Société » ou « Contact (Société) »
+  const nom = (st && b.contact ? `${b.contact} (${b.nom})` : b.nom).slice(0, 100)
+  const existant = await prisma.intervenant.findFirst({ where: { OR: [{ nom }, ...(st ? [{ societe: b.nom, type: TypeIntervenant.SOUS_TRAITANT }] : [])] }, select: { nom: true, actif: true } })
+  if (existant) throw new ConflictError(`« ${existant.nom} » existe déjà${existant.actif ? '' : ' (inactif : à réactiver dans Techniciens)'}`)
+  const i = await prisma.intervenant.create({
+    data: {
+      nom,
+      type: st ? TypeIntervenant.SOUS_TRAITANT : TypeIntervenant.INTERNE,
+      societe: st ? b.nom : null,
+      specialites: [],
+      telephone: b.telephone ?? null,
+      email: b.email ?? null,
+    },
+  })
+  logger.info({ intervenant: i.id, par: u.id }, 'Intervenant créé depuis une préparation')
+  ok(res, { id: i.id, nom: st ? b.nom : i.nom, email: i.email, habilitations: [] }, { status: 201 })
+})
 
 const idParams = z.object({ id: z.string().min(1) })
 const jourFr = (iso: string | null) => (iso ? iso.split('-').reverse().join('/') : null)
