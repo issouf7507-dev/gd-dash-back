@@ -12,7 +12,7 @@ import { requireAuth, requireRole } from '../../middleware/auth.ts'
 import type { Prisma } from '../../generated/prisma/client.ts'
 import { situationReprise } from '../factures/routes.ts'
 import type { InfosImport } from '../factures/import.ts'
-import { detecterType, lireContacts, lireReglements, lireRelances } from './lecture.ts'
+import { detecterType, lireArticles, lireContacts, lireReglements, lireRelances } from './lecture.ts'
 import { rapportEcart, TYPES_ECART } from './ecart.ts'
 import { trouverPersonne } from '../chantiers/import.ts'
 import { NotFoundError, ValidationError } from '../../lib/app-error.ts'
@@ -31,7 +31,7 @@ const liste = (noms: Iterable<string>, max = 15) => {
 
 /** Ce que contient déjà la base, pour suivre l'avancement de la reprise */
 repriseRouter.get('/etat', async (_req, res) => {
-  const [clients, contacts, chantiers, devis, interventions, factures, reglements] = await Promise.all([
+  const [clients, contacts, chantiers, devis, interventions, factures, reglements, articles] = await Promise.all([
     prisma.client.count(),
     prisma.contact.count(),
     prisma.chantier.count(),
@@ -39,8 +39,9 @@ repriseRouter.get('/etat', async (_req, res) => {
     prisma.intervention.count(),
     prisma.facture.count(),
     prisma.reglement.count(),
+    prisma.article.count(),
   ])
-  ok(res, { clients, contacts, chantiers, devis, interventions, factures, reglements })
+  ok(res, { clients, contacts, chantiers, devis, interventions, factures, reglements, articles })
 })
 
 /** Type de l'export d'après son en-tête (null : non reconnu) */
@@ -221,6 +222,68 @@ repriseRouter.post('/relances', fichierBrut, async (req, res) => {
       'La dernière relance ADCI de chaque facture est gardée et comptée comme une relance partie.',
     ].filter((n): n is string => !!n),
     apercu: misesAJour.slice(0, 8).map((m) => ({ ligne: m.ligne, code: m.numero, nom: m.niveau ?? 'niveau inconnu', famille: 'Relance ADCI', ville: m.date.toISOString().slice(0, 10) })),
+  })
+})
+
+/**
+ * Bibliothèque des articles : un article absent (code inconnu) est ajouté ; un article déjà présent reprend la désignation,
+ * l'unité, les prix, le stock et le regroupement de l'ADCI s'ils ont changé. Aucun article n'est supprimé.
+ */
+repriseRouter.post('/articles', fichierBrut, async (req, res) => {
+  const simulation = req.query.simulation === '1'
+  const { lignes, erreurs, techniques } = lireArticles(corps(req))
+  const existants = await prisma.article.findMany()
+  const parCode = new Map(existants.map((a) => [a.code.toUpperCase(), a]))
+  const creations: typeof lignes = []
+  const misesAJour: { id: string; data: Prisma.ArticleUpdateInput }[] = []
+  let inchanges = 0
+  for (const l of lignes) {
+    const a = parCode.get(l.code.toUpperCase())
+    if (!a) {
+      creations.push(l)
+      continue
+    }
+    const data: Prisma.ArticleUpdateInput = {}
+    if (a.designation !== l.designation) data.designation = l.designation
+    if (a.unite !== l.unite) data.unite = l.unite
+    if (Number(a.prixAchat) !== l.prixAchat) data.prixAchat = l.prixAchat
+    if (Number(a.pamp) !== l.pamp) data.pamp = l.pamp
+    if (Number(a.stock) !== l.stock) data.stock = l.stock
+    if (a.regroupement !== l.regroupement) data.regroupement = l.regroupement
+    if (Object.keys(data).length) misesAJour.push({ id: a.id, data })
+    else inchanges++
+  }
+  if (!simulation) {
+    await parPaquets(creations, 500, (paquet) => prisma.article.createMany({ data: paquet.map(({ ligne: _l, ...a }) => a), skipDuplicates: true }))
+    await parPaquets(misesAJour, 200, (paquet) => prisma.$transaction(paquet.map((m) => prisma.article.update({ where: { id: m.id }, data: m.data }))))
+  }
+  const sansUnite = lignes.filter((l) => !l.unite).length
+  const sansPrix = lignes.filter((l) => !l.prixAchat && !l.pamp).length
+  const regroupements = new Map<string, number>()
+  for (const l of lignes) regroupements.set(l.regroupement ?? 'sans', (regroupements.get(l.regroupement ?? 'sans') ?? 0) + 1)
+  ok(res, {
+    simulation,
+    total: lignes.length + erreurs.length + techniques,
+    crees: creations.length,
+    misAJour: misesAJour.length,
+    inchanges,
+    ignores: erreurs.length + techniques,
+    renommes: [],
+    erreurs: erreurs.slice(0, 100),
+    notes: [
+      techniques && `${techniques} ligne(s) technique(s) de l’ADCI écartée(s) (« A NE PAS SUPPRIMER », codes vides ou faits de zéros).`,
+      `Regroupements : ${[...regroupements].sort((a, b) => b[1] - a[1]).map(([r, n]) => `${r} ${n.toLocaleString('fr-FR')}`).join(', ')}.`,
+      sansUnite && `${sansUnite.toLocaleString('fr-FR')} article(s) sans unité dans l’ADCI.`,
+      sansPrix && `${sansPrix.toLocaleString('fr-FR')} article(s) sans prix d’achat ni PAMP.`,
+      'Un article déjà présent (même code) reprend la désignation, l’unité, les prix, le stock et le regroupement de l’ADCI. Aucun article n’est supprimé.',
+    ].filter((n): n is string => !!n),
+    apercu: [...creations, ...lignes.filter((l) => !creations.includes(l))].slice(0, 8).map((l) => ({
+      ligne: l.ligne,
+      code: l.code,
+      nom: l.designation,
+      famille: l.regroupement,
+      ville: `${l.prixAchat.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 3 })} € / ${l.unite ?? '—'}`,
+    })),
   })
 })
 

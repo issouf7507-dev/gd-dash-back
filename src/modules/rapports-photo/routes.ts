@@ -17,20 +17,28 @@ import {
   ETAPE_MAX,
   LOGO_MAX_CARACTERES,
   MODELES_RAPPORT_PHOTO,
+  OUVRAGES_MAX,
   PHOTOS_MAX_PAR_RAPPORT,
+  PRECONISATION_MAX,
   REGLAGE_SOCIETE_RAPPORT,
   SOCIETE_RAPPORT_DEFAUT,
   TEXTE_RAPPORT_MAX,
+  TITRE_OUVRAGE_MAX,
   composerSite,
+  ouvrageDeLaPhoto,
+  ouvragesDe,
   modeleParDefaut,
   siteLisible,
   type DossierRapportPhoto,
+  type PhotoTerrainProposee,
   type RapportPhoto as RapportPhotoDto,
   type RapportPhotoLigne,
   type SocieteRapport,
   type VersionRapportPhotoResume,
 } from '@gd/shared/rapports-photo'
 import { libelleRole } from '@gd/shared/types'
+import type { AnnotationsPhoto } from '@gd/shared/terrain'
+import { commenterPhotos } from '../../lib/ia.ts'
 import { env } from '../../config/env.ts'
 import type { Intervention, Prisma } from '../../generated/prisma/client.ts'
 import { AppError, ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
@@ -280,6 +288,7 @@ export const nomDe = (u: { prenom: string; nom: string } | null) => (u ? `${u.pr
 
 /** Uniquement des champs imprimables ou d'écran : ni prix, ni coûts, ni notes internes, ni chemin de fichier */
 export function toDto(r: RapportComplet): RapportPhotoDto {
+  const ouvrages = ouvragesDe(r.ouvrages)
   return {
     id: r.id,
     statut: statutRapportPhoto.label(r.statut),
@@ -312,7 +321,8 @@ export function toDto(r: RapportComplet): RapportPhotoDto {
     creeParNom: nomDe(r.creePar),
     createdAt: r.createdAt.toISOString(),
     updatedAt: r.updatedAt.toISOString(),
-    photos: r.photos.map((p, i) => ({ id: p.id, etape: p.etape, commentaire: p.commentaire, ordre: i, nom: p.nom })),
+    ouvrages,
+    photos: r.photos.map((p, i) => ({ id: p.id, etape: p.etape, commentaire: p.commentaire, ordre: i, ouvrageId: ouvrageDeLaPhoto(ouvrages, p.ouvrageId), nom: p.nom, mediaTerrainId: p.mediaTerrainId })),
   }
 }
 
@@ -432,8 +442,16 @@ const modificationSchema = z
     suiviFonction: texte(100),
     suiviTelephone: texte(30),
     suiviEmail: texte(191),
-    /** Photos dans l'ordre affiché, avec leur étape et leur commentaire */
-    photos: z.array(z.object({ id: z.string().min(1), etape: z.string().trim().max(ETAPE_MAX), commentaire: texte(COMMENTAIRE_PHOTO_MAX) })).max(PHOTOS_MAX_PAR_RAPPORT),
+    /** Ouvrages dans l'ordre imprimé (au moins un, identifiants distincts) */
+    ouvrages: z
+      .array(z.object({ id: z.string().trim().min(1).max(40), titre: texte(TITRE_OUVRAGE_MAX), preconisation: texte(PRECONISATION_MAX) }))
+      .min(1, 'Conservez au moins un ouvrage')
+      .max(OUVRAGES_MAX, `${OUVRAGES_MAX} ouvrages au plus`)
+      .refine((l) => new Set(l.map((o) => o.id)).size === l.length, 'Deux ouvrages ont le même identifiant'),
+    /** Photos dans l'ordre affiché, avec leur étape, leur commentaire et leur ouvrage */
+    photos: z
+      .array(z.object({ id: z.string().min(1), etape: z.string().trim().max(ETAPE_MAX), commentaire: texte(COMMENTAIRE_PHOTO_MAX), ouvrageId: z.string().max(40).nullish() }))
+      .max(PHOTOS_MAX_PAR_RAPPORT),
   })
   .partial()
   .strict()
@@ -443,7 +461,15 @@ type Modification = z.infer<typeof modificationSchema>
 rapportsPhotoRouter.patch('/:id', peutComposer, validate({ params: idParams, body: modificationSchema }), async (_req, res) => {
   const r = await rapportVisible(res.locals.params.id as string, res.locals.user)
   modifiable(r)
-  const { photos, modele, datePassage, devisId, suiviParId, ...champs } = res.locals.body as Modification
+  const { photos, ouvrages, modele, datePassage, devisId, suiviParId, ...champs } = res.locals.body as Modification
+  // Un ouvrage ne se retire qu'une fois vide : ses photos ne sont jamais perdues ni rangées ailleurs en silence
+  if (ouvrages) {
+    const gardes = new Set(ouvrages.map((o) => o.id))
+    const avant = ouvragesDe(r.ouvrages)
+    const placees = new Map((photos ?? []).map((p) => [p.id, p.ouvrageId]))
+    const orphelines = r.photos.filter((p) => !gardes.has(placees.get(p.id) ?? ouvrageDeLaPhoto(avant, p.ouvrageId)))
+    if (orphelines.length) throw new ConflictError('Déplacez les photos de l’ouvrage avant de le retirer')
+  }
   if (devisId && !(await prisma.devis.findUnique({ where: { id: devisId }, select: { id: true } }))) throw new ValidationError(null, 'Devis introuvable')
   if (suiviParId && !(await prisma.utilisateur.findUnique({ where: { id: suiviParId }, select: { id: true } }))) throw new ValidationError(null, 'Utilisateur introuvable')
   await prisma.$transaction(async (tx) => {
@@ -455,6 +481,7 @@ rapportsPhotoRouter.patch('/:id', peutComposer, validate({ params: idParams, bod
         ...(datePassage !== undefined && { datePassage: toDate(datePassage) }),
         ...(devisId !== undefined && { devisId }),
         ...(suiviParId !== undefined && { suiviParId }),
+        ...(ouvrages && { ouvrages }),
       },
     })
     if (photos) {
@@ -462,7 +489,8 @@ rapportsPhotoRouter.patch('/:id', peutComposer, validate({ params: idParams, bod
       // Une photo ajoutée entre-temps (absente de la liste) reste après les autres ; une photo déjà retirée est ignorée.
       const existantes = new Set(r.photos.map((p) => p.id))
       const listees = photos.filter((p) => existantes.has(p.id))
-      for (const [ordre, p] of listees.entries()) await tx.photoRapport.update({ where: { id: p.id }, data: { ordre, etape: p.etape, commentaire: p.commentaire } })
+      for (const [ordre, p] of listees.entries())
+        await tx.photoRapport.update({ where: { id: p.id }, data: { ordre, etape: p.etape, commentaire: p.commentaire, ...(p.ouvrageId !== undefined && { ouvrageId: p.ouvrageId }) } })
       const vues = new Set(listees.map((p) => p.id))
       for (const [n, p] of r.photos.filter((p) => !vues.has(p.id)).entries()) await tx.photoRapport.update({ where: { id: p.id }, data: { ordre: listees.length + n } })
     }
@@ -511,8 +539,31 @@ rapportsPhotoRouter.post('/:id/photos', peutComposer, validate({ params: idParam
   const fichier = await ecrirePhotoRapport(contenu, image.ext)
   const ordre = r.photos.reduce((m, p) => Math.max(m, p.ordre + 1), 0)
   const etape = (req.get('X-Etape') ?? '').slice(0, ETAPE_MAX)
+  // Reprise d'une photo de l'appli terrain : même intervention, une seule fois ; la note du technicien sert de départ au commentaire
+  const mediaId = req.get('X-Media-Terrain')
+  const media = mediaId ? await prisma.mediaTerrain.findFirst({ where: { id: mediaId, interventionId: r.interventionId, type: 'PHOTO' } }) : null
+  if (mediaId && !media) {
+    await effacerPhotosRapport([fichier])
+    throw new NotFoundError('Photo du téléphone introuvable pour cette intervention')
+  }
+  if (media && r.photos.some((p) => p.mediaTerrainId === media.id)) {
+    await effacerPhotosRapport([fichier])
+    throw new ConflictError('Cette photo du téléphone est déjà dans le rapport')
+  }
   await prisma.photoRapport
-    .create({ data: { rapportId: r.id, ordre, etape: decodeURIComponentSur(etape), commentaire: '', nom: nomOrigine(req.get('X-Nom-Fichier')), fichier, type: image.type, taille: contenu.length } })
+    .create({
+      data: {
+        rapportId: r.id,
+        ordre,
+        etape: decodeURIComponentSur(etape),
+        commentaire: (media?.commentaire ?? '').slice(0, COMMENTAIRE_PHOTO_MAX),
+        nom: nomOrigine(req.get('X-Nom-Fichier')),
+        fichier,
+        type: image.type,
+        taille: contenu.length,
+        mediaTerrainId: media?.id ?? null,
+      },
+    })
     .catch(async (err) => {
       await effacerPhotosRapport([fichier])
       throw err
@@ -521,6 +572,59 @@ rapportsPhotoRouter.post('/:id/photos', peutComposer, validate({ params: idParam
   await prisma.rapportPhoto.update({ where: { id: r.id }, data: { updatedAt: new Date() } })
   ok(res, toDto(await rapportVisible(r.id, res.locals.user)), { status: 201 })
 })
+
+/** Photos prises sur le téléphone pour l'intervention du rapport (proposées à la reprise) */
+rapportsPhotoRouter.get('/:id/photos-terrain', validate({ params: idParams }), async (_req, res) => {
+  const r = await rapportVisible(res.locals.params.id as string, res.locals.user)
+  const medias = await prisma.mediaTerrain.findMany({ where: { interventionId: r.interventionId, type: 'PHOTO' }, orderBy: { prisLe: 'asc' } })
+  const reprises = new Set(r.photos.map((p) => p.mediaTerrainId).filter(Boolean))
+  ok(
+    res,
+    medias.map(
+      (m): PhotoTerrainProposee => ({
+        id: m.id,
+        etape: m.etape,
+        commentaire: m.commentaire,
+        reperes: reperesDe(m.annotations),
+        annotee: !!(m.annotations as AnnotationsPhoto | null)?.formes?.length,
+        annotations: (m.annotations as AnnotationsPhoto | null) ?? null,
+        prisLe: m.prisLe.toISOString(),
+        dejaReprise: reprises.has(m.id),
+      }),
+    ),
+  )
+})
+
+const reperesDe = (a: unknown) => ((a as AnnotationsPhoto | null)?.formes ?? []).map((f, n) => (f.repere ? `${n + 1}. ${f.repere}` : '')).filter(Boolean)
+
+/** Commentaires client proposés (relus et modifiables à l'écran ; rien n'est enregistré ici) */
+rapportsPhotoRouter.post(
+  '/:id/commentaires-ia',
+  peutComposer,
+  validate({ params: idParams, body: z.object({ photoIds: z.array(z.string().min(1)).max(PHOTOS_MAX_PAR_RAPPORT).optional() }) }),
+  async (_req, res) => {
+    const r = await rapportVisible(res.locals.params.id as string, res.locals.user)
+    modifiable(r)
+    const { photoIds } = res.locals.body as { photoIds?: string[] }
+    const photos = r.photos.filter((p) => !photoIds || photoIds.includes(p.id))
+    if (!photos.length) throw new ValidationError(null, 'Aucune photo à commenter')
+    const medias = new Map(
+      (await prisma.mediaTerrain.findMany({ where: { id: { in: photos.map((p) => p.mediaTerrainId).filter((x): x is string => !!x) } } })).map((m) => [m.id, m]),
+    )
+    const rapport = await prisma.rapportIntervention.findUnique({ where: { interventionId: r.interventionId }, select: { texteCorrige: true } })
+    const texte = [rapport?.texteCorrige, r.contexte, r.conclusion].filter((x) => x?.trim()).join('\n\n')
+    ok(
+      res,
+      await commenterPhotos(
+        texte,
+        photos.map((p) => {
+          const m = p.mediaTerrainId ? medias.get(p.mediaTerrainId) : undefined
+          return { id: p.id, etape: p.etape, note: (m?.commentaire ?? p.commentaire ?? '').trim(), reperes: reperesDe(m?.annotations) }
+        }),
+      ),
+    )
+  },
+)
 
 /** Fichiers photo imprimés dans les versions validées du rapport : jamais effacés */
 export async function fichiersArchives(rapportId: string) {

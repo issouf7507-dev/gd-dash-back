@@ -6,11 +6,12 @@ import { lireXlsx, type LigneTableur } from '../../lib/xlsx.ts'
 import { cle, dateExcel } from '../chantiers/import.ts'
 
 /** Les fichiers de la reprise, dans l'ordre où les charger (chaque étape s'appuie sur les précédentes) */
-export const TYPES_REPRISE = ['clients', 'contacts', 'chantiers', 'devis', 'factures', 'reglements', 'relances', 'interventions'] as const
+export const TYPES_REPRISE = ['clients', 'contacts', 'chantiers', 'devis', 'factures', 'reglements', 'relances', 'interventions', 'articles'] as const
 export type TypeReprise = (typeof TYPES_REPRISE)[number]
 
 /** En-têtes qui signent chaque export (comparés sans accents ni ponctuation) ; le premier type reconnu l'emporte */
 const SIGNATURES: [TypeReprise, string[][]][] = [
+  ['articles', [['code', 'codearticle', 'reference'], ['designation'], ['pamp', 'prixachat']]],
   ['reglements', [['reglementspercus'], ['resteaencaisser']]],
   ['relances', [['nfacture', 'numerofacture', 'facture', 'piece', 'npiece'], ['daterelance', 'derniererelance', 'relancele', 'datederniererelance']]],
   ['factures', [['nfacture', 'numerofacture']]],
@@ -220,4 +221,81 @@ export function lireReglements(fichier: Buffer): { lignes: LigneReglement[]; err
     })
   }
   return { lignes, erreurs }
+}
+
+export interface LigneArticle {
+  ligne: number
+  code: string
+  designation: string
+  unite: string | null
+  prixAchat: number
+  pamp: number
+  stock: number
+  regroupement: string | null
+}
+
+/** « >< » : valeur vide dans les exports ADCI */
+const valeurAdci = (v: string | undefined, max: number) => {
+  const t = (v ?? '').replace(/\s+/g, ' ').trim()
+  return !t || t === '><' ? null : t.slice(0, max)
+}
+
+/**
+ * Bibliothèque des articles : Code, Désignation, Unité, Prix Achat, Pamp, Stock Général, Regroupement.
+ * Les lignes techniques de l'ADCI (« A NE PAS SUPPRIMER », code ou désignation faits de zéros) sont écartées ;
+ * un code déjà vu plus haut dans le fichier est signalé et ignoré.
+ */
+export function lireArticles(fichier: Buffer): { lignes: LigneArticle[]; erreurs: ErreurImport[]; techniques: number } {
+  const brut = lireXlsx(fichier)
+  const { debut, col } = colonnes(
+    brut,
+    {
+      code: ['code', 'codearticle', 'reference'],
+      designation: ['designation', 'libelle'],
+      unite: ['unite', 'u'],
+      prixAchat: ['prixachat', 'prixdachat'],
+      pamp: ['pamp'],
+      stock: ['stockgeneral', 'stock'],
+      regroupement: ['regroupement', 'famille'],
+    },
+    ['code', 'designation'],
+    'Colonnes « Code » et « Désignation » introuvables dans la première feuille du fichier',
+  )
+  const lignes: LigneArticle[] = []
+  const erreurs: ErreurImport[] = []
+  const vus = new Map<string, number>()
+  let techniques = 0
+  for (const l of brut.slice(debut)) {
+    if (l.cellules.every((c) => !c.trim())) continue
+    const cellule = (c: keyof typeof col) => (col[c] === undefined ? undefined : l.cellules[col[c]!])
+    const code = valeurAdci(cellule('code'), 50)
+    const designation = valeurAdci(cellule('designation'), 300)
+    if (!code || !designation || cle(designation) === 'anepassupprimer' || /^0+$/.test(code) || /^0+$/.test(designation)) {
+      techniques++
+      continue
+    }
+    const k = code.toUpperCase()
+    const avant = vus.get(k)
+    if (avant) {
+      erreurs.push({ ligne: l.numero, message: `Code ${code} déjà présent ligne ${avant} : ligne ignorée` })
+      continue
+    }
+    vus.set(k, l.numero)
+    // Trois décimales, comme dans l'ADCI (0,290)
+    const montant = (c: keyof typeof col) => {
+      const n = Number((cellule(c) ?? '').replace(/[\s  €]/g, '').replace(',', '.'))
+      return Number.isFinite(n) ? Math.round(n * 1000) / 1000 : 0
+    }
+    lignes.push({
+      ligne: l.numero,
+      code,
+      designation,
+      unite: valeurAdci(cellule('unite'), 20)?.toUpperCase() ?? null,
+      prixAchat: montant('prixAchat'),
+      pamp: montant('pamp'),
+      stock: montant('stock'),
+      regroupement: valeurAdci(cellule('regroupement'), 20)?.toUpperCase() ?? null,
+    })
+  }
+  return { lignes, erreurs, techniques }
 }

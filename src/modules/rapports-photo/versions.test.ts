@@ -147,6 +147,15 @@ afterAll(async () => {
 const ajouterPhoto = (agent: Agent, id: string, etape = 'AVANT') =>
   agent.post(`/api/rapports-photo/${id}/photos`).set('Content-Type', 'image/png').set('X-Etape', etape).set('X-Nom-Fichier', 'toit.png').send(PNG).expect(201)
 
+/** Complète le brouillon (date de visite, commentaire de chaque photo) : exigés à la soumission */
+async function completer(agent: Agent, id: string) {
+  const r = (await agent.get(`/api/rapports-photo/${id}`).expect(200)).body.data as { datePassage: string | null; photos: { id: string; etape: string; commentaire: string }[] }
+  await agent
+    .patch(`/api/rapports-photo/${id}`)
+    .send({ datePassage: r.datePassage ?? '2026-12-15', photos: r.photos.map((p) => ({ id: p.id, etape: p.etape, commentaire: p.commentaire || `Vue ${p.etape}` })) })
+    .expect(200)
+}
+
 describe('Règles communes', () => {
   it('compare les sites : même voie et code postal, immeuble, adresse imprécise refusée', () => {
     expect(motifSiteIncompatible({ adresse: '12 rue Exemple', codePostal: '75012', immeubleId: null }, { adresse: '12, Rue EXEMPLE', codePostal: '75012', immeubleId: null })).toBeNull()
@@ -201,6 +210,39 @@ describe('Création depuis la fiche Devis', () => {
   })
 })
 
+describe('Ouvrages', () => {
+  it('range les photos par ouvrage, refuse de retirer un ouvrage non vide et fige les ouvrages dans la version', async () => {
+    const id = (await adv.post('/api/rapports-photo').send({ interventionId: inter1 }).expect(201)).body.data.id
+    const r0 = (await adv.get(`/api/rapports-photo/${id}`).expect(200)).body.data
+    expect(r0.ouvrages).toEqual([{ id: 'principal', titre: '', preconisation: '' }])
+    await ajouterPhoto(adv, id, 'AVANT')
+    const r1 = (await ajouterPhoto(adv, id, 'APRÈS')).body.data
+    expect(r1.photos.map((p: { ouvrageId: string }) => p.ouvrageId)).toEqual(['principal', 'principal'])
+    const [a, b] = r1.photos as { id: string }[]
+    const ouvrages = [
+      { id: 'principal', titre: 'Gouttière · côté rue', preconisation: 'Retirer les dépôts.' },
+      { id: 'o2', titre: 'Solin', preconisation: '' },
+    ]
+    // Ouvrage 2 vide : soumission refusée
+    await adv.patch(`/api/rapports-photo/${id}`).send({ objet: 'Visite', ouvrages, photos: [{ id: a.id, etape: 'AVANT', commentaire: 'Avant', ouvrageId: 'principal' }, { id: b.id, etape: 'APRÈS', commentaire: 'Après', ouvrageId: 'principal' }] }).expect(200)
+    const refus = await adv.post(`/api/rapports-photo/${id}/soumettre`).expect(400)
+    expect(refus.body.error.message).toMatch(/ouvrage Solin/)
+    const r2 = (await adv.patch(`/api/rapports-photo/${id}`).send({ photos: [{ id: a.id, etape: 'AVANT', commentaire: 'Avant', ouvrageId: 'principal' }, { id: b.id, etape: 'CONSTAT', commentaire: 'Fissure', ouvrageId: 'o2' }] }).expect(200)).body.data
+    expect(r2.photos.map((p: { ouvrageId: string }) => p.ouvrageId)).toEqual(['principal', 'o2'])
+    // L'ouvrage 2 a une photo : il ne peut pas être retiré
+    const retrait = await adv.patch(`/api/rapports-photo/${id}`).send({ ouvrages: [ouvrages[0]] }).expect(409)
+    expect(retrait.body.error.message).toMatch(/Déplacez les photos/)
+    await adv.patch(`/api/rapports-photo/${id}`).send({ ouvrages: [] }).expect(400)
+    await adv.patch(`/api/rapports-photo/${id}`).send({ ouvrages: [ouvrages[0], { ...ouvrages[1], id: 'principal' }] }).expect(400)
+    await completer(adv, id)
+    await adv.post(`/api/rapports-photo/${id}/soumettre`).expect(200)
+    const v = (await direction.post(`/api/rapports-photo/${id}/valider`).expect(200)).body.data.versions[0].id
+    const c = (await adv.get(`/api/rapports-photo/versions/${v}`).expect(200)).body.data.contenu
+    expect(c.ouvrages).toEqual(ouvrages)
+    expect(c.photos.map((p: { ouvrageId: string }) => p.ouvrageId)).toEqual(['principal', 'o2'])
+  })
+})
+
 describe('Validation, versions et révision', () => {
   let id = ''
   let v1 = ''
@@ -212,6 +254,7 @@ describe('Validation, versions et révision', () => {
     expect(vide.body.error.message).toMatch(/photo/)
     await ajouterPhoto(adv, id, 'AVANT')
     await ajouterPhoto(adv, id, 'APRÈS')
+    await completer(adv, id)
     await conducteur.post(`/api/rapports-photo/${id}/soumettre`).expect(403)
     const s = await adv.post(`/api/rapports-photo/${id}/soumettre`).expect(200)
     expect(s.body.data).toMatchObject({ statut: 'À valider', soumisParNom: 'Adv Version' })
@@ -226,6 +269,7 @@ describe('Validation, versions et révision', () => {
     await direction.post(`/api/rapports-photo/${id}/renvoyer`).send({ motif: '' }).expect(400)
     const r = await direction.post(`/api/rapports-photo/${id}/renvoyer`).send({ motif: 'Préciser la légende 02' }).expect(200)
     expect(r.body.data).toMatchObject({ statut: 'Brouillon', renvoiMotif: 'Préciser la légende 02' })
+    await completer(adv, id)
     await adv.post(`/api/rapports-photo/${id}/soumettre`).expect(200)
   })
 
@@ -260,6 +304,7 @@ describe('Validation, versions et révision', () => {
     const fichier = (await prisma.photoRapport.findUniqueOrThrow({ where: { id: photo.id } })).fichier
     await adv.delete(`/api/rapports-photo/${id}/photos/${photo.id}`).expect(200)
     await access(path.join(path.resolve(process.env.RAPPORTS_PHOTO_STOCKAGE!), fichier))
+    await completer(adv, id)
     await adv.post(`/api/rapports-photo/${id}/soumettre`).expect(200)
     const v = await direction.post(`/api/rapports-photo/${id}/valider`).expect(200)
     expect(v.body.data.versions.map((x: { numero: number }) => x.numero)).toEqual([2, 1])
@@ -277,6 +322,7 @@ describe('Validation, versions et révision', () => {
     const autre = (await ca.post('/api/rapports-photo').send({ interventionId: inter1 }).expect(201)).body.data.id
     await ca.patch(`/api/rapports-photo/${autre}`).send({ objet: 'Contrôle' }).expect(200)
     await ajouterPhoto(ca, autre)
+    await completer(ca, autre)
     await ca.post(`/api/rapports-photo/${autre}/soumettre`).expect(200)
     await ca.post(`/api/rapports-photo/${autre}/valider`).expect(403)
     await adv.put('/api/rapports-photo/reglages/validation').send({ roles: ['Direction'], referent: true, auteurPeutValider: true }).expect(403)

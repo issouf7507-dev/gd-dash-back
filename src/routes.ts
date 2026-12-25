@@ -36,11 +36,13 @@ import { signaturesRouter } from './modules/signatures/routes.ts'
 import { preparationsRouter } from './modules/preparations/routes.ts'
 import { consultationsRouter } from './modules/consultations/routes.ts'
 import { commandesRouter } from './modules/commandes/routes.ts'
+import { articlesRouter } from './modules/articles/routes.ts'
 import { tachesRouter } from './modules/taches/routes.ts'
 import { immeublesApresEcriture } from './modules/immeubles/auto.ts'
 import { immeublesRouter } from './modules/immeubles/routes.ts'
 import { absencesRouter } from './modules/absences/routes.ts'
 import { pointagesRouter } from './modules/pointages/routes.ts'
+import { terrainRouter } from './modules/terrain/routes.ts'
 import { importsAdciRouter, journalImportsAdci } from './modules/imports-adci/routes.ts'
 
 /** Toutes les routes de l'API, montées sous /api */
@@ -57,6 +59,8 @@ apiRouter.use(journalImportsAdci)
 apiRouter.use('/agenda', agendaRouter)
 apiRouter.use('/drive', driveRouter)
 apiRouter.use('/auth', authRouter)
+// Appli terrain des techniciens et sous-traitants (session propre, code PIN)
+apiRouter.use('/terrain', terrainRouter)
 apiRouter.use('/utilisateurs', utilisateursRouter)
 apiRouter.use('/clients', clientsGroupesRouter, clientContactsRouter, clientFiche360Router, clientsRouter)
 apiRouter.use('/contacts', contactsRouter)
@@ -100,4 +104,5 @@ apiRouter.use('/signatures', signaturesRouter)
 apiRouter.use('/preparations', preparationsRouter)
 apiRouter.use('/consultations', consultationsRouter)
 apiRouter.use('/commandes', commandesRouter)
+apiRouter.use('/articles', articlesRouter)
 apiRouter.use('/taches', tachesRouter)
