@@ -11,7 +11,7 @@ import { totauxLignes, montantLigne } from '@gd/shared/lignes-facture'
 import { LIBELLES_TYPES_INTERVENTION } from '@gd/shared/interventions'
 import { ETATS_RAPPORT, PHASES_DEFAUT, REGLAGE_PHASES, lignesDePhase, phaseDuType, texteFactureRapport, type ApercuFactureRapport, type PhaseIntervention } from '@gd/shared/rapports'
 import type { Intervention, MediaTerrain, Prisma } from '../../generated/prisma/client.ts'
-import { heuresPointees, manquesRapportTerrain, texteRapportTerrain, type AnnotationsPhoto, type DemandeDevisTerrain, type MaterielTerrain, type MediaTerrainDto, type RapportTerrainBureau, type SectionsRapportTerrain } from '@gd/shared/terrain'
+import { heuresPointees, manquesRapportTerrain, texteRapportTerrain, TRANSCRIPTION_MAX, type AnnotationsPhoto, type DemandeDevisTerrain, type MaterielTerrain, type MediaTerrainDto, type RapportTerrainBureau, type SectionsRapportTerrain } from '@gd/shared/terrain'
 import { envoyerMedia } from '../terrain/routes.ts'
 import rateLimit from 'express-rate-limit'
 import { LONGUEURS_REFORMULATION, MODES_REFORMULATION, TONS_REFORMULATION } from '@gd/shared/reformulation'
@@ -114,6 +114,7 @@ function terrainDto(r: Pick<RapportComplet, 'clotureTerrainId' | 'auteurTerrain'
     prisLe: m.prisLe.toISOString(),
     taille: m.taille,
     annotations: (m.annotations as AnnotationsPhoto | null) ?? null,
+    transcription: m.transcription,
   }))
   const arrivee = r.arriveeTerrain?.toISOString() ?? null
   const depart = r.departTerrain?.toISOString() ?? null
@@ -257,6 +258,20 @@ rapportsRouter.get('/medias/:id', validate({ params: z.object({ id: z.string().m
   if (!m) throw new NotFoundError('Fichier introuvable')
   envoyerMedia(res, m)
 })
+
+/** Transcription d'une dictée, faite dans le navigateur du bureau (Whisper) : enregistrée avec l'audio */
+rapportsRouter.put(
+  '/medias/:id/transcription',
+  peutCorriger,
+  validate({ params: z.object({ id: z.string().min(1).max(40) }), body: z.object({ texte: z.string().trim().max(TRANSCRIPTION_MAX) }) }),
+  async (_req, res) => {
+    const m = await prisma.mediaTerrain.findFirst({ where: { id: res.locals.params.id, type: 'AUDIO', intervention: dansPerimetre(res.locals.user, 'interventions') } })
+    if (!m) throw new NotFoundError('Dictée introuvable')
+    const { texte } = res.locals.body as { texte: string }
+    await prisma.mediaTerrain.update({ where: { id: m.id }, data: { transcription: texte || null } })
+    ok(res, { id: m.id, transcription: texte || null })
+  },
+)
 
 const interventionParams = z.object({ interventionId: z.string().min(1) })
 const idParams = z.object({ id: z.string().min(1) })

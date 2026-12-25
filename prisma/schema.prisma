@@ -2712,6 +2712,8 @@ model MediaTerrain {
   fichier        String           @db.VarChar(255)
   /// Calque d'annotations (formes, cotes, repères) : la photo d'origine n'est jamais modifiée
   annotations    Json?
+  /// Dictée : texte transcrit au bureau (Whisper dans le navigateur), relu avant d'être ajouté au rapport
+  transcription  String?          @db.Text
   recuLe         DateTime         @default(now())
 
   @@index([interventionId])

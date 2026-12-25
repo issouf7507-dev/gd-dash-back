@@ -154,4 +154,15 @@ describe('Rapports côté bureau (lot 3)', () => {
     expect(dernier).toContain('Souche : chapeau à remplacer')
     expect(dernier).toContain('Rebouchage au plâtre')
   })
+
+  it('le bureau enregistre la transcription d’une dictée (faite dans son navigateur)', async () => {
+    const id = randomUUID()
+    await prisma.mediaTerrain.create({ data: { id, intervenantId: ids.tech, interventionId: ids.inter, type: 'AUDIO', section: 'constat', dureeSecondes: 12, prisLe: new Date(), typeMime: 'audio/webm', taille: 10, fichier: `${id}.webm` } })
+    await bureau.put(`/api/rapports/medias/${id}/transcription`).send({ texte: '  Tuiles cassées côté rue.  ' }).expect(200)
+    const fiche = await bureau.get(`/api/rapports/intervention/${ids.inter}`).expect(200)
+    expect(fiche.body.data.rapport.terrain.medias.find((m: { id: string }) => m.id === id).transcription).toBe('Tuiles cassées côté rue.')
+    // Pas sur une photo, ni sans être connecté au bureau
+    await bureau.put(`/api/rapports/medias/${ids.photo}/transcription`).send({ texte: 'x' }).expect(404)
+    await tel.put(`/api/rapports/medias/${id}/transcription`).send({ texte: 'x' }).expect(401)
+  })
 })
