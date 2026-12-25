@@ -322,9 +322,10 @@ const accesTerrainDto = (t: Intervenant) => ({
   bloqueJusqua: t.pinBloqueJusqua && t.pinBloqueJusqua > new Date() ? t.pinBloqueJusqua.toISOString() : null,
 })
 
-/** Identifiant proposé : pseudo ou nom, en minuscules sans accents (« adama.g ») */
+/** Identifiant créé automatiquement : pseudo ou nom (sans ce qui est entre parenthèses), en minuscules sans accents (« adama.g ») */
 export const identifiantPropose = (t: Pick<Intervenant, 'nom' | 'pseudo'>) =>
   (t.pseudo || t.nom)
+    .replace(/\([^)]*\)/g, ' ')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
@@ -332,26 +333,18 @@ export const identifiantPropose = (t: Pick<Intervenant, 'nom' | 'pseudo'>) =>
     .replace(/^\.+|\.+$/g, '')
     .slice(0, 30) || 'technicien'
 
-const accesTerrainSchema = z.object({
-  identifiant: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .regex(/^[a-z0-9][a-z0-9.-]{1,38}[a-z0-9]$/, '3 à 40 caractères : lettres, chiffres, point ou tiret')
-    .optional(),
-})
 
 /**
- * Donne (ou renouvelle) l'accès à l'appli terrain : nouveau code PIN à 6 chiffres, affiché une seule fois.
+ * Donne (ou renouvelle) l'accès à l'appli terrain : identifiant créé automatiquement
+ * (gardé ensuite) et nouveau code PIN à 4 chiffres, affiché une seule fois.
  * Les téléphones déjà connectés avec l'ancien code sont déconnectés.
  */
-intervenantsRouter.post('/:id/acces-terrain', canWrite, validate({ params: idParams, body: accesTerrainSchema }), async (_req, res) => {
+intervenantsRouter.post('/:id/acces-terrain', canWrite, validate({ params: idParams }), async (_req, res) => {
   const t = await prisma.intervenant.findUnique({ where: { id: res.locals.params.id } })
   if (!t) throw new NotFoundError('Technicien introuvable')
   if (!t.actif) throw new ConflictError('Le technicien est inactif : réactivez-le d’abord')
-  const { identifiant: demande } = res.locals.body as z.infer<typeof accesTerrainSchema>
-  let identifiant = demande ?? t.identifiantTerrain ?? identifiantPropose(t)
-  if (!demande && !t.identifiantTerrain) {
+  let identifiant = t.identifiantTerrain ?? identifiantPropose(t)
+  if (!t.identifiantTerrain) {
     // Identifiant libre : « adama.g », sinon « adama.g2 », « adama.g3 »…
     for (let n = 2; await prisma.intervenant.findFirst({ where: { identifiantTerrain: identifiant, id: { not: t.id } } }); n++) identifiant = `${identifiantPropose(t)}${n}`
   }
@@ -364,7 +357,7 @@ intervenantsRouter.post('/:id/acces-terrain', canWrite, validate({ params: idPar
     await prisma.auditLog.create({ data: { userId: res.locals.user!.id, action: 'UPDATE', entite: 'Intervenant', entiteId: t.id, changements: { accesTerrain: 'nouveau code', identifiant } } })
     ok(res, { ...accesTerrainDto(maj), pin })
   } catch (err) {
-    if (isUniqueViolation(err)) throw new ConflictError(`L’identifiant « ${identifiant} » est déjà pris`)
+    if (isUniqueViolation(err)) throw new ConflictError('Deux accès créés en même temps : réessayez')
     throw err
   }
 })
