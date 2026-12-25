@@ -77,7 +77,7 @@ describe('Appli terrain', () => {
   it('le bureau donne un identifiant et un code PIN (affiché une fois)', async () => {
     const r = await direction.post(`/api/intervenants/${ids.tech}/acces-terrain`).send({}).expect(200)
     expect(r.body.data.identifiant).toBe('adama.g')
-    expect(r.body.data.pin).toMatch(/^\d{6}$/)
+    expect(r.body.data.pin).toMatch(/^\d{4}$/)
     expect(r.body.data.actif).toBe(true)
     pin = r.body.data.pin
     identifiant = r.body.data.identifiant
@@ -87,7 +87,7 @@ describe('Appli terrain', () => {
   })
 
   it('refuse un code faux, bloque au 5e, puis accepte le bon code après déblocage', async () => {
-    const faux = pin === '000000' ? '111111' : '000000'
+    const faux = pin === '0000' ? '1111' : '0000'
     for (let n = 0; n < 4; n++) await tel.post('/api/terrain/connexion').send({ identifiant, pin: faux }).expect(401)
     await tel.post('/api/terrain/connexion').send({ identifiant, pin: faux }).expect(401)
     const bloque = await tel.post('/api/terrain/connexion').send({ identifiant, pin }).expect(429)
@@ -247,13 +247,16 @@ describe('Appli terrain', () => {
   it('un nouveau code ou une coupure déconnecte le téléphone', async () => {
     await direction.post(`/api/intervenants/${ids.tech}/acces-terrain`).send({}).expect(200)
     await tel.get('/api/terrain/journee').expect(401)
-    const r = await direction.post(`/api/intervenants/${ids.autre}/acces-terrain`).send({ identifiant: 'dk.cordiste' }).expect(200)
+    const r = await direction.post(`/api/intervenants/${ids.autre}/acces-terrain`).send({}).expect(200)
+    expect(r.body.data.identifiant).toBe('tech.terrain.dk')
     const st = request.agent(app)
-    await st.post('/api/terrain/connexion').send({ identifiant: 'dk.cordiste', pin: r.body.data.pin }).expect(200)
+    await st.post('/api/terrain/connexion').send({ identifiant: 'tech.terrain.dk', pin: r.body.data.pin }).expect(200)
     const j = await st.get('/api/terrain/journee').expect(200)
     expect(j.body.data.technicien.type).toBe('Sous-traitant')
     expect(j.body.data.interventions.map((i: { numero: string }) => i.numero)).toEqual(['INT-TER3'])
-    await direction.post(`/api/intervenants/${ids.tech}/acces-terrain`).send({ identifiant: 'dk.cordiste' }).expect(409)
+    // Un nouveau code garde l'identifiant
+    const encore = await direction.post(`/api/intervenants/${ids.tech}/acces-terrain`).send({}).expect(200)
+    expect(encore.body.data.identifiant).toBe('adama.g')
     await direction.delete(`/api/intervenants/${ids.autre}/acces-terrain`).expect(200)
     await st.get('/api/terrain/journee').expect(401)
   })

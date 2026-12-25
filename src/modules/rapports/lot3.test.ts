@@ -38,13 +38,13 @@ beforeAll(async () => {
   await prisma.utilisateur.create({ data: { prenom: 'Assistante', nom: 'Lot3', email: 'adci@lot3.test', role: Role.ADCI, passwordHash: await hashPassword(PASSWORD) } })
   await bureau.post('/api/auth/login').send({ email: 'adci@lot3.test', password: PASSWORD }).expect(200)
   ids.client = (await prisma.client.create({ data: { nom: 'SYNDIC LOT TROIS', type: TypeClient.SYNDIC, delaiPaiementJours: 30 } })).id
-  ids.tech = (await prisma.intervenant.create({ data: { nom: 'TECH LOT TROIS', pseudo: 'Lot Trois', specialites: [], identifiantTerrain: 'lot.trois', pinTerrain: await hashPassword('246810') } })).id
+  ids.tech = (await prisma.intervenant.create({ data: { nom: 'TECH LOT TROIS', pseudo: 'Lot Trois', specialites: [], identifiantTerrain: 'lot.trois', pinTerrain: await hashPassword('2468') } })).id
   ids.inter = (
     await prisma.intervention.create({
       data: { numero: 'INT-L3-1', categorie: Categorie.COUVERTURE, clientId: ids.client, adresse: '59 bd Pereire', codePostal: '75017', ville: 'Paris', descriptif: 'Façade', commentaires: '', technicienId: ids.tech, datePassage: new Date(`${jourParis()}T00:00:00Z`), planification: Planification.PLANIFIE },
     })
   ).id
-  await tel.post('/api/terrain/connexion').send({ identifiant: 'lot.trois', pin: '246810' }).expect(200)
+  await tel.post('/api/terrain/connexion').send({ identifiant: 'lot.trois', pin: '2468' }).expect(200)
 })
 
 afterAll(async () => {

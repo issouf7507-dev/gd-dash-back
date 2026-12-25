@@ -20,6 +20,7 @@ import {
   ETAPES_PHOTO_TERRAIN,
   heuresPointees,
   ISSUES_TERRAIN,
+  LONGUEUR_PIN,
   JOURS_TERRAIN,
   PHOTOS_MAX_TERRAIN,
   SECTION_MAX,
@@ -84,7 +85,7 @@ const limiteConnexion = rateLimit({
 
 const connexionSchema = z.object({
   identifiant: z.string().trim().toLowerCase().min(1, 'Identifiant obligatoire').max(40),
-  pin: z.string().trim().regex(/^\d{4,8}$/, 'Code à chiffres'),
+  pin: z.string().trim().regex(new RegExp(`^\\d{${LONGUEUR_PIN}}$`), `Code à ${LONGUEUR_PIN} chiffres`),
 })
 
 const technicienDto = (t: Intervenant) => ({ id: t.id, nom: t.nom, pseudo: t.pseudo, type: t.type === 'SOUS_TRAITANT' ? 'Sous-traitant' : 'Interne', identifiant: t.identifiantTerrain ?? '' })
