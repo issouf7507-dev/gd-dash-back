@@ -80,6 +80,11 @@ const schema = z.object({
   PIECES_INTERVENTIONS_STOCKAGE: z.string().default('data/pieces-interventions'),
   /** Dossier des photos des rapports photo composés au bureau (à inclure dans les sauvegardes) */
   RAPPORTS_PHOTO_STOCKAGE: z.string().default('data/rapports-photo'),
+  /** Dossier des photos, dictées et signatures envoyées de l'appli terrain (à inclure dans les sauvegardes) */
+  TERRAIN_STOCKAGE: z.string().default('data/terrain'),
+  /** Reformulation des rapports (API Claude) : sans clé, les boutons « Reformuler » sont désactivés */
+  ANTHROPIC_API_KEY: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
+  IA_MODELE: z.string().default('claude-opus-5-5'),
   /** Dossier des factures importées sur les chantiers (vente et achat) */
   FACTURES_STOCKAGE: z.string().default('data/factures'),
   /** Dossier des documents des fiches techniciens (titres de séjour, aptitudes…) : à inclure dans les sauvegardes */

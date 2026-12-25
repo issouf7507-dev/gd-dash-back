@@ -36,7 +36,18 @@ const REGLEMENTS = classeur([
   ['Facture', 'FGD26-09999', 'Inconnue', '01/10/26', '30 j', '31/10/26', '40 j', 200, 50, 150, 'ATRIUM GESTION'],
 ])
 
+const ARTICLES = classeur([
+  ['', 'Code', 'Désignation', 'Unité', 'Prix Achat', 'Pamp', 'Stock Général', 'Regroupement'],
+  ['', '><', 'A NE PAS SUPPRIMER', 'UN', '0.000', '0.000', '0.000', '><'],
+  ['', '0000', '000', '><', '0.000', '0.290', '0.000', '><'],
+  ['', 'ART-1', 'TAMPON HERMETIQUE 200', '><', '102.200', '407.600', '-2.000', 'AC'],
+  ['', 'ART-2', 'SIPHON PANIER BAS 81B D75', 'un', '141.840', '0.000', '-1.000', 'ac'],
+  ['', 'ART-3', 'Crochet de gouttière', 'PCE', '0.295', '0.290', '10', 'MAG'],
+  ['', 'ART-2', 'Doublon', 'UN', '1', '1', '1', 'AC'],
+])
+
 beforeAll(async () => {
+  await prisma.article.deleteMany()
   await prisma.contrat.deleteMany()
   await prisma.facture.deleteMany()
   await prisma.demandeMail.deleteMany()
@@ -239,5 +250,42 @@ describe('correspondance des noms ADCI et rapport d’écart', () => {
     expect(r.lignes[0]).toMatchObject({ libelle: 'Factures (hors annulées)', adci: 2 })
     expect(await prisma.facture.findUnique({ where: { numero: 'FGD26-07777' } })).toBeNull()
     expect((await admin.get('/api/reprise/ecart').expect(200)).body.data).toMatchObject([{ type: 'factures' }])
+  })
+})
+
+describe('Bibliothèque des articles', () => {
+  it('reconnaît l’export, écarte les lignes techniques et les doublons, puis met à jour sans recréer', async () => {
+    expect(detecterType(ARTICLES).type).toBe('articles')
+    const sim = (await envoyer(admin, '/api/reprise/articles?simulation=1', ARTICLES).expect(200)).body.data
+    expect(sim).toMatchObject({ simulation: true, crees: 3, misAJour: 0, ignores: 3 })
+    expect(await prisma.article.count()).toBe(0)
+    await envoyer(adci, '/api/reprise/articles', ARTICLES).expect(403)
+    await envoyer(admin, '/api/reprise/articles', ARTICLES).expect(200)
+    const a = await prisma.article.findUniqueOrThrow({ where: { code: 'ART-1' } })
+    expect({ unite: a.unite, prix: Number(a.prixAchat), pamp: Number(a.pamp), stock: Number(a.stock), regroupement: a.regroupement }).toEqual({ unite: null, prix: 102.2, pamp: 407.6, stock: -2, regroupement: 'AC' })
+    expect((await prisma.article.findUniqueOrThrow({ where: { code: 'ART-3' } })).prixAchat.toString()).toBe('0.295')
+    expect((await prisma.article.findUniqueOrThrow({ where: { code: 'ART-2' } })).unite).toBe('UN')
+    // Nouvelle reprise : prix changé, article ajouté
+    const v2 = classeur([
+      ['', 'Code', 'Désignation', 'Unité', 'Prix Achat', 'Pamp', 'Stock Général', 'Regroupement'],
+      ['', 'ART-1', 'TAMPON HERMETIQUE 200', '><', '110.000', '407.600', '-2.000', 'AC'],
+      ['', 'ART-3', 'Crochet de gouttière', 'PCE', '0.295', '0.290', '10', 'MAG'],
+      ['', 'ART-4', 'Bande de rive zinc', 'ML', '12.5', '12', '0', 'AC'],
+    ])
+    const r = (await envoyer(admin, '/api/reprise/articles', v2).expect(200)).body.data
+    expect(r).toMatchObject({ crees: 1, misAJour: 1, inchanges: 1 })
+    expect(Number((await prisma.article.findUniqueOrThrow({ where: { code: 'ART-1' } })).prixAchat)).toBe(110)
+    expect(await prisma.article.count()).toBe(4)
+    expect((await admin.get('/api/reprise/etat').expect(200)).body.data.articles).toBe(4)
+    // Recherche : mots dans le code ou la désignation, filtre par regroupement
+    const l = (await adci.get('/api/articles?q=gouttiere crochet').expect(200)).body.data
+    expect(l.articles.map((x: { code: string }) => x.code)).toEqual(['ART-3'])
+    const ac = (await adci.get('/api/articles?regroupement=AC').expect(200)).body.data
+    expect(ac.total).toBe(3)
+    expect(ac.regroupements).toEqual(expect.arrayContaining([{ code: 'MAG', nombre: 1 }]))
+    const sugg = (await adci.get('/api/articles?q=ART&limite=2').expect(200)).body.data
+    expect(sugg).toMatchObject({ total: 4, parPage: 2, regroupements: [] })
+    expect(sugg.articles).toHaveLength(2)
+    await prisma.article.deleteMany()
   })
 })

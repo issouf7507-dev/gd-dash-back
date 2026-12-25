@@ -545,23 +545,38 @@ model Intervenant {
 
   // ── Contrat et taux (direction et administrateurs) ──
   /// CDI, CDD, intérim, apprentissage, sous-traitance…
-  contrat                 String?  @db.VarChar(40)
+  contrat                  String?                  @db.VarChar(40)
   /// Ouvrier, ETAM, cadre
-  categorieSalarie        String?  @db.VarChar(40)
+  categorieSalarie         String?                  @db.VarChar(40)
   /// Ex. « Compagnon professionnel - N3P1 »
-  qualification           String?  @db.VarChar(100)
-  qualificationComplement String?  @db.VarChar(200)
-  nature                  String?  @db.VarChar(100)
+  qualification            String?                  @db.VarChar(100)
+  qualificationComplement  String?                  @db.VarChar(200)
+  nature                   String?                  @db.VarChar(100)
   /// Taux à l'heure ou à la journée : Horaire, Journalier
-  modeTarif               String   @default("Horaire") @db.VarChar(20)
-  tauxBrut                Decimal? @db.Decimal(10, 2)
+  modeTarif                String                   @default("Horaire") @db.VarChar(20)
+  tauxBrut                 Decimal?                 @db.Decimal(10, 2)
   /// Coefficient de charges patronales (1 : sans charge)
-  coefCharge              Decimal? @db.Decimal(6, 3)
-  prixVente               Decimal? @db.Decimal(10, 2)
+  coefCharge               Decimal?                 @db.Decimal(6, 3)
+  prixVente                Decimal?                 @db.Decimal(10, 2)
   /// Indemnités par jour travaillé (€)
-  panier                  Decimal? @db.Decimal(8, 2)
-  panierComplementaire    Decimal? @db.Decimal(8, 2)
-  transport               Decimal? @db.Decimal(8, 2)
+  panier                   Decimal?                 @db.Decimal(8, 2)
+  panierComplementaire     Decimal?                 @db.Decimal(8, 2)
+  transport                Decimal?                 @db.Decimal(8, 2)
+  // ── Appli terrain (PWA des techniciens et sous-traitants) : identifiant + code PIN donnés par le bureau ──
+  /// Identifiant de connexion à l'appli terrain (ex. « adama.g »), unique
+  identifiantTerrain       String?                  @unique @db.VarChar(40)
+  /// Code PIN haché (argon2) ; null : pas d'accès
+  pinTerrain               String?                  @db.VarChar(255)
+  /// Incrémentée à chaque nouveau code ou coupure : les sessions ouvertes avant sont refusées
+  sessionTerrainVersion    Int                      @default(0)
+  /// Codes faux à la suite ; au 5e, l'accès est bloqué un quart d'heure
+  essaisPinTerrain         Int                      @default(0)
+  pinBloqueJusqua          DateTime?
+  derniereConnexionTerrain DateTime?
+  pointagesTerrain         PointageTerrain[]
+  mediasTerrain            MediaTerrain[]
+  journeesChantierTerrain  JourneeChantierTerrain[]
+  rapportsTerrain          RapportIntervention[]    @relation("RapportTerrainAuteur")
 
   interventions       Intervention[]
   /// Interventions où il fait partie de l'équipe
@@ -725,6 +740,9 @@ model Intervention {
   factures          Facture[]
   /// Pièces jointes (photos, PDF, plans, documents)
   pieces            PieceIntervention[]
+  /// Appli terrain : pointages d'arrivée et de départ, photos, dictées et signature envoyées du téléphone
+  pointagesTerrain  PointageTerrain[]
+  mediasTerrain     MediaTerrain[]
   heuresTechniciens HeureTechnicien[]
   /// Type (durée type proposée) et origine
   typeIntervention  TypeIntervention?
@@ -787,56 +805,58 @@ model PieceIntervention {
 // ─────────────────────────────────────────────────────────────
 
 model Chantier {
-  id                     String                 @id @default(cuid())
+  /// Journées pointées par le chef de chantier depuis l'appli terrain
+  journeesTerrain        JourneeChantierTerrain[]
+  id                     String                   @id @default(cuid())
   /// Fichiers du Google Drive rattachés (liens)
   fichiersDrive          FichierDrive[]
-  numero                 String                 @unique @db.VarChar(50)
-  type                   TypeChantier           @default(GROS)
+  numero                 String                   @unique @db.VarChar(50)
+  type                   TypeChantier             @default(GROS)
   /// Libellé des travaux (ex. « Réfection de la couverture »)
-  designation            String?                @db.VarChar(500)
+  designation            String?                  @db.VarChar(500)
   /// Un chantier peut regrouper plusieurs devis, ex. ["DGD26-0506/1","DGD26-0507"]
   devisNumeros           Json
-  adresse                String                 @db.VarChar(500)
+  adresse                String                   @db.VarChar(500)
   /// Site d'intervention : code postal, commune et position (Base Adresse Nationale)
-  codePostal             String?                @db.VarChar(10)
-  ville                  String?                @db.VarChar(100)
+  codePostal             String?                  @db.VarChar(10)
+  ville                  String?                  @db.VarChar(100)
   latitude               Float?
   longitude              Float?
   clientId               String
-  client                 Client                 @relation(fields: [clientId], references: [id])
+  client                 Client                   @relation(fields: [clientId], references: [id])
   categorie              Categorie
-  equipes                String                 @db.VarChar(500)
-  statut                 StatutChantier         @default(A_VENIR)
+  equipes                String                   @db.VarChar(500)
+  statut                 StatutChantier           @default(A_VENIR)
   chargeAffairesId       String?
-  chargeAffaires         Utilisateur?           @relation("ChantierChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
+  chargeAffaires         Utilisateur?             @relation("ChantierChargeAffaires", fields: [chargeAffairesId], references: [id], onDelete: SetNull)
   conducteurId           String?
-  conducteur             Utilisateur?           @relation("ChantierConducteur", fields: [conducteurId], references: [id], onDelete: SetNull)
+  conducteur             Utilisateur?             @relation("ChantierConducteur", fields: [conducteurId], references: [id], onDelete: SetNull)
   /// Équipe : chef d'équipe et autres techniciens / sous-traitants, heures prévues et budget, validés par la Direction ou l'Admin
   technicienId           String?
-  technicien             Intervenant?           @relation("ChefChantier", fields: [technicienId], references: [id], onDelete: SetNull)
-  equipe                 Intervenant[]          @relation("EquipeChantier")
-  heuresPrevues          Decimal?               @db.Decimal(8, 2)
-  budgetAlloue           Decimal?               @db.Decimal(12, 2)
-  validation             ValidationIntervention @default(A_VALIDER)
-  validationMotif        String?                @db.VarChar(500)
+  technicien             Intervenant?             @relation("ChefChantier", fields: [technicienId], references: [id], onDelete: SetNull)
+  equipe                 Intervenant[]            @relation("EquipeChantier")
+  heuresPrevues          Decimal?                 @db.Decimal(8, 2)
+  budgetAlloue           Decimal?                 @db.Decimal(12, 2)
+  validation             ValidationIntervention   @default(A_VALIDER)
+  validationMotif        String?                  @db.VarChar(500)
   valideParId            String?
-  valideur               Utilisateur?           @relation("ChantiersValides", fields: [valideParId], references: [id], onDelete: SetNull)
+  valideur               Utilisateur?             @relation("ChantiersValides", fields: [valideParId], references: [id], onDelete: SetNull)
   valideLe               DateTime?
   /// Personne choisie pour valider (Direction ou Admin) : seule prévenue, par notification et email
   valideurDemandeId      String?
-  valideurDemande        Utilisateur?           @relation("ChantiersAValider", fields: [valideurDemandeId], references: [id], onDelete: SetNull)
+  valideurDemande        Utilisateur?             @relation("ChantiersAValider", fields: [valideurDemandeId], references: [id], onDelete: SetNull)
   /// Qui a demandé la validation : prévenu de la décision
   validationDemandeParId String?
-  validationDemandePar   Utilisateur?           @relation("ValidationsChantierDemandees", fields: [validationDemandeParId], references: [id], onDelete: SetNull)
-  dateDebut              DateTime?              @db.Date
-  dateFin                DateTime?              @db.Date
+  validationDemandePar   Utilisateur?             @relation("ValidationsChantierDemandees", fields: [validationDemandeParId], references: [id], onDelete: SetNull)
+  dateDebut              DateTime?                @db.Date
+  dateFin                DateTime?                @db.Date
   /// Horaires de travail sur le chantier (HH:MM), facultatifs : les mêmes chaque jour
-  heureDebut             String?                @db.VarChar(5)
-  heureFin               String?                @db.VarChar(5)
-  montantMarcheHT        Decimal?               @db.Decimal(12, 2)
-  budgetSousTraitance    Decimal?               @db.Decimal(12, 2)
-  deboursePrevu          Decimal?               @db.Decimal(12, 2)
-  debourseReel           Decimal?               @db.Decimal(12, 2)
+  heureDebut             String?                  @db.VarChar(5)
+  heureFin               String?                  @db.VarChar(5)
+  montantMarcheHT        Decimal?                 @db.Decimal(12, 2)
+  budgetSousTraitance    Decimal?                 @db.Decimal(12, 2)
+  deboursePrevu          Decimal?                 @db.Decimal(12, 2)
+  debourseReel           Decimal?                 @db.Decimal(12, 2)
   /// Grille budgétaire (étude, avenants, engagement, réalisé par mois) : voir @gd/shared/budget
   budget                 Json?
   dossiersSav            DossierSav[]
@@ -844,8 +864,8 @@ model Chantier {
   /// Rapports photo validés joints comme guide technicien (lien vers une version précise)
   guidesRapportPhoto     LienRapportChantier[]
   retenuesGarantie       RetenueGarantie[]
-  createdAt              DateTime               @default(now())
-  updatedAt              DateTime               @updatedAt
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @updatedAt
 
   observations        Observation[]
   factures            Facture[]
@@ -2084,26 +2104,53 @@ enum EtatRapport {
 /// Rapport du technicien sur une intervention : la version d'origine est gardée telle quelle (litige) ; la version
 /// corrigée par le bureau est tracée (CorrectionRapport) ; « Préparer la facture » crée la facture brouillon.
 model RapportIntervention {
-  id             String              @id @default(cuid())
-  interventionId String              @unique
-  intervention   Intervention        @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+  id                  String              @id @default(cuid())
+  interventionId      String              @unique
+  intervention        Intervention        @relation(fields: [interventionId], references: [id], onDelete: Cascade)
   /// Version du technicien, non modifiable, horodatée
-  texteOrigine   String              @db.Text
-  recuLe         DateTime            @default(now())
+  texteOrigine        String              @db.Text
+  recuLe              DateTime            @default(now())
   /// Personne qui a enregistré le rapport reçu (id utilisateur, pour mémoire)
-  saisiParId     String?
+  saisiParId          String?
   /// Version corrigée en vigueur (identique à l'origine tant que rien n'est corrigé) et son n° de version
-  texteCorrige   String              @db.Text
-  version        Int                 @default(1)
-  etat           EtatRapport         @default(A_RELIRE)
+  texteCorrige        String              @db.Text
+  version             Int                 @default(1)
+  etat                EtatRapport         @default(A_RELIRE)
   /// Facture brouillon créée depuis le rapport
-  factureId      String?             @unique
-  facture        Facture?            @relation(fields: [factureId], references: [id], onDelete: SetNull)
-  transfereLe    DateTime?
-  transfereParId String?
-  corrections    CorrectionRapport[]
-  createdAt      DateTime            @default(now())
-  updatedAt      DateTime            @updatedAt
+  factureId           String?             @unique
+  facture             Facture?            @relation(fields: [factureId], references: [id], onDelete: SetNull)
+  transfereLe         DateTime?
+  transfereParId      String?
+  corrections         CorrectionRapport[]
+  // ── Rapport remonté de l'appli terrain (null : saisi au bureau) ──
+  /// Identifiant de la clôture créé sur le téléphone : renvoyée deux fois, elle n'est enregistrée qu'une fois
+  clotureTerrainId    String?             @unique @db.VarChar(36)
+  auteurTerrainId     String?
+  auteurTerrain       Intervenant?        @relation("RapportTerrainAuteur", fields: [auteurTerrainId], references: [id], onDelete: SetNull)
+  /// { constat, travaux, preconisations } tels que saisis ou dictés
+  sectionsTerrain     Json?
+  /// Issue proposée par le technicien : Facturable, Devis à faire, Sans suite
+  issueTerrain        String?             @db.VarChar(30)
+  /// Nom et qualité du signataire (gardien, client…) et heure réelle de la signature (téléphone)
+  signataire          String?             @db.VarChar(150)
+  signeLe             DateTime?
+  arriveeTerrain      DateTime?
+  departTerrain       DateTime?
+  /// Heure de clôture sur le téléphone (peut précéder recuLe quand le téléphone était hors connexion)
+  clotureTerrainLe    DateTime?
+  /// Matériel utilisé [{ code, designation, unite, quantite }]
+  materielTerrain     Json?
+  trajetMinutes       Int?
+  /// Travaux à prévoir décrits sur le téléphone (métiers, ouvrages, accès, photos) et devis créé
+  demandeDevisTerrain Json?
+  devisTerrainId      String?
+  /// Relance du technicien (rapport incomplet) : message, qui, quand ; complétée depuis le téléphone
+  relanceMessage      String?             @db.VarChar(500)
+  relanceLe           DateTime?
+  relanceParId        String?
+  completeLe          DateTime?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
 
   @@index([etat])
   @@map("rapports_intervention")
@@ -2111,16 +2158,18 @@ model RapportIntervention {
 
 /// Une correction du rapport : texte avant et après, auteur, date (historique complet, jamais modifié)
 model CorrectionRapport {
-  id         String              @id @default(cuid())
-  rapportId  String
-  rapport    RapportIntervention @relation(fields: [rapportId], references: [id], onDelete: Cascade)
+  id            String              @id @default(cuid())
+  rapportId     String
+  rapport       RapportIntervention @relation(fields: [rapportId], references: [id], onDelete: Cascade)
   /// N° de la version créée par la correction (2, 3…)
-  version    Int
-  texteAvant String              @db.Text
-  texteApres String              @db.Text
-  motif      String?             @db.VarChar(500)
-  auteurId   String?
-  createdAt  DateTime            @default(now())
+  version       Int
+  texteAvant    String              @db.Text
+  texteApres    String              @db.Text
+  motif         String?             @db.VarChar(500)
+  /// Proposition de reformulation automatique d'où vient la correction (gardée telle que proposée)
+  propositionIa String?             @db.Text
+  auteurId      String?
+  createdAt     DateTime            @default(now())
 
   @@index([rapportId, version])
   @@map("corrections_rapport")
@@ -2179,6 +2228,8 @@ model RapportPhoto {
   creeParId      String?
   creePar        Utilisateur?          @relation("RapportPhotoCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
   photos         PhotoRapport[]
+  /// Ouvrages du rapport, dans l'ordre : [{ id, titre, preconisation }] ; null : un seul ouvrage sans nom (rapports d'avant)
+  ouvrages       Json?
   /// Soumission au responsable (statut À valider) : qui et quand (nom figé)
   soumisLe       DateTime?
   soumisParId    String?
@@ -2206,6 +2257,8 @@ model PhotoRapport {
   ordre          Int
   etape          String       @default("") @db.VarChar(40)
   commentaire    String       @db.Text
+  /// Ouvrage du rapport (id dans RapportPhoto.ouvrages) ; null ou inconnu : le premier ouvrage
+  ouvrageId      String?      @db.VarChar(40)
   /// Nom d'origine (non imprimé)
   nom            String       @db.VarChar(255)
   fichier        String       @db.VarChar(255)
@@ -2214,6 +2267,8 @@ model PhotoRapport {
   /// Fichier Google Drive d'origine quand la photo a été importée du Drive (contrôle des doublons) ; la photo
   /// elle-même est une copie dans GKF : le rapport reste lisible si l'original est déplacé ou supprimé
   driveFichierId String?      @db.VarChar(200)
+  /// Photo reprise de l'appli terrain (copie, annotations incrustées ou non) : l'original reste dans medias_terrain
+  mediaTerrainId String?      @db.VarChar(36)
   createdAt      DateTime     @default(now())
 
   @@index([rapportId, ordre])
@@ -2579,4 +2634,110 @@ model SuiviConsultation {
 
   @@index([consultationId])
   @@map("suivi_consultations")
+}
+
+/// Bibliothèque des articles (repris de l'ADCI : Bibliothèque › Articles) : code, désignation, unité, prix d'achat,
+/// prix moyen pondéré (PAMP), stock général et regroupement ADCI. Une reprise suivante met à jour les articles existants
+/// (même code) et ajoute les nouveaux ; un article n'est jamais supprimé.
+model Article {
+  id           String   @id @default(cuid())
+  code         String   @unique @db.VarChar(50)
+  designation  String   @db.VarChar(300)
+  /// UN, PCE, ML, KG… ; null : non renseignée dans l'ADCI
+  unite        String?  @db.VarChar(20)
+  prixAchat    Decimal  @default(0) @db.Decimal(12, 3)
+  /// Prix d'achat moyen pondéré (peut être négatif dans l'ADCI)
+  pamp         Decimal  @default(0) @db.Decimal(12, 3)
+  stock        Decimal  @default(0) @db.Decimal(12, 3)
+  /// Regroupement ADCI (AC, MAG, AFCHT, STCHT, FGCH…)
+  regroupement String?  @db.VarChar(20)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([designation])
+  @@index([regroupement])
+  @@map("articles")
+}
+
+enum TypePointageTerrain {
+  ARRIVEE @map("Arrivée")
+  DEPART  @map("Départ")
+}
+
+/// Pointage d'arrivée ou de départ envoyé de l'appli terrain : heure réelle du téléphone, même hors connexion
+model PointageTerrain {
+  /// Identifiant créé sur le téléphone (UUID) : renvoyé deux fois, le pointage n'est enregistré qu'une fois
+  id             String              @id @db.VarChar(36)
+  intervenantId  String
+  intervenant    Intervenant         @relation(fields: [intervenantId], references: [id], onDelete: Cascade)
+  interventionId String
+  intervention   Intervention        @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+  type           TypePointageTerrain
+  horodatage     DateTime
+  latitude       Float?
+  longitude      Float?
+  /// Précision de la position (m)
+  precision      Float?
+  recuLe         DateTime            @default(now())
+
+  @@index([interventionId, intervenantId])
+  @@map("pointages_terrain")
+}
+
+enum TypeMediaTerrain {
+  PHOTO     @map("Photo")
+  AUDIO     @map("Audio")
+  SIGNATURE @map("Signature")
+}
+
+/// Photo, enregistrement de dictée ou signature envoyés de l'appli terrain (fichier sur disque, TERRAIN_STOCKAGE)
+model MediaTerrain {
+  /// Identifiant créé sur le téléphone (UUID)
+  id             String           @id @db.VarChar(36)
+  intervenantId  String
+  intervenant    Intervenant      @relation(fields: [intervenantId], references: [id], onDelete: Cascade)
+  interventionId String
+  intervention   Intervention     @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+  type           TypeMediaTerrain
+  /// Photo : Avant, Après, Constat
+  etape          String?          @db.VarChar(20)
+  commentaire    String?          @db.VarChar(1000)
+  /// Dictée : section du rapport (constat, travaux, preconisations)
+  section        String?          @db.VarChar(20)
+  dureeSecondes  Int?
+  /// Heure de prise de vue ou d'enregistrement (téléphone)
+  prisLe         DateTime
+  typeMime       String           @db.VarChar(100)
+  taille         Int
+  fichier        String           @db.VarChar(255)
+  /// Calque d'annotations (formes, cotes, repères) : la photo d'origine n'est jamais modifiée
+  annotations    Json?
+  recuLe         DateTime         @default(now())
+
+  @@index([interventionId])
+  @@map("medias_terrain")
+}
+
+/// Journée d'équipe pointée sur un chantier depuis l'appli terrain (chef de chantier) : une par chantier et par jour
+model JourneeChantierTerrain {
+  /// Identifiant créé sur le téléphone (UUID)
+  id           String      @id @db.VarChar(36)
+  chantierId   String
+  chantier     Chantier    @relation(fields: [chantierId], references: [id], onDelete: Cascade)
+  chefId       String
+  chef         Intervenant @relation(fields: [chefId], references: [id], onDelete: Cascade)
+  date         DateTime    @db.Date
+  /// [{ intervenantId, debut, fin, heures }]
+  lignes       Json
+  pauseMinutes Int         @default(0)
+  travail      String      @db.VarChar(300)
+  observation  String?     @db.Text
+  latitude     Float?
+  longitude    Float?
+  /// Distance au chantier au moment du pointage (m)
+  distance     Int?
+  recuLe       DateTime    @default(now())
+
+  @@unique([chantierId, date])
+  @@map("journees_chantier_terrain")
 }
