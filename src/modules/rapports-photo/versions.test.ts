@@ -318,6 +318,30 @@ describe('Validation, versions et révision', () => {
     expect(nouvelle.body.data.contenu.photos).toHaveLength(1)
   })
 
+  it('régénère le PDF après des rajouts : la révision est validée en un clic par le responsable', async () => {
+    const r = (await adv.post('/api/rapports-photo').send({ interventionId: inter1 }).expect(201)).body.data.id
+    await adv.patch(`/api/rapports-photo/${r}`).send({ objet: 'Régénération' }).expect(200)
+    await ajouterPhoto(adv, r)
+    await completer(adv, r)
+    // Le rédacteur ne valide pas lui-même ; le conducteur ne compose pas
+    await adv.post(`/api/rapports-photo/${r}/regenerer`).expect(403)
+    await conducteur.post(`/api/rapports-photo/${r}/regenerer`).expect(403)
+    expect((await direction.post(`/api/rapports-photo/${r}/regenerer`).expect(200)).body.data.statut).toBe('Validé')
+    await direction.post(`/api/rapports-photo/${r}/regenerer`).expect(409)
+    // Rajout d'une photo : révision, puis nouvelle version en un clic
+    await adv.post(`/api/rapports-photo/${r}/reviser`).expect(200)
+    await ajouterPhoto(adv, r, 'APRÈS')
+    // Rajout incomplet (photo sans légende) : refusé, rien n'est archivé
+    expect((await direction.post(`/api/rapports-photo/${r}/regenerer`).expect(400)).body.error.message).toMatch(/régénérer/)
+    await completer(adv, r)
+    const v = await direction.post(`/api/rapports-photo/${r}/regenerer`).expect(200)
+    expect(v.body.data).toMatchObject({ statut: 'Validé', soumisParNom: expect.any(String) })
+    expect(v.body.data.versions.map((x: { numero: number }) => x.numero)).toEqual([2, 1])
+    const nouvelle = await adv.get(`/api/rapports-photo/versions/${v.body.data.versions[0].id}`).expect(200)
+    expect(nouvelle.body.data.contenu.photos).toHaveLength(2)
+    await prisma.rapportPhoto.delete({ where: { id: r } })
+  })
+
   it('le référent ne valide pas son propre envoi, sauf réglage contraire', async () => {
     const autre = (await ca.post('/api/rapports-photo').send({ interventionId: inter1 }).expect(201)).body.data.id
     await ca.patch(`/api/rapports-photo/${autre}`).send({ objet: 'Contrôle' }).expect(200)

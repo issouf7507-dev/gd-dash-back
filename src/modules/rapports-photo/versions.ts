@@ -197,6 +197,33 @@ rapportsPhotoSuiteRouter.post(
 rapportsPhotoSuiteRouter.post('/:id/valider', ...acces, validate({ params: idParams }), async (_req, res) => {
   const user = res.locals.user!
   const r = await aValider(res.locals.params.id as string, user)
+  await archiver(r, user, 'A_VALIDER', {})
+  ok(res, toDto(await rapportVisible(r.id, user)))
+})
+
+/**
+ * Régénérer le PDF après des rajouts (demande du 28/12/2026) : la révision en cours (brouillon ou à valider) est
+ * validée en un clic par le responsable, comme une soumission suivie d'une validation ; nouvelle version archivée.
+ */
+rapportsPhotoSuiteRouter.post('/:id/regenerer', ...acces, peutComposer, validate({ params: idParams }), async (_req, res) => {
+  const user = res.locals.user!
+  const r = await rapportVisible(res.locals.params.id as string, user)
+  if (r.statut === 'VALIDE') throw new ConflictError('Ce rapport est déjà validé : révisez-le pour ajouter des éléments')
+  if (!peutValider(await regleValidation(), user, r)) throw new ForbiddenError('La validation revient au responsable (Direction, Admin ou chargé d’affaires référent selon le réglage)')
+  const manques = manquesRapportPhoto({ ...r, datePassage: isoDate(r.datePassage), ouvrages: ouvragesDe(r.ouvrages) })
+  if (manques.length) throw new ValidationError(null, `Avant de régénérer le PDF : ${manques.join(' ; ')}`)
+  const soumis = r.statut === 'BROUILLON' ? { soumisLe: new Date(), soumisParId: user.id, soumisParNom: nomUtilisateur(user), renvoiMotif: null } : {}
+  await archiver({ ...r, ...soumis }, user, r.statut, soumis)
+  ok(res, toDto(await rapportVisible(r.id, user)))
+})
+
+/** Fige le rapport et archive sa version (contenu imprimé complet) ; `depuis` : statut attendu, contre le double clic */
+async function archiver(
+  r: Awaited<ReturnType<typeof rapportVisible>>,
+  user: Utilisateur,
+  depuis: 'BROUILLON' | 'A_VALIDER',
+  enPlus: Prisma.RapportPhotoUpdateManyMutationInput,
+) {
   const contenu: ContenuStocke = {
     modele: modeleRapportPhoto.label(r.modele),
     rangeesParPage: r.rangeesParPage === 1 ? 1 : 2,
@@ -219,7 +246,7 @@ rapportsPhotoSuiteRouter.post('/:id/valider', ...acces, validate({ params: idPar
   }
   try {
     await prisma.$transaction(async (tx) => {
-      const { count } = await tx.rapportPhoto.updateMany({ where: { id: r.id, statut: 'A_VALIDER' }, data: { statut: 'VALIDE' } })
+      const { count } = await tx.rapportPhoto.updateMany({ where: { id: r.id, statut: depuis }, data: { ...enPlus, statut: 'VALIDE' } })
       if (!count) throw new ConflictError('Ce rapport a déjà été traité')
       await tx.versionRapportPhoto.create({
         data: {
@@ -240,8 +267,7 @@ rapportsPhotoSuiteRouter.post('/:id/valider', ...acces, validate({ params: idPar
     throw err
   }
   await journal(user.id, r.id, { statut: 'Validé', version: r.version })
-  ok(res, toDto(await rapportVisible(r.id, user)))
-})
+}
 
 /** Révision : le rapport validé repasse en brouillon avec le n° suivant ; la version validée reste telle quelle */
 rapportsPhotoSuiteRouter.post('/:id/reviser', ...acces, peutComposer, validate({ params: idParams }), async (_req, res) => {
