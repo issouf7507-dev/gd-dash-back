@@ -15,7 +15,8 @@ import { creerDossierSav, rattacherMailSav, savSchema, toSavDto, type SavInput }
 import type { NextFunction, Request, Response } from 'express'
 import { validate } from '../../middleware/validate.ts'
 import { toDevisDto } from '../devis/dto.ts'
-import { devisSchema, verifierPlage, type DevisInput } from '../devis/schema.ts'
+import { devisSchema, heure, verifierPlage, type DevisInput } from '../devis/schema.ts'
+import { isoDate } from '../../lib/dates.ts'
 import { prevenirAffectesDevis } from '../devis/affectation.ts'
 import { chantierDtoPour, chantierSchema, mapChantierError, sansMargesSiNonHabilite, type ChantierInput } from '../chantiers/routes.ts'
 import { interventionSchema, mapInterventionError, toInterventionDto, type InterventionInput } from '../interventions/routes.ts'
@@ -52,8 +53,11 @@ export const demandesDevisRouter = Router()
 /** Gèrent les mails reçus (relève, rangement, affectation) : ceux qui ont la page « Demandes reçues » (par défaut Direction, Admin, ADCI) */
 export const gereLesDemandes = (user: Utilisateur) => aLaPage(user, 'demandes')
 
+/** Rôles qui planifient les visites de devis (mêmes que l'écriture des devis) */
+const PLANIFIENT: Role[] = [Role.DIRECTION, Role.ADMIN, Role.CONDUCTEUR, Role.ADCI]
+
 /** Chemins de l'API qui ne sont pas l'id d'une demande */
-const RESERVES = new Set(['etat', 'relever', 'categories', 'dossiers', 'fils', 'affecter', 'envoi', 'envoyer', 'envoyes', 'pieces-jointes', 'supprimer'])
+const RESERVES = new Set(['planning', 'etat', 'relever', 'categories', 'dossiers', 'fils', 'affecter', 'envoi', 'envoyer', 'envoyes', 'pieces-jointes', 'supprimer'])
 /** Lectures communes ouvertes à tous (listes : filtrées sur les demandes affectées à la personne) */
 const LECTURES = new Set(['/', '/etat', '/categories', '/dossiers', '/envoi'])
 const LECTURE_DEMANDE = /^\/([^/]+)(?:\/pieces\/\d+)?$/
@@ -66,6 +70,8 @@ const ACTION_DEMANDE = /^\/([^/]+)\/(?:creer-devis|lier|ignorer|reprendre|repond
 async function accesDemandes(req: Request, res: Response, next: NextFunction) {
   const user = res.locals.user!
   if (gereLesDemandes(user)) return next()
+  // Planning : ceux qui planifient les visites de devis voient les demandes de devis à traiter et posent leur visite
+  if (PLANIFIENT.includes(user.role) && ((req.method === 'GET' && req.path === '/planning') || (req.method === 'POST' && /^\/[^/]+\/visite$/.test(req.path)))) return next()
   if (req.method === 'GET' && LECTURES.has(req.path)) return next()
   // Pièce jointe déposée pour une réponse (la personne peut répondre aux demandes qui lui sont affectées)
   if (req.method === 'POST' && req.path === '/pieces-jointes') return next()
@@ -112,6 +118,16 @@ function delaiDe(d: DemandeMail, donnees: Partial<DonneesDemande>, maintenant: D
   }
 }
 
+/** Visite planifiée depuis le Planning */
+const visiteDe = (d: DemandeMail) =>
+  d.visiteLe ? { date: isoDate(d.visiteLe), heureDebut: d.visiteHeureDebut, heureFin: d.visiteHeureFin, conducteurId: d.visiteParId } : null
+
+/** Champs du devis repris de la visite planifiée */
+const visiteSurDevis = (d: DemandeMail) =>
+  d.visiteLe
+    ? { datePassage: isoDate(d.visiteLe), heureDebut: d.visiteHeureDebut, heureFin: d.visiteHeureFin, conducteurId: d.visiteParId, planification: 'Planifié' as const }
+    : {}
+
 function toDemandeDto(d: DemandeMail, maintenant = new Date(), limite = limiteRetard(maintenant)) {
   const donnees = d.donnees as unknown as Partial<DonneesDemande>
   return {
@@ -125,7 +141,9 @@ function toDemandeDto(d: DemandeMail, maintenant = new Date(), limite = limiteRe
     champs: donnees.champs ?? null,
     client: donnees.client ?? null,
     doublonDeId: donnees.doublonDeId ?? null,
-    devisPropose: donnees.champs ? devisPropose(donnees as DonneesDemande) : null,
+    // Visite planifiée : reprise sur le devis créé depuis la demande
+    devisPropose: donnees.champs ? { ...devisPropose(donnees as DonneesDemande), ...visiteSurDevis(d) } : null,
+    visite: visiteDe(d),
     interventionProposee: donnees.champs ? interventionProposee(donnees as DonneesDemande) : null,
     chantierPropose: donnees.champs ? chantierPropose(donnees as DonneesDemande) : null,
     chantierId: d.chantierId,
@@ -236,6 +254,70 @@ demandesDevisRouter.get('/etat', async (_req, res) => {
   ok(res, { ...etatReleve(), ...(await aTraiter(res.locals.user!.id)) })
 })
 
+/**
+ * Planning, onglet Devis : demandes de devis de la boîte Devis encore à traiter, planifiées ou non.
+ * Forme réduite (sans le texte du mail) : de quoi afficher la liste et les visites.
+ */
+demandesDevisRouter.get('/planning', async (_req, res) => {
+  const demandes = await prisma.demandeMail.findMany({
+    where: { AND: [dansBoite('Devis'), { statut: StatutDemande.A_TRAITER }] },
+    orderBy: { recuLe: 'desc' },
+    take: LIMITE_LISTE,
+  })
+  ok(
+    res,
+    demandes.map((d) => {
+      const donnees = d.donnees as unknown as Partial<DonneesDemande>
+      const c = donnees.champs
+      return {
+        id: d.id,
+        recuLe: d.recuLe.toISOString(),
+        expediteur: d.expediteur,
+        objet: d.objet,
+        clientId: donnees.client?.clientId ?? null,
+        clientNom: c?.clientNom ?? null,
+        adresse: c?.adresse ?? null,
+        categorie: c?.categorie ?? null,
+        reference: c?.reference ?? null,
+        urgent: !!c?.urgent,
+        affecteAId: d.affecteAId,
+        visite: visiteDe(d),
+      }
+    }),
+  )
+})
+
+const visiteSchema = z.object({
+  /** null : la demande repart à planifier */
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date invalide').nullable(),
+  heureDebut: heure.default(null),
+  heureFin: heure.default(null),
+  conducteurId: z.string().min(1).nullable().default(null),
+  /** Personne qui traitera la demande, demandée au dépôt quand la demande n'est affectée à personne */
+  affecteAId: z.string().min(1).nullable().optional(),
+})
+
+/** Pose (ou retire) la visite d'une demande de devis depuis le Planning ; affecte la demande si demandé. */
+demandesDevisRouter.post('/:id/visite', validate({ params: idParams, body: visiteSchema }), async (_req, res) => {
+  const d = await trouver(res.locals.params.id)
+  if (d.statut !== StatutDemande.A_TRAITER) throw new ConflictError('Cette demande n’est plus à traiter : planifiez la visite sur son devis')
+  const v = res.locals.body as z.infer<typeof visiteSchema>
+  verifierPlage(v)
+  if (v.date && v.conducteurId) {
+    const u = await prisma.utilisateur.findUnique({ where: { id: v.conducteurId }, select: { actif: true } })
+    if (!u) throw new NotFoundError('Conducteur introuvable')
+    if (!u.actif) throw new ConflictError('Ce compte est désactivé : choisissez une autre personne')
+  }
+  const maj = await prisma.demandeMail.update({
+    where: { id: d.id },
+    data: v.date
+      ? { visiteLe: new Date(`${v.date}T00:00:00Z`), visiteHeureDebut: v.heureDebut, visiteHeureFin: v.heureFin, visiteParId: v.conducteurId }
+      : { visiteLe: null, visiteHeureDebut: null, visiteHeureFin: null, visiteParId: null },
+  })
+  const affectation = v.affecteAId ? await affecterDemandes([d.id], v.affecteAId, res.locals.user!) : null
+  ok(res, { id: maj.id, affecteAId: v.affecteAId ?? maj.affecteAId, visite: visiteDe(maj), affectation })
+})
+
 /** Lance la relève sans l'attendre (elle peut durer plusieurs minutes) : le front suit l'avancement via /etat. */
 demandesDevisRouter.post('/relever', gestionSeulement, async (_req, res) => {
   void relever()
@@ -248,59 +330,63 @@ demandesDevisRouter.post(
   validate({ body: z.object({ ids: z.array(z.string().min(1)).min(1).max(500), utilisateurId: z.string().min(1).nullable() }) }),
   async (_req, res) => {
     const { ids, utilisateurId } = res.locals.body as { ids: string[]; utilisateurId: string | null }
-    if (utilisateurId) {
-      const u = await prisma.utilisateur.findUnique({ where: { id: utilisateurId }, select: { actif: true } })
-      if (!u) throw new NotFoundError('Utilisateur introuvable')
-      if (!u.actif) throw new ConflictError('Ce compte est désactivé : choisissez une autre personne')
-    }
-    // Seules les demandes qui changent de personne déclenchent l'email (pas de doublon si on réaffecte à la même).
-    // « null » à part : en SQL, « différent de X » écarte aussi les demandes jamais affectées
-    const nouvelles = utilisateurId
-      ? await prisma.demandeMail.findMany({ where: { id: { in: ids }, OR: [{ affecteAId: null }, { affecteAId: { not: utilisateurId } }] }, orderBy: { recuLe: 'desc' } })
-      : []
-    const { count } = await prisma.demandeMail.updateMany({
-      where: { id: { in: ids } },
-      data: { affecteAId: utilisateurId, affecteLe: utilisateurId ? new Date() : null },
-    })
-    // Affecter une demande ignorée, c'est demander qu'on la traite : elle est reprise (comme « Remettre à traiter »)
-    const reprises = utilisateurId
-      ? (
-          await prisma.demandeMail.updateMany({
-            where: { id: { in: ids }, statut: StatutDemande.IGNOREE },
-            data: { statut: StatutDemande.A_TRAITER, traiteParId: null, traiteLe: null },
-          })
-        ).count
-      : 0
-    const moi = res.locals.user!
-    // On ne se prévient pas soi-même ; un échec d'envoi n'annule pas l'affectation
-    let notifie = false
-    let erreurNotif: string | null = null
-    if (utilisateurId && utilisateurId !== moi.id && nouvelles.length) {
-      // Notification dans l'appli (cloche), en plus de l'email
-      const une = nouvelles.length === 1 ? nouvelles[0] : null
-      await notifier({
-        utilisateurId,
-        type: 'affectation',
-        titre: une ? 'Nouvelle demande à traiter' : `${nouvelles.length} demandes à traiter`,
-        texte: une
-          ? `${une.objet || '(sans objet)'} — ${(une.expediteur.match(/^\s*"?([^"<]*?)"?\s*</)?.[1] || une.expediteur).trim()}`
-          : nouvelles
-              .slice(0, 3)
-              .map((d) => d.objet || '(sans objet)')
-              .join(' · ') + (nouvelles.length > 3 ? ' …' : ''),
-        lien: une ? `${CHEMIN_BOITE[boiteDe(une)]}/${une.id}` : '/mes-demandes',
-        par: `${moi.prenom} ${moi.nom}`.trim(),
-      })
-      try {
-        notifie = await prevenirAffecte(utilisateurId, nouvelles, `${moi.prenom} ${moi.nom}`.trim())
-      } catch (err) {
-        erreurNotif = err instanceof Error ? err.message : String(err)
-        logger.warn({ err }, 'Email d’affectation non envoyé')
-      }
-    }
-    ok(res, { count, reprises, notifie, erreurNotif })
+    ok(res, await affecterDemandes(ids, utilisateurId, res.locals.user!))
   },
 )
+
+/** Affecte des demandes (null : les désaffecte) ; la personne est prévenue (cloche et email) des seules demandes qui lui arrivent. */
+async function affecterDemandes(ids: string[], utilisateurId: string | null, moi: Utilisateur) {
+  if (utilisateurId) {
+    const u = await prisma.utilisateur.findUnique({ where: { id: utilisateurId }, select: { actif: true } })
+    if (!u) throw new NotFoundError('Utilisateur introuvable')
+    if (!u.actif) throw new ConflictError('Ce compte est désactivé : choisissez une autre personne')
+  }
+  // Seules les demandes qui changent de personne déclenchent l'email (pas de doublon si on réaffecte à la même).
+  // « null » à part : en SQL, « différent de X » écarte aussi les demandes jamais affectées
+  const nouvelles = utilisateurId
+    ? await prisma.demandeMail.findMany({ where: { id: { in: ids }, OR: [{ affecteAId: null }, { affecteAId: { not: utilisateurId } }] }, orderBy: { recuLe: 'desc' } })
+    : []
+  const { count } = await prisma.demandeMail.updateMany({
+    where: { id: { in: ids } },
+    data: { affecteAId: utilisateurId, affecteLe: utilisateurId ? new Date() : null },
+  })
+  // Affecter une demande ignorée, c'est demander qu'on la traite : elle est reprise (comme « Remettre à traiter »)
+  const reprises = utilisateurId
+    ? (
+        await prisma.demandeMail.updateMany({
+          where: { id: { in: ids }, statut: StatutDemande.IGNOREE },
+          data: { statut: StatutDemande.A_TRAITER, traiteParId: null, traiteLe: null },
+        })
+      ).count
+    : 0
+  // On ne se prévient pas soi-même ; un échec d'envoi n'annule pas l'affectation
+  let notifie = false
+  let erreurNotif: string | null = null
+  if (utilisateurId && utilisateurId !== moi.id && nouvelles.length) {
+    // Notification dans l'appli (cloche), en plus de l'email
+    const une = nouvelles.length === 1 ? nouvelles[0] : null
+    await notifier({
+      utilisateurId,
+      type: 'affectation',
+      titre: une ? 'Nouvelle demande à traiter' : `${nouvelles.length} demandes à traiter`,
+      texte: une
+        ? `${une.objet || '(sans objet)'} — ${(une.expediteur.match(/^\s*"?([^"<]*?)"?\s*</)?.[1] || une.expediteur).trim()}`
+        : nouvelles
+            .slice(0, 3)
+            .map((d) => d.objet || '(sans objet)')
+            .join(' · ') + (nouvelles.length > 3 ? ' …' : ''),
+      lien: une ? `${CHEMIN_BOITE[boiteDe(une)]}/${une.id}` : '/mes-demandes',
+      par: `${moi.prenom} ${moi.nom}`.trim(),
+    })
+    try {
+      notifie = await prevenirAffecte(utilisateurId, nouvelles, `${moi.prenom} ${moi.nom}`.trim())
+    } catch (err) {
+      erreurNotif = err instanceof Error ? err.message : String(err)
+      logger.warn({ err }, 'Email d’affectation non envoyé')
+    }
+  }
+  return { count, reprises, notifie, erreurNotif }
+}
 
 /** Adresse de la liste des demandes reçues de chaque boîte, dans le front */
 const CHEMIN_BOITE: Record<(typeof BOITES)[number], string> = {
