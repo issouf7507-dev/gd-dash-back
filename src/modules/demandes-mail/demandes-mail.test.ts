@@ -624,6 +624,53 @@ describe('relève et traitement', () => {
     await prisma.utilisateur.delete({ where: { id: conducteur.id } })
   })
 
+  it('planifie la visite d’une demande de devis depuis le Planning, l’affecte, puis la reprend sur le devis', async () => {
+    const conducteur = await prisma.utilisateur.create({
+      data: { prenom: 'Paul', nom: 'VISITE', email: 'visite@test.local', role: Role.CONDUCTEUR, passwordHash: await hashPassword(PASSWORD) },
+    })
+    const charge = await prisma.utilisateur.create({
+      data: { prenom: 'Cha', nom: 'AFFAIRES', email: 'ca-visite@test.local', role: Role.CHARGE_AFFAIRES, passwordHash: await hashPassword(PASSWORD) },
+    })
+    const agent = request.agent(app)
+    await agent.post('/api/auth/login').send({ email: 'visite@test.local', password: PASSWORD }).expect(200)
+    const autre = request.agent(app)
+    await autre.post('/api/auth/login').send({ email: 'ca-visite@test.local', password: PASSWORD }).expect(200)
+    const d = await prisma.demandeMail.findFirstOrThrow({ where: { statut: 'A_TRAITER', OR: [{ boite: 'DEVIS' }, { boite: null }], affecteAId: null } })
+
+    // Le conducteur voit les demandes de devis à traiter, sans avoir la page « Demandes reçues » ; pas le chargé d'affaires
+    const liste = (await agent.get('/api/demandes-devis/planning').expect(200)).body.data as { id: string; visite: unknown }[]
+    expect(liste.find((x) => x.id === d.id)).toMatchObject({ visite: null })
+    await autre.get('/api/demandes-devis/planning').expect(403)
+    await autre.post(`/api/demandes-devis/${d.id}/visite`).send({ date: '2027-01-12' }).expect(403)
+
+    // Plage incohérente refusée ; puis visite posée et demande affectée en une fois
+    await agent.post(`/api/demandes-devis/${d.id}/visite`).send({ date: '2027-01-12', heureDebut: '10:00', heureFin: '09:00' }).expect(400)
+    const r = (
+      await agent
+        .post(`/api/demandes-devis/${d.id}/visite`)
+        .send({ date: '2027-01-12', heureDebut: '09:00', heureFin: '10:00', conducteurId: conducteur.id, affecteAId: conducteur.id })
+        .expect(200)
+    ).body.data
+    expect(r).toMatchObject({ affecteAId: conducteur.id, visite: { date: '2027-01-12', heureDebut: '09:00', heureFin: '10:00', conducteurId: conducteur.id } })
+    expect(await prisma.demandeMail.findUniqueOrThrow({ where: { id: d.id } })).toMatchObject({ affecteAId: conducteur.id })
+
+    // La fiche de la demande propose le devis avec la visite
+    const fiche = (await adci.get(`/api/demandes-devis/${d.id}`).expect(200)).body.data
+    expect(fiche.visite).toMatchObject({ date: '2027-01-12' })
+    if (fiche.devisPropose) expect(fiche.devisPropose).toMatchObject({ datePassage: '2027-01-12', heureDebut: '09:00', heureFin: '10:00', conducteurId: conducteur.id, planification: 'Planifié' })
+
+    // Remise à planifier
+    await agent.post(`/api/demandes-devis/${d.id}/visite`).send({ date: null }).expect(200)
+    expect(await prisma.demandeMail.findUniqueOrThrow({ where: { id: d.id } })).toMatchObject({ visiteLe: null, visiteHeureDebut: null, visiteParId: null })
+
+    // Demande déjà traitée : la visite se pose sur son devis
+    const traitee = await prisma.demandeMail.findFirst({ where: { statut: 'DEVIS_CREE' } })
+    if (traitee) await agent.post(`/api/demandes-devis/${traitee.id}/visite`).send({ date: '2027-01-12' }).expect(409)
+
+    await prisma.demandeMail.update({ where: { id: d.id }, data: { affecteAId: null, affecteLe: null } })
+    await prisma.utilisateur.deleteMany({ where: { id: { in: [conducteur.id, charge.id] } } })
+  })
+
   it('prévient par email la personne à qui l’on affecte des demandes (une fois, jamais soi-même)', async () => {
     const dossier = await mkdtemp(path.join(os.tmpdir(), 'gd-test-affectation-'))
     const dossierAvant = env.ENVOI_MAIL_DOSSIER

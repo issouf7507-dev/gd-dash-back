@@ -347,6 +347,7 @@ model Utilisateur {
   interventionsCloturees  Intervention[]              @relation("InterventionsCloturees")
   absencesSaisies         AbsenceTechnicien[]         @relation("AbsencesSaisies")
   demandesAffectees       DemandeMail[]               @relation("DemandeAffecteeA")
+  visitesDemandes         DemandeMail[]               @relation("DemandeVisitePar")
   mailsEnvoyes            MailEnvoye[]
   tickets                 Ticket[]
   messagesTickets         TicketMessage[]
@@ -1217,61 +1218,68 @@ model ImportMail {
 
 /// Demande de devis d'un client (ordre de service, demande PDF…) relevée dans la boîte contact@ (Outlook)
 model DemandeMail {
-  id             String            @id @default(cuid())
-  messageId      String            @unique @db.VarChar(255)
-  recuLe         DateTime
-  expediteur     String            @db.VarChar(255)
-  objet          String            @db.VarChar(500)
+  id               String            @id @default(cuid())
+  messageId        String            @unique @db.VarChar(255)
+  recuLe           DateTime
+  expediteur       String            @db.VarChar(255)
+  objet            String            @db.VarChar(500)
   /// Texte brut du mail (pour l'écran de traitement)
-  corps          String            @db.Text
-  statut         StatutDemande     @default(A_TRAITER)
+  corps            String            @db.Text
+  statut           StatutDemande     @default(A_TRAITER)
   /// Champs extraits (référence client, adresse, accès, contacts…), clés au format du front
-  donnees        Json
+  donnees          Json
   /// Points à vérifier, ou motif quand la demande est ignorée
-  anomalies      Json
+  anomalies        Json
   /// Pièces jointes conservées dans DEMANDES_STOCKAGE : [{ nom, fichier, type }]
-  pieces         Json
-  erreur         String?           @db.Text
-  devisId        String?
-  devis          Devis?            @relation(fields: [devisId], references: [id], onDelete: SetNull)
+  pieces           Json
+  erreur           String?           @db.Text
+  devisId          String?
+  devis            Devis?            @relation(fields: [devisId], references: [id], onDelete: SetNull)
   /// Boîte où le mail apparaît. Null : mail reçu avant les demandes d'intervention, classé au démarrage
-  boite          BoiteDemande?
-  interventionId String?
-  intervention   Intervention?     @relation(fields: [interventionId], references: [id], onDelete: SetNull)
-  chantierId     String?
-  chantier       Chantier?         @relation(fields: [chantierId], references: [id], onDelete: SetNull)
-  factureId      String?
-  facture        Facture?          @relation(fields: [factureId], references: [id], onDelete: SetNull)
-  traiteParId    String?
-  traitePar      Utilisateur?      @relation("DemandeTraiteePar", fields: [traiteParId], references: [id], onDelete: SetNull)
-  traiteLe       DateTime?
+  boite            BoiteDemande?
+  interventionId   String?
+  intervention     Intervention?     @relation(fields: [interventionId], references: [id], onDelete: SetNull)
+  chantierId       String?
+  chantier         Chantier?         @relation(fields: [chantierId], references: [id], onDelete: SetNull)
+  factureId        String?
+  facture          Facture?          @relation(fields: [factureId], references: [id], onDelete: SetNull)
+  traiteParId      String?
+  traitePar        Utilisateur?      @relation("DemandeTraiteePar", fields: [traiteParId], references: [id], onDelete: SetNull)
+  traiteLe         DateTime?
   /// Devis dont ce mail porte la réponse du client (accord, refus)
-  resultatsDevis Devis[]           @relation("ResultatDevisMail")
+  resultatsDevis   Devis[]           @relation("ResultatDevisMail")
   /// Contact expéditeur (reconnu par son e-mail), donc son agence et son client
-  contactId      String?
-  contact        Contact?          @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  contactId        String?
+  contact          Contact?          @relation(fields: [contactId], references: [id], onDelete: SetNull)
   /// Personne chargée de traiter la demande (affectée depuis la liste ou le CRM)
-  affecteAId     String?
-  affecteA       Utilisateur?      @relation("DemandeAffecteeA", fields: [affecteAId], references: [id], onDelete: SetNull)
-  affecteLe      DateTime?
+  affecteAId       String?
+  affecteA         Utilisateur?      @relation("DemandeAffecteeA", fields: [affecteAId], references: [id], onDelete: SetNull)
+  affecteLe        DateTime?
+  /// Visite planifiée depuis le Planning, avant la création du devis (reprise sur le devis créé ensuite)
+  visiteLe         DateTime?         @db.Date
+  visiteHeureDebut String?           @db.VarChar(5)
+  visiteHeureFin   String?           @db.VarChar(5)
+  /// Conducteur de travaux qui fait la visite
+  visiteParId      String?
+  visitePar        Utilisateur?      @relation("DemandeVisitePar", fields: [visiteParId], references: [id], onDelete: SetNull)
   /// Rangement choisi par l'utilisateur (une seule catégorie par mail)
-  categorieId    String?
-  categorie      CategorieDemande? @relation(fields: [categorieId], references: [id], onDelete: SetNull)
+  categorieId      String?
+  categorie        CategorieDemande? @relation(fields: [categorieId], references: [id], onDelete: SetNull)
   /// Dossier où le mail est classé (un seul, indépendant de la catégorie)
-  dossierId      String?
-  dossier        DossierDemande?   @relation(fields: [dossierId], references: [id], onDelete: SetNull)
+  dossierId        String?
+  dossier          DossierDemande?   @relation(fields: [dossierId], references: [id], onDelete: SetNull)
   /// Fil de discussion : les mails liés (réponse, même référence, même objet du même expéditeur) partagent la même valeur.
   /// Null tant que le mail n'a pas été rattaché (mails antérieurs à la fonction, regroupés au démarrage)
-  filId          String?           @db.VarChar(191)
+  filId            String?           @db.VarChar(191)
   /// Réponses envoyées depuis l’application
-  reponses       MailEnvoye[]
+  reponses         MailEnvoye[]
   /// Message-ID cités par le mail (In-Reply-To, References) pour le rattacher à son fil
-  refsFil        Json?
+  refsFil          Json?
   /// Dossier SAV auquel le mail est rattaché (boîte SAV)
-  dossierSavId   String?
-  dossierSav     DossierSav?       @relation(fields: [dossierSavId], references: [id], onDelete: SetNull)
-  createdAt      DateTime          @default(now())
-  updatedAt      DateTime          @updatedAt
+  dossierSavId     String?
+  dossierSav       DossierSav?       @relation(fields: [dossierSavId], references: [id], onDelete: SetNull)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
 
   @@index([statut])
   @@index([recuLe])
@@ -1284,6 +1292,8 @@ model DemandeMail {
   @@index([factureId])
   @@index([affecteAId])
   @@index([contactId])
+  @@index([visiteLe])
+  @@index([visiteParId])
   @@map("demandes_mail")
 }
 
