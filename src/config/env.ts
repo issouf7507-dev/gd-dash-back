@@ -87,6 +87,8 @@ const schema = z.object({
   IA_MODELE: z.string().default('claude-opus-5-5'),
   /** Dossier des factures importées sur les chantiers (vente et achat) */
   FACTURES_STOCKAGE: z.string().default('data/factures'),
+  /** Dossier des PDF de devis envoyés aux clients : à inclure dans les sauvegardes */
+  DEVIS_STOCKAGE: z.string().default('data/devis'),
   /** Dossier des documents des fiches techniciens (titres de séjour, aptitudes…) : à inclure dans les sauvegardes */
   TECHNICIENS_DOCUMENTS_STOCKAGE: z.string().default('data/documents-techniciens'),
   /** Adresse publique du front, pour les liens envoyés par email (invitation, mot de passe oublié). Vide : CORS_ORIGIN. */
