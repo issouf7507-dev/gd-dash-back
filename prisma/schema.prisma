@@ -664,6 +664,10 @@ model Devis {
   suivi                 SuiviDevis[]
   dossiersSav           DossierSav[]
   rapportsPhoto         RapportPhoto[]
+  /// Chiffrage fait dans GKF (null : devis de l'ADCI ou montant saisi)
+  chiffrage             DevisChiffrage?
+  /// PDF déposés pour l'envoi au client
+  pdfs                  DevisPdf[]
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
 
@@ -2752,4 +2756,156 @@ model JourneeChantierTerrain {
 
   @@unique([chantierId, date])
   @@map("journees_chantier_terrain")
+}
+
+/// Bibliothèque des ouvrages reprise de l'ADCI : le prix de vente est tiré du sous-détail et des coefficients (@gd/shared/ouvrages)
+model Ouvrage {
+  id                String         @id @default(cuid())
+  code              String         @unique @db.VarChar(50)
+  designation       String         @db.VarChar(300)
+  unite             String?        @db.VarChar(20)
+  /// Code famille ADCI (VEL., PLOMBERIE., ETA.TP.…)
+  famille           String?        @db.VarChar(30)
+  motCle            String?        @db.VarChar(200)
+  /// Descriptif commercial, repris dans les devis
+  descriptif        String         @db.Text
+  /// Coefficients de frais sur déboursé, par poste (1 : aucun frais)
+  coefMO            Decimal        @default(1) @db.Decimal(8, 4)
+  coefFRE           Decimal        @default(1) @db.Decimal(8, 4)
+  coefENG           Decimal        @default(1) @db.Decimal(8, 4)
+  coefLOC           Decimal        @default(1) @db.Decimal(8, 4)
+  coefINT           Decimal        @default(1) @db.Decimal(8, 4)
+  coefST            Decimal        @default(1) @db.Decimal(8, 4)
+  coefAF            Decimal        @default(1) @db.Decimal(8, 4)
+  coefFraisGeneraux Decimal        @default(1) @db.Decimal(8, 4)
+  coefBenefices     Decimal        @default(1) @db.Decimal(8, 4)
+  /// Résultats du calcul, enregistrés pour la liste
+  heures            Decimal        @default(0) @db.Decimal(12, 2)
+  debourseSec       Decimal        @default(0) @db.Decimal(14, 2)
+  prixVente         Decimal        @default(0) @db.Decimal(14, 2)
+  /// Raison de la vérification à faire avant usage (écart avec le prix de l'ADCI, ouvrage contenu dans lui-même)
+  aVerifier         String?        @db.VarChar(300)
+  /// Empreinte de la fiche importée : une nouvelle reprise ne touche que les fiches qui ont changé dans le fichier
+  empreinte         String?        @db.VarChar(64)
+  /// Créé ou modifié dans GKF : une nouvelle reprise de l'ADCI ne l'écrase plus
+  modifieLe         DateTime?
+  modifiePar        String?        @db.VarChar(191)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  lignes            OuvrageLigne[]
+
+  @@index([designation])
+  @@index([famille])
+  @@map("ouvrages")
+}
+
+enum NatureLigneOuvrage {
+  COMPOSANT @map("composant")
+  OUVRAGE   @map("ouvrage")
+  TEXTE     @map("texte")
+}
+
+/// Sous-détail d'un ouvrage. Un sous-ouvrage (nature OUVRAGE) garde sa propre copie des lignes, avec leurs prix.
+model OuvrageLigne {
+  id          String             @id @default(cuid())
+  ouvrageId   String
+  ouvrage     Ouvrage            @relation(fields: [ouvrageId], references: [id], onDelete: Cascade)
+  /// Ligne du sous-ouvrage qui contient celle-ci (null : premier niveau)
+  parentId    String?
+  parent      OuvrageLigne?      @relation("SousLignes", fields: [parentId], references: [id], onDelete: Cascade)
+  enfants     OuvrageLigne[]     @relation("SousLignes")
+  /// Ordre dans la fiche, tous niveaux confondus
+  ordre       Int
+  nature      NatureLigneOuvrage @default(COMPOSANT)
+  /// MO, FRE, ENG, LOC, INT, ST, AF ; null pour un sous-ouvrage ou un texte
+  poste       String?            @db.VarChar(5)
+  /// Code de l'article, de la ressource ou du sous-ouvrage dans l'ADCI
+  reference   String?            @db.VarChar(50)
+  designation String             @db.VarChar(300)
+  unite       String?            @db.VarChar(20)
+  quantite    Decimal            @default(0) @db.Decimal(14, 4)
+  prixAchat   Decimal            @default(0) @db.Decimal(14, 4)
+
+  @@index([ouvrageId, ordre])
+  @@index([parentId])
+  @@index([reference])
+  @@map("ouvrage_lignes")
+}
+
+/// Chiffrage d'un devis fait dans GKF : ses lignes donnent le montant HT du devis (@gd/shared/devis-chiffrage)
+model DevisChiffrage {
+  id                String       @id @default(cuid())
+  devisId           String       @unique
+  devis             Devis        @relation(fields: [devisId], references: [id], onDelete: Cascade)
+  objet             String       @db.VarChar(300)
+  /// « Vos références » : demande, ordre de service du client…
+  references        String       @default("") @db.VarChar(300)
+  /// Date imprimée sur le devis
+  date              DateTime     @db.Date
+  /// Durée de l'offre, en mois
+  validiteMois      Int          @default(3)
+  introduction      String       @db.Text
+  conditions        String       @db.Text
+  /// Coefficients du devis, appliqués au déboursé de chaque ligne
+  coefFraisGeneraux Decimal      @db.Decimal(8, 4)
+  coefMarge         Decimal      @db.Decimal(8, 4)
+  /// Marché, financier, contacts et dates clés (DossierDevis)
+  dossier           Json?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  lignes            DevisLigne[]
+
+  @@map("devis_chiffrages")
+}
+
+enum TypeLigneDevis {
+  TITRE      @map("titre")
+  LIGNE      @map("ligne")
+  SOUS_TITRE @map("sousTitre")
+  /// Texte sans prix (« NOTA : … »)
+  NOTE       @map("note")
+}
+
+/// Ligne d'un chiffrage : copie de l'ouvrage au moment de l'ajout, la bibliothèque peut changer ensuite
+model DevisLigne {
+  id          String         @id @default(cuid())
+  chiffrageId String
+  chiffrage   DevisChiffrage @relation(fields: [chiffrageId], references: [id], onDelete: Cascade)
+  ordre       Int
+  type        TypeLigneDevis @default(LIGNE)
+  /// Code de l'ouvrage (null : titre ou ligne libre)
+  reference   String?        @db.VarChar(50)
+  descriptif  String         @db.Text
+  unite       String?        @db.VarChar(20)
+  quantite    Decimal        @default(0) @db.Decimal(14, 4)
+  heures      Decimal        @default(0) @db.Decimal(12, 4)
+  debourse    Decimal        @default(0) @db.Decimal(14, 4)
+  /// Prix de vente unitaire saisi à la main (null : calculé avec les coefficients du devis)
+  prixForce   Decimal?       @db.Decimal(14, 2)
+  tauxTVA     Decimal        @default(10) @db.Decimal(5, 2)
+  /// Sous-détail de l'ouvrage à la date de l'ajout
+  detail      Json?
+
+  @@index([chiffrageId, ordre])
+  @@index([reference])
+  @@map("devis_lignes")
+}
+
+/// PDF d'un devis envoyé au client par mail (fichier dans DEVIS_STOCKAGE)
+model DevisPdf {
+  id            String    @id @default(cuid())
+  devisId       String
+  devis         Devis     @relation(fields: [devisId], references: [id], onDelete: Cascade)
+  /// Nom donné à la pièce jointe
+  nom           String    @db.VarChar(191)
+  /// Nom du fichier sur le disque
+  fichier       String    @db.VarChar(60)
+  taille        Int
+  deposeLe      DateTime  @default(now())
+  /// null : déposé, pas encore envoyé
+  envoyeLe      DateTime?
+  destinataires Json
+
+  @@index([devisId])
+  @@map("devis_pdfs")
 }

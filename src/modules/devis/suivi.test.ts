@@ -22,8 +22,9 @@ async function connecter(email: string) {
   return agent
 }
 
-const nouveauDevis = async (numero: string) =>
-  (await prisma.devis.create({ data: { numero, clientId, adresse: 'Paris', descriptif: '', commentaires: '', categorie: Categorie.COUVERTURE } })).id
+/** Devis chiffré (montant HT), sauf `montantHT: null` */
+const nouveauDevis = async (numero: string, montantHT: number | null = 1200) =>
+  (await prisma.devis.create({ data: { numero, clientId, adresse: 'Paris', descriptif: '', commentaires: '', categorie: Categorie.COUVERTURE, montantHT } })).id
 
 type Suivi = { type: string; auteur: string; commentaire: string | null; statutEnvoi: string | null; email: string | null }
 
@@ -44,6 +45,15 @@ beforeAll(async () => {
 afterAll(() => prisma.$disconnect())
 
 describe('circuit de validation des devis', () => {
+  it('un devis sans prix ne se valide pas et ne se met pas en validation', async () => {
+    const id = await nouveauDevis('DGD26-0100', null)
+    await direction.post(`/api/devis/${id}/etape`).send({ action: 'valider' }).expect(409)
+    await adci.post(`/api/devis/${id}/etape`).send({ action: 'demander' }).expect(409)
+    // L'ADCI reste refusé pour son rôle
+    await adci.post(`/api/devis/${id}/etape`).send({ action: 'valider' }).expect(403)
+    expect((await prisma.devis.findUniqueOrThrow({ where: { id } })).statutADCI).toBe('NON_TRAITE')
+  })
+
   it('demande de validation, refus avec motif, validation par la Direction puis envoi', async () => {
     const id = await nouveauDevis('DGD26-0101')
     const etape = (agent: typeof adci, body: object) => agent.post(`/api/devis/${id}/etape`).send(body)
