@@ -68,6 +68,8 @@ export const toInterventionDto = (i: AvecEquipe) => ({
   validationMotif: i.validationMotif,
   valideParId: i.valideParId,
   valideLe: i.valideLe?.toISOString() ?? null,
+  /** Date de création (ex. pour distinguer les interventions au rattachement d'un mail) */
+  createdAt: i.createdAt.toISOString(),
   pieces: (i.pieces ?? []).map((p) => ({ id: p.id, nom: p.nom, type: p.type, taille: p.taille, ajouteeLe: p.createdAt.toISOString() })),
   typeIntervention: i.typeIntervention && typeIntervention.label(i.typeIntervention),
   origine: i.origine && origineIntervention.label(i.origine),
