@@ -3,27 +3,32 @@ import { crc32, deflateRawSync } from 'node:zlib'
 
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
-/** Petit classeur .xlsx : textes en chaînes partagées, sauf les nombres */
-export function classeur(lignes: (string | number)[][]): Buffer {
+/** Petit classeur .xlsx d'une feuille : textes en chaînes partagées, sauf les nombres */
+export const classeur = (lignes: (string | number)[][]): Buffer => classeurFeuilles([{ nom: 'Export', lignes }])
+
+/** Classeur de plusieurs feuilles (26 colonnes au plus) */
+export function classeurFeuilles(feuilles: { nom: string; lignes: (string | number)[][] }[]): Buffer {
   const partages: string[] = []
-  const cellules = lignes
-    .map((l, i) => {
-      const cs = l
-        .map((v, j) => {
-          const ref = `${String.fromCharCode(65 + j)}${i + 1}`
-          if (typeof v === 'number') return `<c r="${ref}"><v>${v}</v></c>`
-          partages.push(v)
-          return `<c r="${ref}" t="s"><v>${partages.length - 1}</v></c>`
-        })
-        .join('')
-      return `<row r="${i + 1}">${cs}</row>`
-    })
-    .join('')
+  const contenus = feuilles.map(({ lignes }) =>
+    lignes
+      .map((l, i) => {
+        const cs = l
+          .map((v, j) => {
+            const ref = `${String.fromCharCode(65 + j)}${i + 1}`
+            if (typeof v === 'number') return `<c r="${ref}"><v>${v}</v></c>`
+            partages.push(v)
+            return `<c r="${ref}" t="s"><v>${partages.length - 1}</v></c>`
+          })
+          .join('')
+        return `<row r="${i + 1}">${cs}</row>`
+      })
+      .join(''),
+  )
   const fichiers: Record<string, string> = {
-    'xl/workbook.xml': '<workbook xmlns:r="r"><sheets><sheet name="Export" sheetId="1" r:id="rId1"/></sheets></workbook>',
-    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/workbook.xml': `<workbook xmlns:r="r"><sheets>${feuilles.map((f, i) => `<sheet name="${xml(f.nom)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': `<Relationships>${feuilles.map((_, i) => `<Relationship Id="rId${i + 1}" Type="worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}</Relationships>`,
     'xl/sharedStrings.xml': `<sst>${partages.map((s) => `<si><t xml:space="preserve">${xml(s)}</t></si>`).join('')}</sst>`,
-    'xl/worksheets/sheet1.xml': `<worksheet><sheetData>${cellules}</sheetData></worksheet>`,
+    ...Object.fromEntries(contenus.map((c, i) => [`xl/worksheets/sheet${i + 1}.xml`, `<worksheet><sheetData>${c}</sheetData></worksheet>`])),
   }
   // Archive zip minimale (méthode deflate)
   const locaux: Buffer[] = []

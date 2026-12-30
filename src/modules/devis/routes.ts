@@ -53,7 +53,7 @@ const charger = async (id: string) => {
  */
 const ACOMPTE_SANS_ACCORD = 'L’étape d’acompte suppose un devis accepté par le client : renseignez d’abord sa réponse « Accepté »'
 
-async function transition(
+export async function transition(
   actuel: { statutADCI: StatutADCI; envoyeLe: Date | null },
   nouveau: StatutADCI,
   user: Utilisateur,
@@ -274,9 +274,14 @@ devisRouter.post('/', canWrite, validate({ body: devisSchema }), async (_req, re
 // PATCH partiel : seuls les champs envoyés changent (aucune valeur par défaut appliquée)
 devisRouter.patch('/:id', canWrite, validate({ params: idParams, body: partielSansDefauts(devisSchema) }), async (_req, res) => {
   const id = res.locals.params.id as string
-  const actuel = await prisma.devis.findUnique({ where: { id }, select: { resultat: true, statutADCI: true, envoyeLe: true, chargeAffairesId: true, conducteurId: true, heureDebut: true, heureFin: true } })
+  const actuel = await prisma.devis.findUnique({ where: { id }, select: { resultat: true, statutADCI: true, envoyeLe: true, chargeAffairesId: true, conducteurId: true, heureDebut: true, heureFin: true, montantHT: true, chiffrage: { select: { _count: { select: { lignes: { where: { type: 'LIGNE' } } } } } } } })
   if (!actuel) throw new NotFoundError('Devis introuvable')
   const body = { ...(res.locals.body as Partial<DevisInput>) }
+  // Devis chiffré dans GKF : son montant vient des lignes. Le formulaire le renvoie tel quel ; une autre valeur est refusée
+  if (body.montantHT !== undefined && actuel.chiffrage?._count.lignes) {
+    if (body.montantHT !== (actuel.montantHT === null ? null : Number(actuel.montantHT))) throw new ConflictError('Le montant de ce devis vient de son chiffrage : modifiez les lignes du chiffrage')
+    delete body.montantHT
+  }
   verifierPlage({ heureDebut: body.heureDebut === undefined ? actuel.heureDebut : body.heureDebut, heureFin: body.heureFin === undefined ? actuel.heureFin : body.heureFin })
   const statut = body.statutADCI === undefined ? {} : await transition(actuel, statutADCI.key(body.statutADCI), res.locals.user!, { envoyeLe: toDate(body.envoyeLe) ?? undefined })
   const statutChoisi = body.statutADCI === undefined ? null : statutADCI.key(body.statutADCI)
@@ -340,6 +345,9 @@ devisRouter.post('/:id/etape', canWrite, validate({ params: idParams, body: etap
     if (action === 'demander' && (dejaEnvoye || d.statutADCI === StatutADCI.VALIDE)) throw new ConflictError('Ce devis est déjà validé ou envoyé')
     if (action === 'demander' && d.statutADCI === StatutADCI.EN_ATTENTE_VALIDATION) throw new ConflictError('La validation est déjà demandée')
     if (action === 'valider' && dejaEnvoye) throw new ConflictError('Ce devis est déjà envoyé')
+    // Un devis sans prix ne passe pas à « Chiffré » (ni en demande de validation) : rien à valider ni à envoyer
+    if ((action === 'demander' || (action === 'valider' && estValidateur(user.role))) && !dejaEnvoye && d.statutADCI !== StatutADCI.VALIDE && d.montantHT === null)
+      throw new ConflictError('Chiffrez d’abord le devis : au moins une ligne avec un prix')
     if (action === 'envoyer' && envoye) throw new ConflictError('Ce devis est déjà envoyé')
     data = await transition(d, ETAPES[action], user, { commentaire, envoyeLe: date ? new Date(`${date}T00:00:00Z`) : undefined })
   }
