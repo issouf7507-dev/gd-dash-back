@@ -13,6 +13,7 @@ import {
   type LigneDevis,
   type LigneDevisSaisie,
   type ModeleDevis,
+  type PieceDevis,
   type TypeLigneDevis as TypeLigne,
 } from '@gd/shared/devis-chiffrage'
 import { TAUX_TVA } from '@gd/shared/lignes-facture'
@@ -86,7 +87,7 @@ chiffrageRouter.put('/modele', requireRole(Role.DIRECTION, Role.ADMIN), validate
 })
 
 /** Lignes dont la référence est dans la bibliothèque : heures, déboursé et sous-détail du jour ; texte et unité s'ils manquent */
-export async function completerOuvrages(lignes: LigneDevisSaisie[], u: Utilisateur): Promise<{ lignes: LigneDevisSaisie[]; connus: number }> {
+export async function completerOuvrages(lignes: LigneDevisSaisie[], u: Utilisateur, prixDuJour = false): Promise<{ lignes: LigneDevisSaisie[]; connus: number }> {
   const codes = [...new Set(lignes.flatMap((l) => l.reference ?? []))]
   const trouves = await prisma.ouvrage.findMany({ where: { code: { in: codes } }, select: { id: true } })
   const ouvrages = new Map((await Promise.all(trouves.map((o) => lireDetail(o.id, u)))).map((o) => [o.code.toUpperCase(), o]))
@@ -94,7 +95,7 @@ export async function completerOuvrages(lignes: LigneDevisSaisie[], u: Utilisate
     connus: ouvrages.size,
     lignes: lignes.map((l) => {
       const o = l.reference && ouvrages.get(l.reference.toUpperCase())
-      return o ? { ...l, descriptif: l.descriptif || o.descriptif || o.designation, unite: l.unite ?? o.unite, heures: o.heures, debourse: o.debourseSec ?? 0, detail: o.lignes } : l
+      return o ? { ...l, descriptif: l.descriptif || o.descriptif || o.designation, unite: l.unite ?? o.unite, heures: o.heures, debourse: o.debourseSec ?? 0, detail: o.lignes, ...(prixDuJour && { prixForce: null }) } : l
     }),
   }
 }
@@ -226,6 +227,47 @@ async function lireFiche(id: string, u: Utilisateur): Promise<FicheChiffrage> {
   }
 }
 
+/** Devis dont les lignes peuvent être reprises : recherche par numéro, client, lieu, objet ou texte d'une ligne */
+chiffrageRouter.get('/pieces', validate({ query: z.object({ q: z.string().trim().max(100).default(''), sauf: z.string().max(50).default('') }) }), async (_req, res) => {
+  const u = res.locals.user!
+  const verrou = verrouDe(u)
+  if (verrou) throw new ForbiddenError(verrou)
+  const { q, sauf } = res.locals.query as { q: string; sauf: string }
+  const devis = await prisma.devis.findMany({
+    where: {
+      AND: [
+        dansPerimetre(u, 'devis'),
+        { id: { not: sauf }, chiffrage: { lignes: { some: { type: 'LIGNE' } } } },
+        ...q.split(/\s+/).filter(Boolean).map((m) => ({
+          OR: [
+            { numero: { contains: m } },
+            { client: { nom: { contains: m } } },
+            { adresse: { contains: m } },
+            { ville: { contains: m } },
+            { chiffrage: { OR: [{ objet: { contains: m } }, { lignes: { some: { descriptif: { contains: m } } } }] } },
+          ],
+        })),
+      ],
+    },
+    orderBy: { chiffrage: { updatedAt: 'desc' } },
+    take: 50,
+    select: { id: true, numero: true, adresse: true, ville: true, montantHT: true, client: { select: { nom: true } }, chiffrage: { select: { objet: true, date: true, _count: { select: { lignes: { where: { type: 'LIGNE' } } } } } } },
+  })
+  ok(
+    res,
+    devis.map((d): PieceDevis => ({
+      id: d.id,
+      numero: d.numero,
+      objet: d.chiffrage!.objet,
+      client: d.client.nom,
+      lieu: [d.adresse, d.ville].filter(Boolean).join(' '),
+      date: d.chiffrage!.date.toISOString().slice(0, 10),
+      montantHT: d.montantHT === null ? null : Number(d.montantHT),
+      nbLignes: d.chiffrage!._count.lignes,
+    })),
+  )
+})
+
 const idParams = z.object({ id: z.string().min(1) })
 chiffrageRouter.get('/:id', validate({ params: idParams }), async (_req, res) => {
   ok(res, await lireFiche(res.locals.params.id as string, res.locals.user!))
@@ -290,6 +332,14 @@ const saisieSchema = z.object({
   coefMarge: coef,
   lignes: z.array(ligneSchema).max(LIGNES_MAX, `${LIGNES_MAX} lignes au plus`),
   majLe: z.iso.datetime().nullable(),
+})
+
+/** Lignes d'un ancien devis aux prix du jour : déboursé et sous-détail de la bibliothèque ; un article libre garde son prix */
+chiffrageRouter.post('/actualiser-lignes', validate({ body: z.object({ lignes: z.array(ligneSchema).max(LIGNES_MAX) }) }), async (_req, res) => {
+  const u = res.locals.user!
+  const verrou = verrouDe(u)
+  if (verrou) throw new ForbiddenError(verrou)
+  ok(res, await completerOuvrages((res.locals.body as { lignes: LigneDevisSaisie[] }).lignes, u, true))
 })
 
 const DEPASSE = 'Ce chiffrage a été modifié entre-temps : rouvrez-le avant de le modifier'
