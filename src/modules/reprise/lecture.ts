@@ -6,11 +6,13 @@ import { lireXlsx, type LigneTableur } from '../../lib/xlsx.ts'
 import { cle, dateExcel } from '../chantiers/import.ts'
 
 /** Les fichiers de la reprise, dans l'ordre où les charger (chaque étape s'appuie sur les précédentes) */
-export const TYPES_REPRISE = ['clients', 'contacts', 'chantiers', 'devis', 'factures', 'reglements', 'relances', 'interventions', 'articles', 'ouvrages'] as const
+export const TYPES_REPRISE = ['clients', 'contacts', 'chantiers', 'devis', 'factures', 'reglements', 'relances', 'interventions', 'articles', 'ouvrages', 'phases'] as const
 export type TypeReprise = (typeof TYPES_REPRISE)[number]
 
 /** En-têtes qui signent chaque export (comparés sans accents ni ponctuation) ; le premier type reconnu l'emporte */
 const SIGNATURES: [TypeReprise, string[][]][] = [
+  ['phases', [['codephase'], ['designationphase'], ['reference']]],
+  ['phases', [['code'], ['descriptifcommercial'], ['prixvente']]],
   ['ouvrages', [['reference'], ['coeffraisgeneraux'], ['coefbenefices'], ['prixdevente']]],
   ['articles', [['code', 'codearticle', 'reference'], ['designation'], ['pamp', 'prixachat']]],
   ['reglements', [['reglementspercus'], ['resteaencaisser']]],
