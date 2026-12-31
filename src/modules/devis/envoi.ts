@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { access, mkdir, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { calculerDevis, type EnvoiDevisSaisie, type PdfDevis, type PreparationEnvoi } from '@gd/shared/devis-chiffrage'
+import { calculerDevis, TAILLE_MAX_MAIL, type EnvoiDevisSaisie, type PdfDevis, type PieceLigneDevis, type PreparationEnvoi } from '@gd/shared/devis-chiffrage'
 import express, { Router } from 'express'
 import { z } from 'zod'
 import { env } from '../../config/env.ts'
@@ -23,6 +23,8 @@ import { enHtml, enTexte } from '../preparations/mails.ts'
 import { signaturesDe } from '../signatures/routes.ts'
 import { contactsDuDevis, dossierDe, ECRIVAINS } from './chiffrage.ts'
 import { AVEC_SUIVI, toDevisDto } from './dto.ts'
+import { corpsPiece, lireNom } from '../interventions/pieces.ts'
+import { dossierPiecesLignes, ecrirePieceLigne } from './pieces-lignes.ts'
 import { transition } from './routes.ts'
 
 export const envoiDevisRouter = Router()
@@ -127,8 +129,21 @@ envoiDevisRouter.post('/:id/pdf', peutEnvoyer, validate({ params: idParams }), e
   ok(res, toDto(pdf), { status: 201 })
 })
 
+/** Autre pièce jointe du mail (plan, photos, attestation…) : rangée avec les fichiers des devis, rattachée à l'envoi */
+envoiDevisRouter.post('/:id/piece', peutEnvoyer, validate({ params: idParams }), corpsPiece, async (req, res) => {
+  await lire(res.locals.params.id as string, res.locals.user!)
+  const { nom, type, ext } = lireNom(req.header('x-nom-fichier'))
+  const contenu = req.body as Buffer
+  if (!Buffer.isBuffer(contenu) || !contenu.length) throw new ValidationError(undefined, 'Fichier vide')
+  if (contenu.length > TAILLE_MAX_MAIL) throw new ValidationError(undefined, 'Fichier trop lourd pour un mail (20 Mo au plus)')
+  const fichier = await ecrirePieceLigne(contenu, ext)
+  const p = await prisma.pieceLigneDevis.create({ data: { nom, type, taille: contenu.length, fichier, ajouteParId: res.locals.user!.id }, select: { id: true, nom: true, type: true, taille: true } })
+  ok(res, p satisfies PieceLigneDevis, { status: 201 })
+})
+
 const envoiSchema = z.object({
   pdfId: z.string().min(1),
+  pieces: z.array(z.string().min(1).max(50)).max(10, '10 pièces jointes au plus').default([]),
   a: z.array(email()).min(1, 'Indiquez un destinataire').max(10),
   cc: z.array(email()).max(10),
   objet: z.string().trim().min(1, 'À renseigner').max(255),
@@ -148,13 +163,22 @@ envoiDevisRouter.post('/:id', peutEnvoyer, validate({ params: idParams, body: en
   await access(chemin).catch(() => {
     throw new NotFoundError('PDF introuvable : joignez-le à nouveau')
   })
+  const ids = [...new Set(v.pieces ?? [])]
+  const autres = ids.length ? await prisma.pieceLigneDevis.findMany({ where: { id: { in: ids } } }) : []
+  if (autres.length !== ids.length) throw new NotFoundError('Pièce jointe introuvable : déposez-la à nouveau')
+  const jointes = autres.map((p) => ({ nom: p.nom, type: p.type, chemin: path.join(dossierPiecesLignes(), path.basename(p.fichier)), taille: p.taille }))
+  for (const j of jointes)
+    await access(j.chemin).catch(() => {
+      throw new NotFoundError(`${j.nom} introuvable : déposez-la à nouveau`)
+    })
+  if (pdf.taille + jointes.reduce((s, j) => s + j.taille, 0) > TAILLE_MAX_MAIL) throw new ValidationError(undefined, 'Pièces jointes trop lourdes : 20 Mo au plus en tout, devis compris')
 
   // Le PDF est réservé avant l'envoi : un double clic n'envoie pas deux mails
   const { count } = await prisma.devisPdf.updateMany({ where: { id: pdf.id, envoyeLe: null }, data: { envoyeLe: new Date(), destinataires: [...v.a, ...v.cc] } })
   if (!count) throw new ConflictError('Ce PDF a déjà été envoyé : joignez-le à nouveau pour un autre envoi')
   const contenu = { objet: v.objet, blocs: v.corps.split(/\n\s*\n/).map((p) => ({ lignes: [p] })), signature: await signaturesDe(u) }
   try {
-    await envoyerMail({ a: v.a, cc: v.cc, objet: v.objet, corps: enTexte(contenu), html: enHtml(contenu), pieces: [{ nom: pdf.nom, type: 'application/pdf', chemin, taille: pdf.taille }] })
+    await envoyerMail({ a: v.a, cc: v.cc, objet: v.objet, corps: enTexte(contenu), html: enHtml(contenu), pieces: [{ nom: pdf.nom, type: 'application/pdf', chemin, taille: pdf.taille }, ...jointes] })
   } catch (err) {
     await prisma.devisPdf.update({ where: { id: pdf.id }, data: { envoyeLe: null, destinataires: [] } })
     logger.warn({ devisId: d.id, err: err instanceof Error ? err.message : String(err) }, 'envoi du devis impossible')
@@ -173,7 +197,7 @@ envoiDevisRouter.post('/:id', peutEnvoyer, validate({ params: idParams, body: en
           email: v.a.join(', ').slice(0, 191),
           objet: v.objet,
           statutEnvoi: 'ENVOYE',
-          commentaire: [d.statutADCI === StatutADCI.ENVOYE && 'Nouvel envoi du devis.', `Mail envoyé à ${[...v.a, ...v.cc].join(', ')}, avec le PDF.`].filter(Boolean).join(' '),
+          commentaire: [d.statutADCI === StatutADCI.ENVOYE && 'Nouvel envoi du devis.', `Mail envoyé à ${[...v.a, ...v.cc].join(', ')}, avec le PDF${jointes.length ? ` et ${jointes.map((j) => j.nom).join(', ')}` : ''}.`].filter(Boolean).join(' '),
           auteur: { connect: { id: u.id } },
         },
       },

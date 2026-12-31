@@ -14,10 +14,13 @@ import {
   type LigneDevisSaisie,
   type ModeleDevis,
   type PieceDevis,
+  type PieceLigneDevis,
   type TypeLigneDevis as TypeLigne,
 } from '@gd/shared/devis-chiffrage'
 import { TAUX_TVA } from '@gd/shared/lignes-facture'
+import { TEXTE_LIGNE_MAX } from '@gd/shared/textes'
 import type { OuvrageLigneDetail } from '@gd/shared/ouvrages'
+import path from 'node:path'
 import express, { Router } from 'express'
 import { z } from 'zod'
 import { Prisma, StatutADCI, TypeLigneDevis, type Utilisateur } from '../../generated/prisma/client.ts'
@@ -33,6 +36,8 @@ import { validate } from '../../middleware/validate.ts'
 import { lireDetail } from '../ouvrages/routes.ts'
 import { AVEC_SUIVI, toDevisDto } from './dto.ts'
 import { LIGNES_MAX, lireLignes } from './import-lignes.ts'
+import { corpsPiece, lireNom, TYPES_AFFICHABLES } from '../interventions/pieces.ts'
+import { dossierPiecesLignes, ecrirePieceLigne, PIECES_MAX_PAR_LIGNE, verifierPieces } from './pieces-lignes.ts'
 
 export const chiffrageRouter = Router()
 chiffrageRouter.use(requireAuth, requirePage('devis'))
@@ -190,6 +195,7 @@ async function lireFiche(id: string, u: Utilisateur): Promise<FicheChiffrage> {
     prixForce: l.prixForce === null ? null : Number(l.prixForce),
     tauxTVA: Number(l.tauxTVA),
     detail: l.detail as unknown as OuvrageLigneDetail[] | null,
+    pieces: (l.pieces as unknown as PieceLigneDevis[] | null) ?? [],
   }))
   const calcul = k && calculerDevis(lignes, k)
   const dossier = dossierDe(c?.dossier)
@@ -269,6 +275,34 @@ chiffrageRouter.get('/pieces', validate({ query: z.object({ q: z.string().trim()
 })
 
 const idParams = z.object({ id: z.string().min(1) })
+// ─── Fichiers joints aux lignes ──────────────────────────────
+
+/** Dépôt d'un fichier (corps brut, nom dans X-Nom-Fichier) ; il est rattaché à la ligne à l'enregistrement du devis */
+chiffrageRouter.post('/fichiers-ligne', corpsPiece, async (req, res) => {
+  const verrou = verrouDe(res.locals.user!)
+  if (verrou) throw new ForbiddenError(verrou)
+  const { nom, type, ext } = lireNom(req.header('x-nom-fichier'))
+  const contenu = req.body as Buffer
+  if (!Buffer.isBuffer(contenu) || !contenu.length) throw new ValidationError(undefined, 'Fichier vide')
+  const fichier = await ecrirePieceLigne(contenu, ext)
+  const p = await prisma.pieceLigneDevis.create({ data: { nom, type, taille: contenu.length, fichier, ajouteParId: res.locals.user!.id }, select: { id: true, nom: true, type: true, taille: true } })
+  ok(res, p, { status: 201 })
+})
+
+/** PDF et images s'ouvrent dans le navigateur (et s'impriment sur le devis) ; les autres fichiers sont téléchargés */
+chiffrageRouter.get('/fichiers-ligne/:pieceId', validate({ params: z.object({ pieceId: z.string().min(1).max(50) }) }), async (_req, res) => {
+  const p = await prisma.pieceLigneDevis.findUnique({ where: { id: res.locals.params.pieceId } })
+  if (!p) throw new NotFoundError('Fichier introuvable')
+  const affichable = TYPES_AFFICHABLES.has(p.type)
+  if (p.type === 'application/pdf') res.removeHeader('Content-Security-Policy')
+  else res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
+  res.setHeader('Content-Type', affichable ? p.type : 'application/octet-stream')
+  res.setHeader('Content-Disposition', `${affichable ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(p.nom)}`)
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable')
+  // Nom de fichier généré par le serveur (uuid) : pas de risque de sortie du dossier de stockage
+  res.sendFile(path.join(dossierPiecesLignes(), path.basename(p.fichier)))
+})
+
 chiffrageRouter.get('/:id', validate({ params: idParams }), async (_req, res) => {
   ok(res, await lireFiche(res.locals.params.id as string, res.locals.user!))
 })
@@ -310,7 +344,7 @@ const ligneSchema = z
     niveau: z.number().int().min(1).max(NIVEAU_MAX).nullable().default(null),
     sautPage: z.boolean().default(false),
     reference: texteOuNull(50),
-    descriptif: z.string().trim().min(1, 'Texte à renseigner sur chaque ligne').max(5000, '5 000 caractères au plus'),
+    descriptif: z.string().trim().min(1, 'Texte à renseigner sur chaque ligne').max(TEXTE_LIGNE_MAX, '10 000 caractères au plus'),
     unite: texteOuNull(20),
     quantite: nombre(1e6),
     heures: nombre(1e5),
@@ -318,6 +352,10 @@ const ligneSchema = z
     prixForce: nombre(1e7, 100).nullable(),
     tauxTVA: taux,
     detail: z.array(detailSchema).max(200).nullable(),
+    pieces: z
+      .array(z.object({ id: z.string().min(1).max(50) }).loose())
+      .max(PIECES_MAX_PAR_LIGNE, `${PIECES_MAX_PAR_LIGNE} fichiers au plus par ligne`)
+      .default([]),
   })
   .transform((l) => (l.type !== 'ligne' ? { ...l, reference: null, unite: null, quantite: 0, heures: 0, debourse: 0, prixForce: null, detail: null } : l))
 const saisieSchema = z.object({
@@ -363,6 +401,8 @@ chiffrageRouter.put('/:id', validate({ params: idParams, body: saisieSchema }), 
     coefFraisGeneraux: v.coefFraisGeneraux,
     coefMarge: v.coefMarge,
   }
+  // Fichiers des lignes : seulement ceux déposés dans l'application, avec leur nom et type en base
+  const lignesAvecPieces = await verifierPieces(v.lignes)
   const devis = await prisma
     .$transaction(async (tx) => {
       const d = await tx.devis.findFirst({ where: { id, ...dansPerimetre(u, 'devis') }, select: { statutADCI: true, chiffrage: { select: { id: true, _count: { select: { lignes: { where: { type: 'LIGNE' } } } } } } } })
@@ -379,12 +419,13 @@ chiffrageRouter.put('/:id', validate({ params: idParams, body: saisieSchema }), 
         chiffrageId = (await tx.devisChiffrage.create({ data: { ...entete, devisId: id } })).id
       }
       await tx.devisLigne.createMany({
-        data: v.lignes.map((l, ordre) => ({
+        data: lignesAvecPieces.map((l, ordre) => ({
           ...l,
           chiffrageId,
           ordre,
           type: TYPES[l.type],
           detail: l.detail ? (l.detail as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
+          pieces: l.pieces.length ? (l.pieces as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
         })),
       })
       return tx.devis.update({ where: { id }, data: montantHT !== null || d.chiffrage?._count.lignes ? { montantHT } : {}, include: AVEC_SUIVI })

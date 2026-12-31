@@ -38,6 +38,7 @@ import { consultationsRouter } from './modules/consultations/routes.ts'
 import { commandesRouter } from './modules/commandes/routes.ts'
 import { articlesRouter } from './modules/articles/routes.ts'
 import { phasesRouter } from './modules/phases/routes.ts'
+import { textesRouter } from './modules/textes/routes.ts'
 import { ouvragesRouter } from './modules/ouvrages/routes.ts'
 import { envoiDevisRouter } from './modules/devis/envoi.ts'
 import { chiffrageRouter } from './modules/devis/chiffrage.ts'
@@ -111,6 +112,7 @@ apiRouter.use('/commandes', commandesRouter)
 apiRouter.use('/articles', articlesRouter)
 apiRouter.use('/ouvrages', ouvragesRouter)
 apiRouter.use('/phases', phasesRouter)
+apiRouter.use('/textes', textesRouter)
 apiRouter.use('/devis-chiffrage', chiffrageRouter)
 apiRouter.use('/devis-envoi', envoiDevisRouter)
 apiRouter.use('/taches', tachesRouter)

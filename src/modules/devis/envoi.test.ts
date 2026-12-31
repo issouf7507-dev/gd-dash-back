@@ -9,6 +9,7 @@ import { env } from '../../config/env.ts'
 import { Role, StatutADCI } from '../../generated/prisma/client.ts'
 import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
+import { dossierPiecesLignes } from './pieces-lignes.ts'
 
 if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests doivent tourner sur la base gd_test')
 
@@ -134,5 +135,22 @@ describe('Envoi d’un devis par mail', () => {
     expect(d.suivi).toHaveLength(2)
     expect(d.suivi[1].commentaire).toMatch(/^Nouvel envoi/)
     expect((await prisma.devis.findUniqueOrThrow({ where: { id } })).envoyeLe).toEqual(avant.envoyeLe)
+  })
+
+  it('joint d’autres fichiers au mail, en plus du devis', async () => {
+    const plan = (await agent.post(`/api/devis-envoi/${id}/piece`).set('X-Nom-Fichier', encodeURIComponent('Plan toiture.dwg')).set('Content-Type', 'application/octet-stream').send(Buffer.from('plan')).expect(201)).body.data
+    expect(plan).toMatchObject({ nom: 'Plan toiture.dwg', taille: 4 })
+    await agent.post(`/api/devis-envoi/${id}/piece`).set('X-Nom-Fichier', 'virus.exe').set('Content-Type', 'application/octet-stream').send(Buffer.from('x')).expect(400)
+    const p = (await deposer(BON).expect(201)).body.data
+    await agent.post(`/api/devis-envoi/${id}`).send({ ...mail(p.id), pieces: ['inconnue'] }).expect(404)
+    const d = (await agent.post(`/api/devis-envoi/${id}`).send({ ...mail(p.id), pieces: [plan.id] }).expect(200)).body.data
+    expect(d.suivi.at(-1).commentaire).toContain('Plan toiture.dwg')
+    const fichiers = await readdir(mails)
+    const emls = await Promise.all(fichiers.map((f) => readFile(path.join(mails, f), 'utf8')))
+    const nomCode = Buffer.from('Plan toiture.dwg').toString('base64')
+    expect(emls.some((e) => e.includes('Content-Type: application/pdf') && e.includes(nomCode))).toBe(true)
+    const f = await prisma.pieceLigneDevis.findUniqueOrThrow({ where: { id: plan.id } })
+    await rm(path.join(dossierPiecesLignes(), f.fichier), { force: true })
+    await prisma.pieceLigneDevis.delete({ where: { id: plan.id } })
   })
 })

@@ -89,10 +89,14 @@ const schema = z.object({
   FACTURES_STOCKAGE: z.string().default('data/factures'),
   /** Dossier des PDF de devis envoyés aux clients : à inclure dans les sauvegardes */
   DEVIS_STOCKAGE: z.string().default('data/devis'),
+  /** Dossier des fichiers joints aux lignes des devis (photos, plans…) : à inclure dans les sauvegardes */
+  DEVIS_PIECES_STOCKAGE: z.string().default('data/devis-pieces'),
   /** Dossier des documents des fiches techniciens (titres de séjour, aptitudes…) : à inclure dans les sauvegardes */
   TECHNICIENS_DOCUMENTS_STOCKAGE: z.string().default('data/documents-techniciens'),
   /** Adresse publique du front, pour les liens envoyés par email (invitation, mot de passe oublié). Vide : CORS_ORIGIN. */
   APP_URL: z.string().optional().transform((v) => v || undefined),
+  /** Essai d'un autre rôle par un Admin : on, off ; sans valeur, ouvert partout sauf en production (staging compris) */
+  ESSAI_ROLE: z.enum(['on', 'off']).optional(),
   /** Synchronisation des interventions et chantiers avec Google Agenda : off · google */
   AGENDA_SYNC: z.enum(['off', 'google', 'lecture']).default('off'),
   /** Clé JSON du compte de service Google (contenu du fichier, brut ou en base64) */
@@ -144,3 +148,6 @@ if (parsed.data.ENVOI_MAIL === 'graph' && (!parsed.data.GRAPH_TENANT_ID || !pars
 
 export const env = { ...parsed.data, APP_URL: (parsed.data.APP_URL ?? parsed.data.CORS_ORIGIN).replace(/\/$/, '') }
 export const isProd = env.NODE_ENV === 'production'
+
+/** Un Admin peut-il essayer les autres rôles ? Partout sauf en production, sauf réglage ESSAI_ROLE (staging : adresse « staging ») */
+export const essaiRoleOuvert = () => (env.ESSAI_ROLE ? env.ESSAI_ROLE === 'on' : !isProd || /staging/i.test(env.APP_URL))

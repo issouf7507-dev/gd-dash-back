@@ -6,6 +6,7 @@ import { droitsEffectifs, type AjustementsDroits, type DroitCle } from '@gd/shar
 import type { Role, Utilisateur } from '../generated/prisma/client.ts'
 import { roleLabel } from '../lib/labels.ts'
 import { readSession, SESSION_COOKIE } from '../modules/auth/session.ts'
+import { essaiRoleOuvert } from '../config/env.ts'
 
 /**
  * Exige une session valide. L'utilisateur est relu en base à chaque requête : un compte désactivé est coupé
@@ -15,8 +16,21 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   const session = readSession(req.cookies?.[SESSION_COOKIE])
   const user = session ? await prisma.utilisateur.findUnique({ where: { id: session.userId } }) : null
   if (!user || !user.actif || user.sessionVersion !== session!.version) return next(new UnauthenticatedError())
-  res.locals.user = user
+  res.locals.user = avecEssai(user)
+  res.locals.essaiRole = res.locals.user !== user
   next()
+}
+
+/** Rôle essayé par un Admin (staging) : ses pages et habilitations sont celles du rôle et des fonctions choisis */
+export function avecEssai(user: Utilisateur): Utilisateur {
+  const e = essaiDe(user)
+  if (!e || user.role !== 'ADMIN' || !essaiRoleOuvert()) return user
+  return { ...user, role: e.role, fonctions: e.fonctions, pages: null, droits: null }
+}
+
+export const essaiDe = (u: Pick<Utilisateur, 'essaiRole'>): { role: Role; fonctions: string[] } | null => {
+  const e = u.essaiRole as { role?: Role; fonctions?: string[] } | null
+  return e && typeof e === 'object' && typeof e.role === 'string' ? { role: e.role, fonctions: Array.isArray(e.fonctions) ? e.fonctions : [] } : null
 }
 
 /** La personne a-t-elle cette page (cochée pour elle, ou celles de son rôle) ? */
