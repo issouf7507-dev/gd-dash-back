@@ -17,9 +17,11 @@ const COLONNES = {
   quantite: ['quantite', 'quantites', 'qte', 'qt', 'q', 'qtes'],
   prix: ['pu', 'puht', 'prixunitaire', 'prixunitaireht', 'prixvente', 'prixventeht', 'puhte', 'prixunitairehte', 'prixunitairehteneuros', 'puenht', 'prixuht', 'pvht', 'prix'],
   tva: ['tva', 'tauxtva', 'tauxdetva'],
+  // Type de ligne d'un devis exporté d'ADCI (colonne « T ») : P phase, O ouvrage, T texte
+  nature: ['t', 'type', 'nature', 'typeligne', 'typedeligne'],
 } as const
 type Champ = keyof typeof COLONNES
-export const LIBELLES: Record<Champ, string> = { numero: 'N°', reference: 'Référence', descriptif: 'Désignation', unite: 'Unité', quantite: 'Quantité', prix: 'Prix unitaire', tva: 'TVA' }
+export const LIBELLES: Record<Champ, string> = { numero: 'N°', reference: 'Référence', descriptif: 'Désignation', unite: 'Unité', quantite: 'Quantité', prix: 'Prix unitaire', tva: 'TVA', nature: 'Type de ligne' }
 
 const entete = (s: string) => cle(s.replace(/œ/gi, 'oe').replace(/[€%]/g, ''))
 
@@ -54,6 +56,27 @@ const profondeur = (v: string) => {
   const s = v.trim()
   return /^[A-Z0-9]{1,6}([.\-/][A-Z0-9]{1,6})*[.)]?$/i.test(s) ? s.split(/[.\-/)]/).filter(Boolean).length : null
 }
+/** Type de ligne d'après la colonne « T » (ADCI) ; null si la valeur n'est pas reconnue */
+function natureDe(v: string): LigneDevisSaisie['type'] | null {
+  const c = cle(v)
+  if (['p', 'phase', 'titre', 'chapitre', 'souschapitre', 'sousphase', 'lot'].includes(c)) return 'titre'
+  if (['o', 'ouvrage', 'a', 'article', 'l', 'ligne', 'prestation'].includes(c)) return 'ligne'
+  if (['t', 'texte', 'n', 'note', 'c', 'commentaire', 'nota'].includes(c)) return 'note'
+  return null
+}
+/** Référence d'ADCI qui veut dire « sans référence » */
+const SANS_REFERENCE = /^(std|standard)$/i
+/** Codes TVA d'ADCI, lus au bas du devis : « Taxe de 10 % sur la Valeur Ajoutée (6) » → 6 ↦ 10 */
+function codesTVA(lignes: LigneTableur[]) {
+  const codes = new Map<string, number>()
+  for (const l of lignes)
+    for (const c of l.cellules) {
+      const m = /taxe\s+de\s+([\d.,]+)\s*%.*\((\w+)\)/i.exec(c)
+      const t = m && taux(m[1])
+      if (m && t !== null) codes.set(m[2], t)
+    }
+  return codes
+}
 const TOTAL = /^\s*(sous[\s-]*)?(total|totaux|montant)\b|^\s*(t\.?v\.?a|t\.?t\.?c|h\.?t)\b|^\s*report\b/i
 
 export function lireLignes(fichier: Buffer, tauxTVA: number): ImportLignes {
@@ -64,6 +87,7 @@ export function lireLignes(fichier: Buffer, tauxTVA: number): ImportLignes {
   const lire = (l: LigneTableur, c: Champ) => (col[c] === undefined ? '' : (l.cellules[col[c]] ?? '').trim())
   const lues: (LigneDevisSaisie & { vu: number | null })[] = []
   const illisibles: number[] = []
+  const codes = codesTVA(t.lignes)
   let totaux = 0
   for (const l of t.lignes) {
     const descriptif = lire(l, 'descriptif')
@@ -83,9 +107,12 @@ export function lireLignes(fichier: Buffer, tauxTVA: number): ImportLignes {
     const vu = numero ? profondeur(numero) : null
     // Chiffrée si elle a une unité ou une quantité ; un prix seul est le sous-total d'une phase
     const chiffree = !!unite || (quantite !== null && quantite > 0 && (col.unite === undefined || prix !== null))
-    // Sans numéro dans un tableau numéroté : une précision sur la ligne du dessus
-    const type = chiffree ? 'ligne' : col.numero !== undefined && !numero ? 'note' : 'titre'
-    const reference = type === 'ligne' ? lire(l, 'reference').slice(0, 50) || null : null
+    // Le type donné par le fichier (devis ADCI) l'emporte : une phase y porte une quantité 1 et son sous-total.
+    // Sinon, sans numéro dans un tableau numéroté : une précision sur la ligne du dessus
+    const type = natureDe(lire(l, 'nature')) ?? (chiffree ? 'ligne' : col.numero !== undefined && !numero ? 'note' : 'titre')
+    const ref = lire(l, 'reference').slice(0, 50)
+    const reference = type === 'ligne' && !SANS_REFERENCE.test(ref) ? ref || null : null
+    const tva = lire(l, 'tva')
     lues.push({
       type,
       vu,
@@ -98,7 +125,7 @@ export function lireLignes(fichier: Buffer, tauxTVA: number): ImportLignes {
       heures: 0,
       debourse: 0,
       prixForce: type === 'ligne' && prix ? Math.round(prix * 100) / 100 : null,
-      tauxTVA: taux(lire(l, 'tva')) ?? tauxTVA,
+      tauxTVA: codes.get(tva) ?? taux(tva) ?? tauxTVA,
       detail: null,
     })
   }

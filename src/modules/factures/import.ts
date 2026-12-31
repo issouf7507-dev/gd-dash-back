@@ -148,11 +148,8 @@ export function lireFacturesVente(fichier: Buffer, correspondance: Correspondanc
       ignorer(`${numero} : date de facture absente`)
       continue
     }
-    const ttc = nombre(brute('montantTTC'))
-    if (!ttc) {
-      ignorer(`${numero} : montant TTC nul ou absent`)
-      continue
-    }
+    // Montant TTC vide ou nul dans ADCI : la facture est reprise à 0 € (rien à encaisser), pas écartée
+    const ttc = nombre(brute('montantTTC')) ?? 0
     vus.set(numero, l.numero)
 
     const echeance = dateExcel(brute('echeance'))

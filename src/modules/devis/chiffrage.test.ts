@@ -154,6 +154,21 @@ describe('Enregistrement', () => {
     await prisma.ouvrage.deleteMany({ where: { code: 'XLS-1' } })
   })
 
+  it('propose les lignes des autres devis, et les remet aux prix du jour', async () => {
+    await prisma.ouvrage.deleteMany({ where: { code: 'PCE-1' } })
+    await prisma.ouvrage.create({ data: { code: 'PCE-1', designation: 'Connu', descriptif: '', debourseSec: 80, heures: 1 } })
+    const chercher = async (q: string, sauf = '') => (await agents.adci.get('/api/devis-chiffrage/pieces').query({ q, sauf }).expect(200)).body.data
+    expect(await chercher('chiffrage-1 rennes courette')).toMatchObject([{ id, numero: NUMERO, client: 'CLIENT CHIFFRAGE', nbLignes: 1 }])
+    expect(await chercher('chiffrage-1 introuvable')).toEqual([])
+    expect(await chercher('chiffrage-1', id)).toEqual([])
+    await agents.sansPrix.get('/api/devis-chiffrage/pieces').expect(403)
+    const lignes = [ligne({ reference: 'PCE-1', descriptif: 'Texte du devis', quantite: 3, debourse: 50, prixForce: 90 }), ligne({ prixForce: 40 })]
+    const r = (await agents.adci.post('/api/devis-chiffrage/actualiser-lignes').send({ lignes }).expect(200)).body.data
+    expect(r.connus).toBe(1)
+    expect(r.lignes).toMatchObject([{ descriptif: 'Texte du devis', quantite: 3, debourse: 80, heures: 1, prixForce: null }, { prixForce: 40, debourse: 0 }])
+    await prisma.ouvrage.deleteMany({ where: { code: 'PCE-1' } })
+  })
+
   it('garde les niveaux des phases et les sauts de page', async () => {
     const majLe = (await lire()).chiffrage.majLe
     const lignes = [

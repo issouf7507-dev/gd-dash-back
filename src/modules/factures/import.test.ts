@@ -75,12 +75,13 @@ const envoyer = (agent: ReturnType<typeof request.agent>, chemin: string) =>
 describe('lecture du fichier', () => {
   it('situation, règlement, délai et infos du chantier à créer', () => {
     const { lignes, erreurs } = lireFacturesVente(FICHIER)
-    expect(lignes.map((l) => l.numero)).toEqual(['FGD26-12004', 'FGD26-12001', 'FGD26-11100', 'AGD26-0091', 'FGD26-09000'])
+    expect(lignes.map((l) => l.numero)).toEqual(['FGD26-12004', 'FGD26-12001', 'FGD26-11100', 'AGD26-0091', 'FGD26-09000', 'FGD26-12002'])
     expect(erreurs.map((e) => e.message)).toEqual([
-      'FGD26-12002 : montant TTC nul ou absent',
       'FGD26-12004 déjà présente ligne 2 : ligne ignorée',
     ])
-    const [chantier, acompte, sav, avoir, annulee] = lignes
+    const [chantier, acompte, sav, avoir, annulee, sansMontant] = lignes
+    // TTC à 0 dans ADCI : reprise à 0 €, rien à encaisser
+    expect(sansMontant).toMatchObject({ montantTTC: 0, regle: 0, situation: 'Facture' })
     // Annulée dans ADCI : reprise comme annulée, sans règlement
     expect(annulee).toMatchObject({ annulee: true, statutOrigine: 'Annulée', regle: 0 })
     expect(chantier).toMatchObject({ annulee: false, statutOrigine: 'Validée', etablissement: 'G.D. COUVERTURE' })
@@ -101,7 +102,7 @@ describe('POST /api/factures/import', () => {
 
   it('simulation : rien n’est écrit', async () => {
     const res = await envoyer(adci, '/api/factures/import?simulation=1').expect(200)
-    expect(res.body.data).toMatchObject({ simulation: true, total: 7, crees: 5, misAJour: 0, ignores: 2 })
+    expect(res.body.data).toMatchObject({ simulation: true, total: 7, crees: 6, misAJour: 0, ignores: 1 })
     expect(res.body.data.notes.join(' ')).toContain('aucun chantier n’est créé')
     expect(await prisma.facture.count()).toBe(0)
     expect(await prisma.chantier.count()).toBe(1)
@@ -109,7 +110,7 @@ describe('POST /api/factures/import', () => {
 
   it('import : factures créées, rattachées à leur chantier s’il existe, sans créer de chantier', async () => {
     const res = await envoyer(adci, '/api/factures/import').expect(200)
-    expect(res.body.data).toMatchObject({ simulation: false, crees: 5 })
+    expect(res.body.data).toMatchObject({ simulation: false, crees: 6 })
     expect(await prisma.chantier.count()).toBe(1)
 
     const liste = (await adci.get('/api/factures').expect(200)).body.data as Record<string, unknown>[]
@@ -138,11 +139,11 @@ describe('POST /api/factures/import', () => {
     expect(res.body.data).toMatchObject({ crees: 0, misAJour: 1 })
     const reglements = await prisma.reglement.findMany({ where: { facture: { numero: 'FGD26-12001' } }, orderBy: { createdAt: 'asc' } })
     expect(reglements.map((r) => Number(r.montant))).toEqual([370.68])
-    expect(await prisma.facture.count()).toBe(5)
+    expect(await prisma.facture.count()).toBe(6)
 
     // Le premier fichier (plus ancien) remettrait le règlement d'alors : seule cette facture change
     const encore = await envoyer(adci, '/api/factures/import?simulation=1').expect(200)
-    expect(encore.body.data).toMatchObject({ crees: 0, misAJour: 1, inchanges: 4 })
+    expect(encore.body.data).toMatchObject({ crees: 0, misAJour: 1, inchanges: 5 })
     expect(encore.body.data.ecarts.reglements).toEqual(['FGD26-12001'])
   })
 
