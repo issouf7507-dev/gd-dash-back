@@ -293,6 +293,8 @@ model Utilisateur {
   emailSecondaire String?      @unique @db.VarChar(191)
   /// Null tant que l'utilisateur n'a pas défini son mot de passe (invitation)
   passwordHash    String?      @db.VarChar(255)
+  /// Admin qui essaie un autre rôle (staging) : { role, fonctions } appliqués à ses requêtes à la place des siens
+  essaiRole       Json?
   role            Role
   actif           Boolean      @default(true)
   /// Incrémentée à chaque changement de mot de passe : les sessions ouvertes avant sont refusées
@@ -2807,6 +2809,19 @@ enum NatureLigneOuvrage {
 
 /// Sous-détail d'un ouvrage. Un sous-ouvrage (nature OUVRAGE) garde sa propre copie des lignes, avec leurs prix.
 /// Phase enregistrée (reprise de l'ADCI ou gardée depuis un devis) : son contenu s'ajoute en un clic à un devis
+/// Bibliothèque des textes types des devis (nota, conditions) : reprise de Solutions BTP
+model TexteModele {
+  id          String   @id @default(cuid())
+  code        String   @unique @db.VarChar(50)
+  designation String   @db.VarChar(300)
+  /// Texte simple, retours à la ligne gardés
+  contenu     String   @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("textes_modeles")
+}
+
 model PhaseModele {
   id          String    @id @default(cuid())
   code        String    @unique @db.VarChar(50)
@@ -2908,10 +2923,27 @@ model DevisLigne {
   tauxTVA     Decimal        @default(10) @db.Decimal(5, 2)
   /// Sous-détail de l'ouvrage à la date de l'ajout
   detail      Json?
+  /// Fichiers joints à la ligne : [{ id, nom, type, taille }] (PieceLigneDevis) ; les images s'impriment sous la ligne
+  pieces      Json?
 
   @@index([chiffrageId, ordre])
   @@index([reference])
   @@map("devis_lignes")
+}
+
+/// Fichier joint à une ligne de devis (dans DEVIS_PIECES_STOCKAGE). Sans lien vers la ligne : les lignes sont
+/// réécrites à chaque enregistrement, elles gardent la liste de leurs fichiers (DevisLigne.pieces).
+model PieceLigneDevis {
+  id          String   @id @default(cuid())
+  /// Nom d'origine du fichier, affiché et proposé au téléchargement
+  nom         String   @db.VarChar(255)
+  type        String   @db.VarChar(100)
+  taille      Int
+  fichier     String   @db.VarChar(255)
+  ajouteParId String?
+  createdAt   DateTime @default(now())
+
+  @@map("pieces_lignes_devis")
 }
 
 /// PDF d'un devis envoyé au client par mail (fichier dans DEVIS_STOCKAGE)

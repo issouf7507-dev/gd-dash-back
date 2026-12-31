@@ -1,12 +1,13 @@
-import type { Devis, Prisma, SuiviDevis } from '../../generated/prisma/client.ts'
+import type { Devis, DevisChiffrage, Prisma, SuiviDevis } from '../../generated/prisma/client.ts'
 import { categorie, origineDevis, typeDevis, planification, relanceDevis, resultatDevis, statutADCI, statutConducteur, typeSuiviDevis } from '../../lib/labels.ts'
 import { siteDto } from '../../lib/site.ts'
 
 const isoDate = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null)
 
-/** Historique du devis (validation, envoi, relances), du plus ancien au plus récent, avec son auteur */
+/** Historique du devis (validation, envoi, relances), du plus ancien au plus récent, avec son auteur, et l'en-tête de son chiffrage */
 export const AVEC_SUIVI = {
   suivi: { orderBy: { date: 'asc' }, include: { auteur: { select: { prenom: true, nom: true } } } },
+  chiffrage: { select: { objet: true, references: true, date: true, dossier: true } },
 } satisfies Prisma.DevisInclude
 
 type Suivi = SuiviDevis & { auteur: { prenom: string; nom: string } | null }
@@ -23,8 +24,25 @@ const toSuiviDto = (s: Suivi) => ({
   erreur: s.erreur,
 })
 
+type EnTete = Pick<DevisChiffrage, 'objet' | 'references' | 'date' | 'dossier'>
+
+/** En-tête du devis chiffré dans GKF, pour la liste (sans aucun prix) */
+function toChiffre(c: EnTete) {
+  const dossier = (c.dossier ?? {}) as Record<string, unknown>
+  const texte = (k: string) => (typeof dossier[k] === 'string' && dossier[k] ? dossier[k] : null)
+  return {
+    objet: c.objet,
+    references: c.references,
+    date: c.date.toISOString().slice(0, 10),
+    limiteQuestions: texte('limiteQuestions'),
+    remiseOffre: texte('remiseOffre'),
+    numeroMarche: texte('numeroMarche'),
+    numeroEngagement: texte('numeroEngagement'),
+  }
+}
+
 /** Devis au format du front (@gd/shared/types), avec les champs ajoutés par l'import mail. Sans historique chargé : [] (devis tout juste créé). */
-export function toDevisDto(d: Devis & { suivi?: Suivi[] }) {
+export function toDevisDto(d: Devis & { suivi?: Suivi[]; chiffrage?: EnTete | null }) {
   return {
     id: d.id,
     numero: d.numero,
@@ -62,6 +80,8 @@ export function toDevisDto(d: Devis & { suivi?: Suivi[] }) {
     valideParId: d.valideParId,
     valideLe: d.valideLe?.toISOString() ?? null,
     envoyeLe: isoDate(d.envoyeLe),
+    creeLe: isoDate(d.createdAt),
+    chiffre: d.chiffrage ? toChiffre(d.chiffrage) : null,
     suivi: (d.suivi ?? []).map(toSuiviDto),
   }
 }
