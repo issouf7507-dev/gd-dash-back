@@ -3,13 +3,19 @@
 // Sur la base gd_test.
 import { randomUUID } from 'node:crypto'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../../app.ts'
 import { Categorie, Planification, Role, TypeClient, TypeIntervenant } from '../../generated/prisma/client.ts'
 import { chiffrer } from '../../lib/chiffrement.ts'
 import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { effacerMedias, jourParis } from './routes.ts'
+
+// Le test pointe des arrivées « il y a 3 h » et compte les heures du jour : à 1 h du matin elles tomberaient la veille.
+// L'horloge est donc mise à midi (heure de Paris) du jour, et continue d'avancer.
+vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true })
+vi.setSystemTime(new Date(`${jourParis()}T11:00:00Z`))
+afterAll(() => vi.useRealTimers())
 
 if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests doivent tourner sur la base gd_test')
 

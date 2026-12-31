@@ -2806,6 +2806,25 @@ enum NatureLigneOuvrage {
 }
 
 /// Sous-détail d'un ouvrage. Un sous-ouvrage (nature OUVRAGE) garde sa propre copie des lignes, avec leurs prix.
+/// Phase enregistrée (reprise de l'ADCI ou gardée depuis un devis) : son contenu s'ajoute en un clic à un devis
+model PhaseModele {
+  id          String    @id @default(cuid())
+  code        String    @unique @db.VarChar(50)
+  designation String    @db.VarChar(300)
+  famille     String?   @db.VarChar(60)
+  /// LignePhase[] : références et quantités des ouvrages, sous-phases, textes
+  lignes      Json
+  /// Lignes sans texte ni référence dans l'ADCI, non reprises
+  sansTexte   Int       @default(0)
+  /// Enregistrée depuis GKF
+  modifieLe   DateTime?
+  modifiePar  String?   @db.VarChar(191)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@map("phases_modeles")
+}
+
 model OuvrageLigne {
   id          String             @id @default(cuid())
   ouvrageId   String
@@ -2873,6 +2892,10 @@ model DevisLigne {
   chiffrage   DevisChiffrage @relation(fields: [chiffrageId], references: [id], onDelete: Cascade)
   ordre       Int
   type        TypeLigneDevis @default(LIGNE)
+  /// Profondeur dans les phases, 1 à la racine (null : devis d'avant les phases, déduite du type)
+  niveau      Int?
+  /// Commence une nouvelle page sur le devis imprimé
+  sautPage    Boolean        @default(false)
   /// Code de l'ouvrage (null : titre ou ligne libre)
   reference   String?        @db.VarChar(50)
   descriptif  String         @db.Text

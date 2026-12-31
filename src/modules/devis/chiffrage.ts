@@ -5,20 +5,22 @@ import {
   calculerDevis,
   DOSSIER_DEVIS_VIDE,
   MODELE_DEVIS_DEFAUT,
+  NIVEAU_MAX,
   REGLAGE_MODELE_DEVIS,
   type ChiffrageSaisie,
   type DossierDevis,
   type FicheChiffrage,
   type LigneDevis,
+  type LigneDevisSaisie,
   type ModeleDevis,
   type TypeLigneDevis as TypeLigne,
 } from '@gd/shared/devis-chiffrage'
 import { TAUX_TVA } from '@gd/shared/lignes-facture'
 import type { OuvrageLigneDetail } from '@gd/shared/ouvrages'
-import { Router } from 'express'
+import express, { Router } from 'express'
 import { z } from 'zod'
 import { Prisma, StatutADCI, TypeLigneDevis, type Utilisateur } from '../../generated/prisma/client.ts'
-import { ConflictError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { voitCouts, voitMarges } from '../../lib/confidentiel.ts'
 import { Role } from '../../lib/labels.ts'
 import { dansPerimetre } from '../../lib/perimetre.ts'
@@ -27,7 +29,9 @@ import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
 import { requireAuth, requirePage, requireRole } from '../../middleware/auth.ts'
 import { validate } from '../../middleware/validate.ts'
+import { lireDetail } from '../ouvrages/routes.ts'
 import { AVEC_SUIVI, toDevisDto } from './dto.ts'
+import { LIGNES_MAX, lireLignes } from './import-lignes.ts'
 
 export const chiffrageRouter = Router()
 chiffrageRouter.use(requireAuth, requirePage('devis'))
@@ -42,7 +46,7 @@ const AVANT_VALIDATION: StatutADCI[] = [StatutADCI.NON_TRAITE, StatutADCI.EN_COU
  * Pourquoi cette personne ne peut pas modifier le chiffrage (null : elle peut). Un devis reste modifiable à toutes
  * ses étapes, même validé ou déjà envoyé : il ne revient jamais en arrière, on le renvoie au besoin.
  */
-function verrouDe(u: Utilisateur): string | null {
+export function verrouDe(u: Utilisateur): string | null {
   if (!ECRIVAINS.includes(u.role)) return 'Votre rôle permet de lire le chiffrage, pas de le modifier'
   if (!voitPrix(u)) return 'Le chiffrage se modifie avec l’habilitation « Marges et déboursés » ou « Coûts et coefficients »'
   return null
@@ -62,7 +66,7 @@ const ligneTexte = (max: number) => z.string().trim().max(max, `${max} caractèr
 // Modèle enregistré avant l'ajout de la banque et du règlement : valeurs d'origine
 const modeleSchema = z.object({ banque: ligneTexte(100).default(MODELE_DEVIS_DEFAUT.banque), reglement: ligneTexte(150).default(MODELE_DEVIS_DEFAUT.reglement), coefFraisGeneraux: coef, coefMarge: coef, tauxTVA: taux, validiteMois, introduction: long, conditions: long })
 
-async function lireModele(): Promise<ModeleDevis> {
+export async function lireModele(): Promise<ModeleDevis> {
   const r = await prisma.reglage.findUnique({ where: { cle: REGLAGE_MODELE_DEVIS } })
   const lu = modeleSchema.safeParse(r?.valeur)
   return lu.success ? lu.data : MODELE_DEVIS_DEFAUT
@@ -79,6 +83,46 @@ chiffrageRouter.put('/modele', requireRole(Role.DIRECTION, Role.ADMIN), validate
   await prisma.reglage.upsert({ where: { cle: REGLAGE_MODELE_DEVIS }, create: { cle: REGLAGE_MODELE_DEVIS, valeur: { ...valeur } }, update: { valeur: { ...valeur } } })
   await prisma.auditLog.create({ data: { userId: res.locals.user!.id, action: 'UPDATE', entite: 'reglage', entiteId: REGLAGE_MODELE_DEVIS, changements: { valeur: { ...valeur } } } })
   ok(res, valeur)
+})
+
+/** Lignes dont la référence est dans la bibliothèque : heures, déboursé et sous-détail du jour ; texte et unité s'ils manquent */
+export async function completerOuvrages(lignes: LigneDevisSaisie[], u: Utilisateur): Promise<{ lignes: LigneDevisSaisie[]; connus: number }> {
+  const codes = [...new Set(lignes.flatMap((l) => l.reference ?? []))]
+  const trouves = await prisma.ouvrage.findMany({ where: { code: { in: codes } }, select: { id: true } })
+  const ouvrages = new Map((await Promise.all(trouves.map((o) => lireDetail(o.id, u)))).map((o) => [o.code.toUpperCase(), o]))
+  return {
+    connus: ouvrages.size,
+    lignes: lignes.map((l) => {
+      const o = l.reference && ouvrages.get(l.reference.toUpperCase())
+      return o ? { ...l, descriptif: l.descriptif || o.descriptif || o.designation, unite: l.unite ?? o.unite, heures: o.heures, debourse: o.debourseSec ?? 0, detail: o.lignes } : l
+    }),
+  }
+}
+
+/**
+ * Lignes d'un classeur Excel, proposées sans rien enregistrer. Une référence connue de la bibliothèque apporte le déboursé et
+ * le sous-détail de l'ouvrage ; la désignation, la quantité et le prix du fichier l'emportent.
+ */
+chiffrageRouter.post('/lire-excel', express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+  const u = res.locals.user!
+  const verrou = verrouDe(u)
+  if (verrou) throw new ForbiddenError(verrou)
+  const r = lireLignes(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), (await lireModele()).tauxTVA)
+  const { lignes, connus } = await completerOuvrages(r.lignes, u)
+  r.lignes = lignes
+  if (connus) r.avertissements.unshift(`${connus} ouvrage${connus > 1 ? 's' : ''} de la bibliothèque reconnu${connus > 1 ? 's' : ''} par ${connus > 1 ? 'leur' : 'sa'} référence.`)
+  ok(res, r)
+})
+
+/** Prix d'achat du jour des articles de la bibliothèque (prix d'achat, sinon PAMP) ; un article inconnu ou sans prix est absent */
+chiffrageRouter.post('/prix-articles', validate({ body: z.object({ references: z.array(z.string().max(50)).max(2000) }) }), async (_req, res) => {
+  const verrou = verrouDe(res.locals.user!)
+  if (verrou) throw new ForbiddenError(verrou)
+  const articles = await prisma.article.findMany({ where: { code: { in: (res.locals.body as { references: string[] }).references } }, select: { code: true, prixAchat: true, pamp: true } })
+  ok(res, Object.fromEntries(articles.flatMap((a) => {
+    const prix = Number(a.prixAchat) > 0 ? Number(a.prixAchat) : Number(a.pamp)
+    return prix > 0 ? [[a.code.toUpperCase(), prix]] : []
+  })))
 })
 
 // ─── Lecture ─────────────────────────────────────────────────
@@ -134,6 +178,8 @@ async function lireFiche(id: string, u: Utilisateur): Promise<FicheChiffrage> {
   const k = c && { coefFraisGeneraux: Number(c.coefFraisGeneraux), coefMarge: Number(c.coefMarge) }
   const lignes = (c?.lignes ?? []).map((l): LigneDevis & { detail: OuvrageLigneDetail[] | null } => ({
     type: typeDe(l.type),
+    niveau: l.niveau,
+    sautPage: l.sautPage,
     reference: l.reference,
     descriptif: l.descriptif,
     unite: l.unite,
@@ -187,7 +233,6 @@ chiffrageRouter.get('/:id', validate({ params: idParams }), async (_req, res) =>
 
 // ─── Écriture ────────────────────────────────────────────────
 
-const LIGNES_MAX = 300
 const nombre = (max: number, decimales = 1e4) =>
   z
     .number({ error: 'Nombre attendu' })
@@ -220,6 +265,8 @@ const detailSchema: z.ZodType<OuvrageLigneDetail> = z.lazy(() =>
 const ligneSchema = z
   .object({
     type: z.enum(['titre', 'sousTitre', 'ligne', 'note']),
+    niveau: z.number().int().min(1).max(NIVEAU_MAX).nullable().default(null),
+    sautPage: z.boolean().default(false),
     reference: texteOuNull(50),
     descriptif: z.string().trim().min(1, 'Texte à renseigner sur chaque ligne').max(5000, '5 000 caractères au plus'),
     unite: texteOuNull(20),
