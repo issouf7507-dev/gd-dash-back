@@ -1,4 +1,5 @@
 // Chiffrage d'un devis, sur la base gd_test : calcul, enregistrement, montant du devis, verrou et masquage.
+import { classeur } from '../../lib/classeur-test.ts'
 import { calculerDevis, DOSSIER_DEVIS_VIDE, finValidite, MODELE_DEVIS_DEFAUT, REGLAGE_MODELE_DEVIS, type LigneDevis } from '@gd/shared/devis-chiffrage'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -141,6 +142,34 @@ describe('Enregistrement', () => {
     const t = (await agents.adci.put(`/api/devis-chiffrage/${id}`).send(saisie({ majLe: r.fiche.chiffrage.majLe, lignes: [] })).expect(200)).body.data
     expect(t.devis.montantHT).toBe(500)
     await agents.adci.put(`/api/devis-chiffrage/${id}`).send(saisie({ majLe: t.fiche.chiffrage.majLe, lignes: [ligne({ debourse: 100 })] })).expect(200)
+  })
+
+  it('lit un classeur Excel sans rien enregistrer, et complète les ouvrages connus', async () => {
+    await prisma.ouvrage.deleteMany({ where: { code: 'XLS-1' } })
+    await prisma.ouvrage.create({ data: { code: 'XLS-1', designation: 'Ouvrage connu', descriptif: '', prixVente: 0, debourseSec: 50, heures: 0.5, empreinte: '' } as never })
+    const f = classeur([['N°', 'Référence', 'Désignation', 'U', 'Qté'], ['1', '', 'Lot', '', ''], ['1.1', 'xls-1', 'Du fichier', 'M2', 3]])
+    const lireF = (a: typeof agents.adci) => a.post('/api/devis-chiffrage/lire-excel').set('Content-Type', 'application/octet-stream').send(f)
+    const r = (await lireF(agents.adci).expect(200)).body.data
+    expect(r.lignes[1]).toMatchObject({ niveau: 2, reference: 'xls-1', descriptif: 'Du fichier', quantite: 3, debourse: 50, heures: 0.5, prixForce: null })
+    await prisma.ouvrage.deleteMany({ where: { code: 'XLS-1' } })
+  })
+
+  it('garde les niveaux des phases et les sauts de page', async () => {
+    const majLe = (await lire()).chiffrage.majLe
+    const lignes = [
+      { ...titre('Lot'), niveau: 1 },
+      { ...t('sousTitre', 'Bâtiment A'), niveau: 2 },
+      { ...t('sousTitre', 'Dépose'), niveau: 3 },
+      { ...ligne({ debourse: 100 }), niveau: 4 },
+      { ...t('sousTitre', 'Bâtiment B'), niveau: 2, sautPage: true },
+      { ...ligne({ debourse: 100 }), niveau: 2 },
+    ]
+    const c = (await agents.adci.put(`/api/devis-chiffrage/${id}`).send(saisie({ majLe, lignes })).expect(200)).body.data.fiche.chiffrage
+    expect(c.lignes.map((l: { numero: string; niveau: number; sautPage: boolean }) => [l.numero, l.niveau, l.sautPage])).toEqual([
+      ['1', 1, false], ['1.1', 2, false], ['1.1.1', 3, false], ['1.1.1.1', 4, false], ['1.2', 2, true], ['1.3', 2, false],
+    ])
+    expect(c.lignes[0].montant).toBe(516)
+    await agents.adci.put(`/api/devis-chiffrage/${id}`).send(saisie({ majLe: c.majLe, lignes: [ligne({ debourse: 100 })] })).expect(200)
   })
 
   it('garde le dossier (marché, financier, contacts, dates clés) et ignore les contacts d’un autre client', async () => {

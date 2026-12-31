@@ -15,6 +15,7 @@ import type { InfosImport } from '../factures/import.ts'
 import { detecterType, lireArticles, lireContacts, lireReglements, lireRelances } from './lecture.ts'
 import { rapportEcart, TYPES_ECART } from './ecart.ts'
 import { importerOuvrages } from '../ouvrages/import.ts'
+import { importerPhases } from '../phases/routes.ts'
 import { trouverPersonne } from '../chantiers/import.ts'
 import { NotFoundError, ValidationError } from '../../lib/app-error.ts'
 import { validate } from '../../middleware/validate.ts'
@@ -32,7 +33,7 @@ const liste = (noms: Iterable<string>, max = 15) => {
 
 /** Ce que contient déjà la base, pour suivre l'avancement de la reprise */
 repriseRouter.get('/etat', async (_req, res) => {
-  const [clients, contacts, chantiers, devis, interventions, factures, reglements, articles, ouvrages] = await Promise.all([
+  const [clients, contacts, chantiers, devis, interventions, factures, reglements, articles, ouvrages, phases] = await Promise.all([
     prisma.client.count(),
     prisma.contact.count(),
     prisma.chantier.count(),
@@ -42,8 +43,9 @@ repriseRouter.get('/etat', async (_req, res) => {
     prisma.reglement.count(),
     prisma.article.count(),
     prisma.ouvrage.count(),
+    prisma.phaseModele.count(),
   ])
-  ok(res, { clients, contacts, chantiers, devis, interventions, factures, reglements, articles, ouvrages })
+  ok(res, { clients, contacts, chantiers, devis, interventions, factures, reglements, articles, ouvrages, phases })
 })
 
 /** Type de l'export d'après son en-tête (null : non reconnu) */
@@ -292,6 +294,11 @@ repriseRouter.post('/articles', fichierBrut, async (req, res) => {
 /** Bibliothèque des ouvrages, avec leur sous-détail (feuilles « Ouvrages » et « Décomposition ») */
 repriseRouter.post('/ouvrages', fichierBrut, async (req, res) => {
   ok(res, await importerOuvrages(corps(req), req.query.simulation === '1'))
+})
+
+/** Phases enregistrées dans l'ADCI, avec leurs ouvrages */
+repriseRouter.post('/phases', fichierBrut, async (req, res) => {
+  ok(res, await importerPhases(corps(req), req.query.simulation === '1'))
 })
 
 // ─── Rapport d'écart ADCI / GKF ──────────────────────────────

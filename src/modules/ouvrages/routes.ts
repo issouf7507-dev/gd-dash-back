@@ -145,7 +145,7 @@ ouvragesRouter.get('/aide', requireDroit('couts'), async (_req, res) => {
   ok(res, r)
 })
 
-async function lireDetail(id: string, u: Utilisateur | undefined): Promise<OuvrageDetail> {
+export async function lireDetail(id: string, u: Utilisateur | undefined): Promise<OuvrageDetail> {
   const o = await prisma.ouvrage.findUnique({ where: { id }, include: { lignes: { orderBy: { ordre: 'asc' } } } })
   if (!o) throw new NotFoundError('Ouvrage introuvable')
   const prix = voitMarges(u) || voitCouts(u)
