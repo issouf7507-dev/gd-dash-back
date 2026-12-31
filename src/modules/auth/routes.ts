@@ -2,14 +2,21 @@ import { Router } from 'express'
 import rateLimit from 'express-rate-limit'
 import { z } from 'zod'
 import { env } from '../../config/env.ts'
-import { AppError, NotFoundError, UnauthenticatedError } from '../../lib/app-error.ts'
+import { AppError, ForbiddenError, NotFoundError, UnauthenticatedError } from '../../lib/app-error.ts'
 import { envoiParServeur, envoyerMail } from '../../lib/envoi-mail.ts'
 import { consommerJeton, creerJeton, lienMotDePasse, lireJeton } from '../../lib/jetons.ts'
 import { logger } from '../../lib/logger.ts'
 import { hashPassword, PASSWORD_RULE, PASSWORD_RULE_MESSAGE, verifyPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
 import { ok } from '../../lib/response.ts'
-import { requireAuth } from '../../middleware/auth.ts'
+import { avecEssai, essaiDe, requireAuth } from '../../middleware/auth.ts'
+import { essaiRoleOuvert } from '../../config/env.ts'
+import { FONCTION_CLES } from '@gd/shared/profils'
+import { ROLES } from '@gd/shared/types'
+import { Role, roleKey, roleLabel } from '../../lib/labels.ts'
+import { Prisma, type Utilisateur } from '../../generated/prisma/client.ts'
+
+const DbNull = Prisma.DbNull
 import { validate } from '../../middleware/validate.ts'
 import { toUtilisateurDto } from '../utilisateurs/dto.ts'
 import { closeSession, openSession, readSession, SESSION_COOKIE } from './session.ts'
@@ -45,7 +52,7 @@ authRouter.post('/login', loginLimiter, validate({ body: loginSchema }), async (
   // Même message quel que soit le cas (email inconnu, mauvais mot de passe, compte désactivé)
   if (!user || !valid || !user.actif) throw new UnauthenticatedError('Email ou mot de passe incorrect')
   openSession(res, user, seSouvenir)
-  ok(res, toUtilisateurDto(user))
+  ok(res, compte(user))
 })
 
 authRouter.post('/logout', (_req, res) => {
@@ -53,8 +60,45 @@ authRouter.post('/logout', (_req, res) => {
   ok(res, { deconnecte: true })
 })
 
-authRouter.get('/me', requireAuth, (_req, res) => {
-  ok(res, toUtilisateurDto(res.locals.user!))
+/**
+ * Compte de la personne connectée, avec le rôle essayé s'il y en a un. `essai` : l'Admin peut essayer les autres rôles
+ * (staging), et celui qu'il essaie.
+ */
+function compte(u: Utilisateur) {
+  const e = essaiDe(u)
+  const admin = u.role === Role.ADMIN && essaiRoleOuvert()
+  return {
+    ...toUtilisateurDto(avecEssai(u)),
+    essai: admin ? { disponible: true, role: e ? roleLabel(e.role) : null, fonctions: e?.fonctions ?? [] } : null,
+  }
+}
+
+authRouter.get('/me', requireAuth, async (_req, res) => {
+  ok(res, compte(await prisma.utilisateur.findUniqueOrThrow({ where: { id: res.locals.user!.id } })))
+})
+
+// ─── Essai d'un autre rôle (Admin, hors production) ──────────
+// L'Admin voit et utilise l'application comme le rôle choisi (pages, habilitations, contrôles de l'API), jusqu'à son retour.
+
+const essaiSchema = z.object({ role: z.enum(ROLES), fonctions: z.array(z.enum(FONCTION_CLES)).max(10).default([]) })
+
+const adminReel = async (id: string) => {
+  const u = await prisma.utilisateur.findUniqueOrThrow({ where: { id } })
+  if (u.role !== Role.ADMIN || !essaiRoleOuvert()) throw new ForbiddenError('Réservé à l’Admin, hors production')
+  return u
+}
+
+authRouter.put('/essai-role', requireAuth, validate({ body: essaiSchema }), async (_req, res) => {
+  const u = await adminReel(res.locals.user!.id)
+  const v = res.locals.body as z.infer<typeof essaiSchema>
+  const essai = roleKey(v.role) === Role.ADMIN && !v.fonctions.length ? null : { role: roleKey(v.role), fonctions: v.fonctions }
+  const maj = await prisma.utilisateur.update({ where: { id: u.id }, data: { essaiRole: essai ?? DbNull } })
+  ok(res, compte(maj))
+})
+
+authRouter.delete('/essai-role', requireAuth, async (_req, res) => {
+  const u = await adminReel(res.locals.user!.id)
+  ok(res, compte(await prisma.utilisateur.update({ where: { id: u.id }, data: { essaiRole: DbNull } })))
 })
 
 // Première connexion avec un mot de passe provisoire : la personne le garde (corps vide) ou en choisit un autre.
@@ -73,7 +117,7 @@ authRouter.post('/premiere-connexion', requireAuth, validate({ body: premiereCon
   })
   // La session rouverte garde le choix « Se souvenir de moi » de la connexion
   if (motDePasse) openSession(res, user, readSession(req.cookies?.[SESSION_COOKIE])?.souvenir)
-  ok(res, toUtilisateurDto(user))
+  ok(res, compte(user))
 })
 
 // ─── Mot de passe oublié, invitation ─────────────────────────
@@ -128,5 +172,5 @@ authRouter.post('/definir-mot-de-passe', jetonLimiter, validate({ body: definirS
     data: { passwordHash: await hashPassword(motDePasse), sessionVersion: { increment: 1 } },
   })
   openSession(res, user)
-  ok(res, toUtilisateurDto(user))
+  ok(res, compte(user))
 })

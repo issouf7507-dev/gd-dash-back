@@ -7,6 +7,9 @@ import { createApp } from '../../app.ts'
 import { Role, StatutADCI } from '../../generated/prisma/client.ts'
 import { hashPassword } from '../../lib/password.ts'
 import { prisma } from '../../lib/prisma.ts'
+import { rm } from 'node:fs/promises'
+import path from 'node:path'
+import { dossierPiecesLignes } from './pieces-lignes.ts'
 
 if (!process.env.DATABASE_URL?.includes('/gd_test')) throw new Error('Les tests doivent tourner sur la base gd_test')
 
@@ -184,6 +187,33 @@ describe('Enregistrement', () => {
       ['1', 1, false], ['1.1', 2, false], ['1.1.1', 3, false], ['1.1.1.1', 4, false], ['1.2', 2, true], ['1.3', 2, false],
     ])
     expect(c.lignes[0].montant).toBe(516)
+    await agents.adci.put(`/api/devis-chiffrage/${id}`).send(saisie({ majLe: c.majLe, lignes: [ligne({ debourse: 100 })] })).expect(200)
+  })
+
+  it('joint des fichiers aux lignes : dépôt, enregistrement, relecture et téléchargement', async () => {
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8cfc0f01f0005000201a0e0c1b10000000049454e44ae426082', 'hex')
+    const depot = (a: Agent, nom: string, corps: Buffer) => a.post('/api/devis-chiffrage/fichiers-ligne').set('X-Nom-Fichier', encodeURIComponent(nom)).set('Content-Type', 'application/octet-stream').send(corps)
+    const photo = (await depot(agents.adci, 'Toiture côté rue.png', png).expect(201)).body.data
+    expect(photo).toMatchObject({ nom: 'Toiture côté rue.png', type: 'image/png', taille: png.length })
+    // Format refusé, et rôle qui ne chiffre pas
+    await depot(agents.adci, 'script.exe', png).expect(400)
+    await depot(agents.affaires, 'photo.png', png).expect(403)
+
+    const majLe = (await lire()).chiffrage.majLe
+    // Un identifiant inconnu est retiré ; le nom vient de la base, pas du navigateur
+    const lignes = [ligne({ debourse: 100, pieces: [{ ...photo, nom: 'autre.png' }, { id: 'inconnu', nom: 'x.png', type: 'image/png', taille: 1 }] })]
+    const c = (await agents.adci.put(`/api/devis-chiffrage/${id}`).send(saisie({ majLe, lignes })).expect(200)).body.data.fiche.chiffrage
+    expect(c.lignes[0].pieces).toEqual([photo])
+    expect((await lire()).chiffrage.lignes[0].pieces).toEqual([photo])
+
+    const f = await agents.adci.get(`/api/devis-chiffrage/fichiers-ligne/${photo.id}`).expect(200)
+    expect(f.headers['content-type']).toBe('image/png')
+    expect(Buffer.compare(f.body as Buffer, png)).toBe(0)
+    await agents.adci.get('/api/devis-chiffrage/fichiers-ligne/inconnu').expect(404)
+
+    const p = await prisma.pieceLigneDevis.findUniqueOrThrow({ where: { id: photo.id } })
+    await rm(path.join(dossierPiecesLignes(), p.fichier), { force: true })
+    await prisma.pieceLigneDevis.delete({ where: { id: photo.id } })
     await agents.adci.put(`/api/devis-chiffrage/${id}`).send(saisie({ majLe: c.majLe, lignes: [ligne({ debourse: 100 })] })).expect(200)
   })
 
