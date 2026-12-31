@@ -52,6 +52,29 @@ describe('lignes de devis lues dans Excel', () => {
     ])
   })
 
+  it('devis exporté d’ADCI : la colonne « T » donne phases, ouvrages et textes ; STD et codes TVA', () => {
+    const f = classeur([
+      ['Devis N° DGD26-1195', '', '', 'CLIENT'],
+      ['Poste', 'T', 'Référence', 'Bordereau', 'Désignation', 'Un', 'Quantité', 'Prix', 'Montant HT', 'TVA', 'Compte'],
+      ['1.', 'P', 'STD', '', 'Réfection de la terrasse', '', '1', '1500', '1500', '6', '><'],
+      ['1.1.', 'P', 'STD', '', 'Installation', '', '1', '500', '500', '6', '><'],
+      ['1.1.1.', 'O', 'STD', '', 'Amenée du matériel', 'ENS', '1', '500', '500', '6', '><'],
+      ['1.2.', 'P', 'STD', '', 'Réfection', '', '1', '1000', '1000', '6', '><'],
+      ['1.2.1.', 'O', 'ETAMAC0020', '', 'Isolation', 'M2', '10', '100', '1000', '8', '704000'],
+      ['1.2.2.', 'T', 'STD', '', 'NOTA : entretien à prévoir', '', '0', '0', '0', '6', '><'],
+      ['', '', '', 'Montant HT', '', '', '', '', '1500'],
+      ['', '', '', 'Taxe de 5.5 % sur la Valeur Ajoutée (8)', '', '', '', '', '55'],
+      ['', '', '', 'Taxe de 10 % sur la Valeur Ajoutée (6)', '', '', '', '', '50'],
+    ])
+    expect(vue(f)).toEqual([
+      '1 P Réfection de la terrasse', '1.1 P Installation', '1.1.1 O Amenée du matériel 1 ENS 500', '1.2 P Réfection', '1.2.1 O Isolation 10 M2 100', '1.2.2 T NOTA : entretien à prévoir',
+    ])
+    const { lignes } = lireLignes(f, 20)
+    expect(lignes.map((l) => l.reference)).toEqual([null, null, null, null, 'ETAMAC0020', null])
+    expect(lignes[2].tauxTVA).toBe(10)
+    expect(lignes[4].tauxTVA).toBe(5.5)
+  })
+
   it('refuse un fichier sans tableau reconnu', () => {
     expect(() => lireLignes(classeur([['a', 'b'], ['1', '2']]), 10)).toThrow(/Tableau introuvable/)
   })
